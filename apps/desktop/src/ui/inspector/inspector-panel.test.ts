@@ -54,10 +54,13 @@ describe("InspectorPanel", () => {
     expect(view.element.hidden).toBe(true);
     expect(view.resizer.className).toContain("inspector-resizer");
     expect(view.resizer.hidden).toBe(true);
-    // The Inspector itself is content only: no heading, no tab bar of its own.
+    // Primary views are selected inside the Inspector; resource tabs remain
+    // in the workspace header above it.
     expect(view.element.querySelector(".inspector-header")).toBeNull();
     expect(view.element.querySelector(".inspector-tabs")).toBeNull();
     expect(view.element.querySelector(".inspector-content")).not.toBeNull();
+    expect([...view.element.querySelectorAll(".inspector-view-button")].map((button) => button.textContent)).toEqual(["Artifacts", "Browser"]);
+    expect(view.browserMount.hidden).toBe(true);
     // The tab bar lives in the workspace header, above the panel; it starts
     // hidden with no tabs — the repository is a view, not a tab.
     expect(host.querySelector(".workspace-header .inspector-tabs")).not.toBeNull();
@@ -66,6 +69,26 @@ describe("InspectorPanel", () => {
     // The repository view renders once into the panel content.
     expect(view.element.querySelector(".inspector-empty")?.textContent).toContain("Agent-generated files and user uploads appear here");
     expect(host.querySelectorAll(".inspector-panel, .inspector-resizer")).toHaveLength(2);
+  });
+
+  it("chooses Browser and Artifacts from inside the open Inspector", () => {
+    const host = mount();
+    const onBrowserViewChange = vi.fn();
+    const onContentViewChange = vi.fn();
+    const view = new InspectorPanel(options(host, { onBrowserViewChange, onContentViewChange }));
+    const [artifacts, browser] = [...view.element.querySelectorAll<HTMLButtonElement>(".inspector-view-button")];
+
+    view.open();
+    browser!.click();
+    expect(view.isOpen).toBe(true);
+    expect(view.browserMount.hidden).toBe(false);
+    expect(browser?.getAttribute("aria-selected")).toBe("true");
+    expect(onBrowserViewChange).toHaveBeenCalledTimes(1);
+
+    artifacts!.click();
+    expect(view.browserMount.hidden).toBe(true);
+    expect(artifacts?.getAttribute("aria-selected")).toBe("true");
+    expect(onContentViewChange).toHaveBeenCalled();
   });
 
   it("opens and closes the panel with the workspace reflowing around it", () => {

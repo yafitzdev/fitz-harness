@@ -124,7 +124,7 @@
   uploads, and every file, upload, URL, and pasted image/PDF opens as its own closable tab (middle-click
   closes a tab) with per-tab preview state restored on switch. Repository rows and each tab's tooltip
   always show project-relative paths.
-- A shared in-app browser opens explicitly from the workspace header into the Inspector. While it is
+- A shared in-app browser is selected from the Inspector's own Artifacts/Browser view switcher. While it is
   open, each regular user message captures the current page as a screenshot plus bounded visible text,
   URL, and title, and attaches that context durably to the turn. This gives the agent fresh page sight
   for conversation without granting autonomous browser control or exposing browser credentials.

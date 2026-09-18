@@ -47,9 +47,7 @@ describe("InAppBrowser", () => {
     expect(bridge.browserAction).toHaveBeenCalledWith("back");
     buttons[3]?.click();
     expect(bridge.openExternal).toHaveBeenCalledWith("http://127.0.0.1:3080/docs");
-    buttons[4]?.click();
-    expect(browser.visible).toBe(false);
-    expect(bridge.browserAction).toHaveBeenCalledWith("close");
+    expect(buttons).toHaveLength(4);
   });
 
   it("rejects privileged and credential-bearing URLs before they reach Electron", async () => {

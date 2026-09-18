@@ -29,6 +29,8 @@ export interface InspectorPanelOptions {
   onOpenChange?: (open: boolean) => void;
   /** Fires when a regular Inspector tab or the artifact repository takes focus. */
   onContentViewChange?: () => void;
+  /** Fires when the user chooses the Browser view inside the Inspector. */
+  onBrowserViewChange?: () => void;
 }
 
 /** One tab in the Inspector: a closable file, upload, URL, or pasted preview. */
@@ -47,23 +49,25 @@ type InspectorTab = {
 /**
  * The Inspector — the right-hand resource panel. It is its own component: it
  * builds its shell (preview surface and resizer), owns the open/close state
- * and the resizable width, and composes the tabbed preview surface. The tab
- * bar lives in the workspace header above the panel — bubble-style tabs grow
- * from the left edge of the inspector toward the header actions, and the
- * artifact repository is a dedicated view (the panel's home view) rather
- * than a tab. The renderer never touches the panel's internals; it only
- * drives this public surface.
+ * and the resizable width, and composes its Artifacts/Browser view chooser
+ * with the tabbed preview surface. Resource tabs live in the workspace header
+ * above the panel, while the artifact repository is the panel's home view.
+ * The renderer never touches the panel's internals; it only drives this
+ * public surface.
  */
 export class InspectorPanel {
   readonly #options: InspectorPanelOptions;
   readonly #element: HTMLElement;
   readonly #resizer: HTMLElement;
   readonly #content: HTMLElement;
+  readonly #browserMount: HTMLElement;
   readonly #tabBar: HTMLElement;
   readonly #pane: ResizablePane;
   readonly #repository: ArtifactRepository;
   readonly #renderToggle: HTMLButtonElement | undefined;
   readonly #repositoryView: HTMLElement;
+  readonly #artifactsViewButton: HTMLButtonElement;
+  readonly #browserViewButton: HTMLButtonElement;
   readonly #tabs: InspectorTab[] = [];
   readonly #resizeObserver: ResizeObserver;
   #activeTabId: string | undefined;
@@ -78,10 +82,21 @@ export class InspectorPanel {
     element.setAttribute("aria-label", "Inspector");
     element.hidden = true;
 
+    const viewSwitcher = document.createElement("nav");
+    viewSwitcher.className = "inspector-view-switcher";
+    viewSwitcher.setAttribute("role", "tablist");
+    viewSwitcher.setAttribute("aria-label", "Inspector views");
+    const artifactsViewButton = viewButton("Artifacts", "<path d='M3 6.5h5l1.5 2H17v8.5H3z'/><path d='M3 6.5V4h5l1.5 2H17v2.5'/>");
+    const browserViewButton = viewButton("Browser", "<circle cx='10' cy='10' r='7'/><path d='M3 10h14M10 3c2.4 2.6 2.4 11.4 0 14M10 3c-2.4 2.6-2.4 11.4 0 14'/>");
+    viewSwitcher.append(artifactsViewButton, browserViewButton);
+
     const content = document.createElement("div");
     content.id = "artifact-preview";
     content.className = "inspector-content";
-    element.append(content);
+    const browserMount = document.createElement("div");
+    browserMount.className = "inspector-browser-mount";
+    browserMount.hidden = true;
+    element.append(viewSwitcher, content, browserMount);
 
     // The tab bar lives in the workspace header, above the panel.
     const tabBar = document.createElement("nav");
@@ -133,9 +148,12 @@ export class InspectorPanel {
     this.#element = element;
     this.#resizer = resizer;
     this.#content = content;
+    this.#browserMount = browserMount;
     this.#tabBar = tabBar;
     this.#pane = pane;
     this.#renderToggle = options.renderToggle;
+    this.#artifactsViewButton = artifactsViewButton;
+    this.#browserViewButton = browserViewButton;
     this.#repository = new ArtifactRepository({
       onOpenFile: (path) => void this.inspect(path),
       onOpenArtifact: (artifact) => void this.previewArtifact(artifact),
@@ -149,9 +167,14 @@ export class InspectorPanel {
     this.#repository.render(repositoryView);
     content.append(repositoryView);
     this.#repositoryView = repositoryView;
+    this.#selectView("artifacts");
+    artifactsViewButton.addEventListener("click", () => this.showRepository());
+    browserViewButton.addEventListener("click", () => this.showBrowser());
   }
 
   get element(): HTMLElement { return this.#element; }
+  /** Mount point for native-backed Inspector views such as the browser. */
+  get browserMount(): HTMLElement { return this.#browserMount; }
   get resizer(): HTMLElement { return this.#resizer; }
   get isOpen(): boolean { return this.#open; }
   /** The tab bar (mounted in the workspace header), for tests and layout. */
@@ -191,6 +214,12 @@ export class InspectorPanel {
   close(): void {
     if (!this.#open) return;
     this.#open = false;
+    if (!this.#browserMount.hidden) {
+      this.#content.hidden = false;
+      this.#browserMount.hidden = true;
+      this.#selectView("artifacts");
+      this.#tabs.find((candidate) => candidate.id === this.#activeTabId)?.inspector?.setActive(true);
+    }
     this.#element.hidden = true;
     this.#resizer.hidden = true;
     this.#tabBar.hidden = true;
@@ -214,6 +243,17 @@ export class InspectorPanel {
   showRepository(): void {
     this.open();
     this.#showRepository();
+  }
+
+  /** Opens the Inspector and selects its Browser view. */
+  showBrowser(): void {
+    this.open();
+    this.#tabs.find((candidate) => candidate.id === this.#activeTabId)?.inspector?.setActive(false);
+    this.#content.hidden = true;
+    this.#browserMount.hidden = false;
+    this.#selectView("browser");
+    if (this.#renderToggle) this.#renderToggle.hidden = true;
+    this.#options.onBrowserViewChange?.();
   }
 
   /**
@@ -385,8 +425,13 @@ export class InspectorPanel {
 
   #activateTab(id: string): void {
     this.#options.onContentViewChange?.();
+    this.#showContentSurface();
     const tab = this.#tabs.find((candidate) => candidate.id === id);
-    if (!tab || this.#activeTabId === id) return;
+    if (!tab) return;
+    if (this.#activeTabId === id) {
+      tab.inspector?.setActive(true);
+      return;
+    }
     this.#tabs.find((candidate) => candidate.id === this.#activeTabId)?.inspector?.setActive(false);
     for (const candidate of this.#tabs) {
       const active = candidate.id === id;
@@ -403,6 +448,7 @@ export class InspectorPanel {
   /** Switches to the repository view: no tab selected, the repo list shown. */
   #showRepository(): void {
     this.#options.onContentViewChange?.();
+    this.#showContentSurface();
     this.#tabs.find((candidate) => candidate.id === this.#activeTabId)?.inspector?.setActive(false);
     this.#activeTabId = undefined;
     for (const candidate of this.#tabs) {
@@ -412,6 +458,23 @@ export class InspectorPanel {
     }
     this.#repositoryView.hidden = false;
     if (this.#renderToggle) this.#renderToggle.hidden = true;
+  }
+
+  #showContentSurface(): void {
+    this.#content.hidden = false;
+    this.#browserMount.hidden = true;
+    this.#selectView("artifacts");
+  }
+
+  #selectView(view: "artifacts" | "browser"): void {
+    for (const [button, active] of [
+      [this.#artifactsViewButton, view === "artifacts"],
+      [this.#browserViewButton, view === "browser"],
+    ] as const) {
+      button.classList.toggle("active", active);
+      button.setAttribute("aria-selected", String(active));
+      button.tabIndex = active ? 0 : -1;
+    }
   }
 
   #closeTab(id: string): void {
@@ -433,4 +496,14 @@ export class InspectorPanel {
       this.#showRepository();
     }
   }
+}
+
+function viewButton(label: string, icon: string): HTMLButtonElement {
+  const button = document.createElement("button");
+  button.type = "button";
+  button.className = "inspector-view-button";
+  button.setAttribute("role", "tab");
+  button.setAttribute("aria-label", label);
+  button.append(svgIcon(icon), document.createTextNode(label));
+  return button;
 }

@@ -49,12 +49,11 @@ export class InAppBrowser {
     address.setAttribute("aria-label", "Web address");
     addressForm.append(address);
     const external = browserButton("Open in default browser", "<path d='M11 4h5v5'/><path d='m9 11 7-7'/><path d='M14 11v5H4V6h5'/>");
-    const close = browserButton("Close web preview", "<path d='m5 5 10 10M15 5 5 15'/>");
     const sharing = document.createElement("span");
     sharing.className = "in-app-browser-sharing";
     sharing.textContent = "Shared on send";
     sharing.title = "When you send a message, Fitz gives the agent a fresh screenshot and the visible text from this page.";
-    toolbar.append(back, forward, reload, addressForm, sharing, external, close);
+    toolbar.append(back, forward, reload, addressForm, sharing, external);
     const viewport = document.createElement("div");
     viewport.className = "in-app-browser-viewport";
     element.append(toolbar, viewport);
@@ -72,7 +71,6 @@ export class InAppBrowser {
     reload.addEventListener("click", () => void this.#bridge.browserAction(reload.dataset.loading === "true" ? "stop" : "reload"));
     addressForm.addEventListener("submit", (event) => { event.preventDefault(); void this.open(address.value); });
     external.addEventListener("click", () => { if (this.#url) void this.#bridge.openExternal(this.#url).catch((error) => this.#showStatus(message(error), "error")); });
-    close.addEventListener("click", () => this.close());
     this.#bridge.onBrowserState((state) => this.#applyState(state));
     this.#resizeObserver = typeof ResizeObserver === "undefined" ? undefined : new ResizeObserver(() => this.#scheduleBounds());
     this.#resizeObserver?.observe(viewport);

@@ -74,7 +74,6 @@ const taskTitle = element("task-title");
 const engineState = element("engine-state");
 const routeState = element("route-state");
 const inspectorRenderToggle = element("inspector-render-toggle") as HTMLButtonElement;
-const inspectorBrowser = element("inspector-browser") as HTMLButtonElement;
 const inspectorArtifacts = element("inspector-artifacts") as HTMLButtonElement;
 const updateButton = element("update") as HTMLButtonElement;
 const selectPopover = element("select-popover");
@@ -155,6 +154,7 @@ administrationLayout.addContent({
 });
 let conversationLayout: ConversationLayout | undefined;
 let adaptiveWorkspace: AdaptiveWorkspace | undefined;
+let inAppBrowser!: InAppBrowser;
 let closeBrowserPreview = (): void => {};
 let syncBrowserPreview = (): void => {};
 let sessionMessageQueue: SessionMessageQueue | undefined;
@@ -173,8 +173,9 @@ const inspectorPanel = new InspectorPanel({
   onLayoutChange: () => { adaptiveWorkspace?.sync(); conversationLayout?.sync(); syncBrowserPreview(); },
   onOpenChange: (open) => { if (!open) closeBrowserPreview(); },
   onContentViewChange: () => closeBrowserPreview(),
+  onBrowserViewChange: () => inAppBrowser.show(),
 });
-const inAppBrowser = new InAppBrowser({ mount: inspectorPanel.element, bridge: window.fitz, showStatus });
+inAppBrowser = new InAppBrowser({ mount: inspectorPanel.browserMount, bridge: window.fitz, showStatus });
 closeBrowserPreview = () => inAppBrowser.close();
 syncBrowserPreview = () => inAppBrowser.syncBounds();
 const composer = new Composer({
@@ -922,11 +923,10 @@ for (const windowButton of document.querySelectorAll<HTMLButtonElement>("[data-w
   });
 }
 inspectorArtifacts.addEventListener("click", () => inspectorPanel.toggle());
-inspectorBrowser.addEventListener("click", () => { inspectorPanel.open(); inAppBrowser.show(); });
 window.addEventListener("fitz:open-resource", (event) => {
   const reference = (event as CustomEvent<{ reference?: string }>).detail?.reference;
   if (!reference) return;
-  if (/^https?:\/\//i.test(reference)) { inspectorPanel.open(); void inAppBrowser.open(reference); }
+  if (/^https?:\/\//i.test(reference)) { inspectorPanel.showBrowser(); void inAppBrowser.open(reference); }
   else void inspectorPanel.inspect(reference);
 });
 element("context-add").addEventListener("click", () => artifactController.choose());
