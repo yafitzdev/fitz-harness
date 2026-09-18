@@ -34,13 +34,16 @@
   `after` or `Last-Event-ID`, and interrupted-run recovery after host restart.
 - Fitz-owned agent runtime boundary and an opt-in Pi SDK 0.83.0 adapter using in-memory Pi sessions,
   restricted tool allowlists, event translation, cancellation, and native-run integration.
+- Threshold-activated Pi tool discovery: registries above 20 tools expose a small pinned core plus
+  `tool_search`, which activates matched hidden tools inside the existing session without adding a
+  separate execution layer or bypassing tool policy.
+- Fitz-core web access: pinned `pi-web-access` ships in `@fitz/agent-pi`, is always loaded outside the
+  user extension registry, and cannot be installed, disabled, updated, or removed as a plugin.
+  The Plugins Built-in inventory shows the web suite and `tool_search` while suppressing the internal
+  sandboxed Bash backend override.
 - Consolidated Pi implementation: all Fitz-owned Pi code (runtime adapter, delegation policy,
   registry-backed `PiPackageService`, pinned SDK version) lives in `packages/agent-pi`; its public
-  surface exports from the index, while the host only wires runtime paths, the approval gate, and the
-  shared session query service.
-- Cross-session conversation lookup for the agent: the host's `SessionQueryService` serves canonical
-  transcripts and forensic sections from SQLite to the read-only `fitz_session` tool, registered
-  only when the service is supplied, with bounded formatting and query-failure handling.
+  surface exports from the index, while the host only wires runtime paths and the approval gate.
 - Unified dev data root: `FITZ_DATA_ROOT` derives database, pi packages, logs, and cache from one
   root (repo-contained `data/` in dev); the legacy `data/fitz-ninfer.db` store was migrated into
   `data/database/fitz.db` once and the migration tooling has since been removed.
@@ -53,12 +56,8 @@
 - Fitz-owned token estimation and context budgeting, canonical-session reconstruction, injectable
   summarization, deterministic initial compaction, recent-message preservation, and durable
   compaction transcript records.
-- Engine-neutral read-only LSP capability with administrator-configured stdio providers, workspace
-  containment, UTF-16 cursor normalization, bounded source reads, serialized per-workspace server
-  processes, lifecycle teardown, and the model-facing `lsp` tool.
 - One bounded, owner-aware SessionQueryService over canonical transcript/forensics stores, shared by
-  the agent session tool, HTTP query/transcript/forensics routes, and future inspector/export clients;
-  the Pi runtime receives the service directly with no duplicate reader boundary.
+  HTTP query/transcript/forensics routes and future inspector/export clients.
 - Electron 43 shell with sandboxing, context isolation, Node-disabled renderer, restrictive CSP,
   an application navigation controller for access-gated page transitions and generalized nested
   back/forward history, path-limited IPC fetch proxy, main-process device credentials, and a bundled

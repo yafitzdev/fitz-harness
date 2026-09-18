@@ -441,7 +441,7 @@ export class MediaProviderRegistry {
 
 ### 5.9 Agent tools, gating, and quotas
 
-In `packages/agent-pi/src/pi-agent-runtime.ts`, three tools are registered through the existing `customTools` hook (wired in `apps/host/src/server.ts` where `customTools: safety.createCustomTools()` currently composes `fitz_trash` + sandboxed `bash`; the host composes a new `createMediaTools(mediaJobs)` alongside):
+In `packages/agent-pi/src/pi-agent-runtime.ts`, three tools are registered through the existing `customTools` hook (the host composes `createMediaTools(mediaJobs)` alongside the sandbox-backed Pi `bash` override):
 
 ```
 generate_image({ prompt, size?, seed?, negative_prompt?, refs?, route_id? })
@@ -454,7 +454,7 @@ Tool behavior:
 - Resolves the **configured media route** (`image`/`video`/`audio` well-known ids; optional `route_id` lets the agent pick among granted routes). The agent never names an engine — routing is the admin's contract, exactly like chat.
 - Calls the host media service **in-process** (the coordinator is constructed on the host; the tool gets a direct reference). The run's owner is resolved from the run context (`runId` → `agent_runs.owner_user_id`) so grants and quotas apply to the human, not the host. The tool path builds the principal via a new factory **`security.principalForUser(userId)`**, which resolves the user + `routeGrants` + quota with an **absent device** — the in-process path has no device (the run's creator may not be a paired device user), while `AuthenticatedPrincipal` (security-service.ts:10) normally derives the device from the token hash via `authenticate()`. `enforceMediaQuota(principal, request)` and the `route.use:<id>` authorization accept device-less principals; callers that tolerate an absent device (audit display, quota bookkeeping) simply see `device: undefined`.
 - **Non-blocking by construction (KD-12)**: the tool submits and immediately returns `{ mediaJobId, status: "queued" | "started" }`. If the tool blocked awaiting completion, it would deadlock — the agent's own chat is a queue job ahead of the media job. Completion surfaces via the job SSE stream, the activity timeline, and the artifact repository.
-- An optional read-only `media_job_status({ media_job_id })` tool (added to `READ_ONLY_TOOLS` alongside `fitz_session`) lets the agent check progress in a later turn; v1 ships without it if scope demands (OQ-5).
+- An optional read-only `media_job_status({ media_job_id })` tool could let the agent check progress in a later turn; v1 ships without it if scope demands (OQ-5).
 
 Gating (Ask-first in *every* access mode):
 

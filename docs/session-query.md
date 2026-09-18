@@ -9,7 +9,6 @@ The service is used by:
 
 - `GET /api/v1/sessions/:sessionId/query`
 - the legacy transcript and forensics endpoints
-- the `fitz_session` agent tool
 - future inspector/export consumers
 
 Queries select a bounded section (`transcript`, `overview`, `runs`, `evidence`,
