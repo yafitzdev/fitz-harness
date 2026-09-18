@@ -1,4 +1,4 @@
-import type { EditUserTurnRequest, EditedUserTurn, RegeneratedAssistantTurn, TranscriptEntryRecord } from "@fitz/protocol";
+import type { EditUserTurnRequest, EditedUserTurn, RegeneratedAssistantTurn, TranscriptAttachment, TranscriptEntryRecord } from "@fitz/protocol";
 import type { SqliteStore } from "@fitz/storage";
 
 export type ConversationTurnErrorCode =
@@ -19,6 +19,8 @@ export class ConversationTurnError extends Error {
 export interface ConversationContextEstimator {
   estimateSession(sessionId: string): number;
 }
+
+export type ResolvedEditUserTurnRequest = EditUserTurnRequest & { attachments?: TranscriptAttachment[] };
 
 /**
  * Owns mutations to durable conversation turns. A caller either receives the
@@ -76,7 +78,7 @@ export class ConversationTurnService {
     });
   }
 
-  editUserTurn(sessionId: string, request: EditUserTurnRequest): EditedUserTurn {
+  editUserTurn(sessionId: string, request: ResolvedEditUserTurnRequest): EditedUserTurn {
     return this.store.withImmediateTransaction(() => {
       const active = this.store.latestSessionAgentRun(sessionId);
       if (active?.status === "running" || active?.status === "queued") {
@@ -87,25 +89,36 @@ export class ConversationTurnService {
       const target = findUserMessage(entries, request);
       if (!target) throw new ConversationTurnError("user-message-not-found", "The message to edit was not found");
       const prompt = request.text.trim();
-      if (!prompt) throw new ConversationTurnError("prompt-unavailable", "The replacement message cannot be empty");
+      const attachments = request.attachments ?? transcriptAttachments(target);
+      if (!prompt && attachments.length === 0) throw new ConversationTurnError("prompt-unavailable", "The replacement message cannot be empty");
       const removedTranscriptEntries = this.store.deleteTranscriptFrom(sessionId, target.sequence);
       if (removedTranscriptEntries < 1) throw new ConversationTurnError("transcript-not-found", "The message to edit is no longer present");
-      const replacement = this.#appendReplacement(sessionId, target, prompt);
-      return { prompt, messageId: replacement.id, sequence: replacement.sequence, removedTranscriptEntries, estimatedContextTokens: this.context.estimateSession(sessionId) };
+      const replacement = this.#appendReplacement(sessionId, target, prompt, attachments);
+      return { prompt, messageId: replacement.id, sequence: replacement.sequence, removedTranscriptEntries, estimatedContextTokens: this.context.estimateSession(sessionId), attachments };
     });
   }
 
-  #appendReplacement(sessionId: string, target: TranscriptEntryRecord, prompt: string): TranscriptEntryRecord {
+  #appendReplacement(sessionId: string, target: TranscriptEntryRecord, prompt: string, attachments?: TranscriptAttachment[]): TranscriptEntryRecord {
     const { runId: _runId, eventSequence: _eventSequence, ...retainedContent } = target.content;
     return this.store.appendTranscriptEntry({
       id: target.id,
       sessionId,
       kind: "message",
       role: "user",
-      content: { ...retainedContent, text: prompt },
+      content: { ...retainedContent, text: prompt, ...(attachments !== undefined ? { attachments } : {}) },
       createdAt: new Date().toISOString(),
     });
   }
+}
+
+function transcriptAttachments(entry: TranscriptEntryRecord): TranscriptAttachment[] {
+  if (!Array.isArray(entry.content.attachments)) return [];
+  return entry.content.attachments.flatMap((value) => {
+    if (!value || typeof value !== "object" || Array.isArray(value)) return [];
+    const item = value as Record<string, unknown>;
+    if (typeof item.id !== "string" || typeof item.name !== "string" || typeof item.mimeType !== "string" || typeof item.kind !== "string") return [];
+    return [{ id: item.id, name: item.name, mimeType: item.mimeType, kind: item.kind, ...(typeof item.byteSize === "number" ? { byteSize: item.byteSize } : {}) }];
+  });
 }
 
 function isFinalAssistantMessage(entry: TranscriptEntryRecord): boolean {

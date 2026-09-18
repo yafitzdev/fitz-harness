@@ -348,11 +348,19 @@ export function registerWorkspaceRoutes(options: WorkspaceRouteOptions): void {
       const principal = principalFor(request);
       if (!canAccessOwner(principal, session.ownerUserId)) return reply.code(403).send({ error: "Session access denied" });
       const body = requireRecord(request.body);
+      if (typeof body.text !== "string") throw new TypeError("text must be a string");
+      const attachmentIds = body.attachmentIds === undefined ? undefined : requireAttachmentIds(body.attachmentIds);
+      const attachments = attachmentIds?.map((id) => {
+        const artifact = store.getArtifact(id);
+        if (!artifact || artifact.sessionId !== session.id) throw new TypeError("An edited-message attachment was not found in this session");
+        return { id: artifact.id, name: artifact.name, mimeType: artifact.mimeType, kind: artifact.kind, byteSize: artifact.byteSize };
+      });
       const result = conversationTurns.editUserTurn(session.id, {
-        text: requireString(body.text, "text"),
+        text: body.text,
         ...(typeof body.originalText === "string" ? { originalText: body.originalText } : {}),
         ...(typeof body.messageId === "string" ? { messageId: requireString(body.messageId, "messageId") } : {}),
         ...(body.sequence !== undefined ? { sequence: requireNonNegativeInteger(body.sequence, "sequence") } : {}),
+        ...(attachments !== undefined ? { attachments } : {}),
       });
       security?.audit("session.user-message-edited", principal?.user.id, "session", session.id, { messageId: result.messageId, removedTranscriptEntries: result.removedTranscriptEntries });
       return { data: result };
@@ -599,6 +607,16 @@ export function registerWorkspaceRoutes(options: WorkspaceRouteOptions): void {
       ...(principal ? { ownerUserId: principal.user.id } : {}),
     };
   }
+}
+
+function requireAttachmentIds(value: unknown): string[] {
+  if (!Array.isArray(value) || value.length > 16) throw new TypeError("attachmentIds must be an array of at most 16 artifact ids");
+  const ids = value.map((entry, index) => {
+    if (typeof entry !== "string" || !entry.trim() || entry.length > 128) throw new TypeError(`attachmentIds[${index}] is invalid`);
+    return entry.trim();
+  });
+  if (new Set(ids).size !== ids.length) throw new TypeError("attachmentIds must not contain duplicates");
+  return ids;
 }
 
 function queryOwner(principal: AuthenticatedPrincipal | undefined): { ownerUserId?: string } {

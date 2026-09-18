@@ -77,9 +77,27 @@ describe("ConversationTurnService", () => {
 
     const result = service.editUserTurn("session-1", { messageId: "edited-user", text: "new prompt", originalText: "old prompt" });
 
-    expect(result).toEqual({ prompt: "new prompt", messageId: "edited-user", sequence: 2, removedTranscriptEntries: 3, estimatedContextTokens: expect.any(Number) });
+    expect(result).toEqual({ prompt: "new prompt", messageId: "edited-user", sequence: 2, removedTranscriptEntries: 3, estimatedContextTokens: expect.any(Number), attachments: [] });
     expect(store.transcriptAfter("session-1", 0).map((entry) => entry.id)).toEqual(["user-before", "edited-user"]);
     expect(store.getTranscriptEntry("edited-user")?.content.text).toBe("new prompt");
+    store.close();
+  });
+
+  it("replaces, removes, and adds edited-message attachments atomically", () => {
+    const store = sessionStore();
+    const service = new ConversationTurnService(store, new ContextManager(store));
+    const old = { id: "old-image", name: "old.png", mimeType: "image/png", kind: "image", byteSize: 10 };
+    const added = { id: "new-image", name: "new.png", mimeType: "image/png", kind: "image", byteSize: 20 };
+    append(store, "edited-user", "message", "user", { text: "look", attachments: [old] });
+
+    const replaced = service.editUserTurn("session-1", { messageId: "edited-user", text: "look again", attachments: [added] });
+
+    expect(replaced.attachments).toEqual([added]);
+    expect(store.getTranscriptEntry("edited-user")?.content.attachments).toEqual([added]);
+    const attachmentOnly = service.editUserTurn("session-1", { messageId: "edited-user", text: "", attachments: [added] });
+    expect(attachmentOnly.prompt).toBe("");
+    expect(() => service.editUserTurn("session-1", { messageId: "edited-user", text: "", attachments: [] }))
+      .toThrow(expect.objectContaining<Partial<ConversationTurnError>>({ code: "prompt-unavailable" }));
     store.close();
   });
 

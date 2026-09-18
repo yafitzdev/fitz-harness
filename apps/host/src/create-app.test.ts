@@ -1173,6 +1173,38 @@ describe("Fitz host", () => {
     const sse = await runtime.app.inject({ method: "GET", url: `/api/v1/agent/runs/${runId}/events`, headers: { accept: "text/event-stream", "last-event-id": "2" } }); expect(sse.statusCode).toBe(200); expect(sse.body).toContain("event: run.completed"); expect(sse.body).not.toContain("id: 1\n"); await runtime.app.close();
   });
 
+  it("edits a user turn to an explicit final attachment set", async () => {
+    const runtime = createHost();
+    const now = new Date().toISOString();
+    runtime.store.createSession({ id: "edit-attachments", title: "Edit attachments", status: "active", createdAt: now, updatedAt: now });
+    const upload = async (name: string) => (await runtime.app.inject({
+      method: "POST", url: "/api/v1/sessions/edit-attachments/artifacts",
+      payload: { name, mimeType: "image/png", contentBase64: Buffer.from(name).toString("base64") },
+    })).json().data;
+    const oldImage = await upload("old.png");
+    const newImage = await upload("new.png");
+    runtime.store.appendTranscriptEntry({
+      id: "editable-message", sessionId: "edit-attachments", kind: "message", role: "user",
+      content: { text: "old text", attachments: [{ id: oldImage.id, name: oldImage.name, mimeType: oldImage.mimeType, kind: oldImage.kind, byteSize: oldImage.byteSize }] }, createdAt: now,
+    });
+
+    const edited = await runtime.app.inject({
+      method: "POST", url: "/api/v1/sessions/edit-attachments/edit",
+      payload: { messageId: "editable-message", text: "", attachmentIds: [newImage.id] },
+    });
+
+    expect(edited.statusCode, edited.body).toBe(200);
+    expect(edited.json().data).toMatchObject({ prompt: "", attachments: [{ id: newImage.id, name: "new.png" }] });
+    expect(runtime.store.getTranscriptEntry("editable-message")?.content).toMatchObject({ text: "", attachments: [{ id: newImage.id, name: "new.png" }] });
+    expect(JSON.stringify(runtime.store.getTranscriptEntry("editable-message")?.content)).not.toContain(oldImage.id);
+    const rerun = await runtime.app.inject({
+      method: "POST", url: "/api/v1/agent/runs",
+      payload: { model: "default", sessionId: "edit-attachments", persistedMessageId: "editable-message", messages: [{ role: "user", content: "" }] },
+    });
+    expect(rerun.statusCode, rerun.body).toBe(202);
+    await runtime.app.close();
+  });
+
   it("accepts a scoped desktop browser capability without persisting its token", async () => {
     const runtime = createHost();
     const browserContext = { endpoint: "http://127.0.0.1:43123/browser", token: "a".repeat(64), url: "https://example.com/", title: "Example" };
