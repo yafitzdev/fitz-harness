@@ -17,6 +17,9 @@ export interface PromptRunSettings {
 export interface PromptSubmissionOptions {
   draft: () => ComposerSubmission;
   peekAttachments: () => PastedAttachment[];
+  /** Captures the user-visible browser at send time. These ephemeral inputs are
+   * uploaded with the turn but never enter or consume the composer's staged files. */
+  captureBrowserContext?: () => Promise<PastedAttachment[]>;
   consumeAttachments: (attachments: readonly PastedAttachment[]) => void;
   sessionId: () => string | undefined;
   isSessionCurrent?: (sessionId: string) => boolean;
@@ -191,17 +194,28 @@ export class PromptSubmissionController {
     if (this.#options.isSessionCurrent?.(sessionId) === false) return;
 
     this.#options.resetWarmup();
-    // Media generation consumes only modalities its command can reference;
-    // unrelated files stay staged for the next regular message.
-    const uploadable = mediaCommand
-      ? attachments.filter((attachment) => mediaCommand === "video"
-        ? attachment.kind === "image" || attachment.kind === "video" || attachment.kind === "audio"
-        : mediaCommand === "image" && attachment.kind === "image")
-      : attachments;
     const retryable = !existingUserMessage && !mediaCommand && this.#matchesRetryableRun(sessionId, content, settings, attachments)
       ? this.#retryableRun
       : undefined;
     if (!retryable && !mediaCommand) this.#retryableRun = undefined;
+    let browserAttachments: PastedAttachment[] = [];
+    if (!retryable && !existingUserMessage && !queued?.detached && !mediaCommand && this.#options.captureBrowserContext) {
+      try {
+        if (attachments.length <= 14) browserAttachments = await this.#options.captureBrowserContext();
+        else this.#options.showError("Browser context was not attached because this message already has too many files.");
+      } catch (error) {
+        this.#options.showError(`Browser context was not attached: ${this.#options.errorMessage(error)}`);
+      }
+      if (this.#options.isSessionCurrent?.(sessionId) === false) return;
+    }
+    // Media generation consumes only modalities its command can reference;
+    // unrelated files stay staged for the next regular message. Browser context
+    // is regular-chat evidence and is never sent to the media pipeline.
+    const uploadable = mediaCommand
+      ? attachments.filter((attachment) => mediaCommand === "video"
+        ? attachment.kind === "image" || attachment.kind === "video" || attachment.kind === "audio"
+        : mediaCommand === "image" && attachment.kind === "image")
+      : [...attachments, ...browserAttachments];
     const uploaded: UploadedAttachment[] = retryable ? [...retryable.uploaded] : [];
     if (!retryable) {
       for (const attachment of uploadable) {

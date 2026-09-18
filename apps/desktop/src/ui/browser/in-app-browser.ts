@@ -1,8 +1,8 @@
-import type { DesktopBridge, InAppBrowserState } from "../../preload.js";
+import type { DesktopBridge, InAppBrowserCapture, InAppBrowserState } from "../../preload.js";
 import type { ActionFeedback } from "../primitives/action-status.js";
 import { svgIcon } from "../primitives/dom.js";
 
-type BrowserBridge = Pick<DesktopBridge, "openBrowser" | "setBrowserBounds" | "browserAction" | "onBrowserState" | "openExternal">;
+type BrowserBridge = Pick<DesktopBridge, "openBrowser" | "captureBrowser" | "setBrowserBounds" | "browserAction" | "onBrowserState" | "openExternal">;
 export interface InAppBrowserOptions {
   mount: HTMLElement;
   bridge: BrowserBridge;
@@ -50,7 +50,11 @@ export class InAppBrowser {
     addressForm.append(address);
     const external = browserButton("Open in default browser", "<path d='M11 4h5v5'/><path d='m9 11 7-7'/><path d='M14 11v5H4V6h5'/>");
     const close = browserButton("Close web preview", "<path d='m5 5 10 10M15 5 5 15'/>");
-    toolbar.append(back, forward, reload, addressForm, external, close);
+    const sharing = document.createElement("span");
+    sharing.className = "in-app-browser-sharing";
+    sharing.textContent = "Shared on send";
+    sharing.title = "When you send a message, Fitz gives the agent a fresh screenshot and the visible text from this page.";
+    toolbar.append(back, forward, reload, addressForm, sharing, external, close);
     const viewport = document.createElement("div");
     viewport.className = "in-app-browser-viewport";
     element.append(toolbar, viewport);
@@ -78,6 +82,19 @@ export class InAppBrowser {
   get visible(): boolean { return this.#open; }
 
   syncBounds(): void { this.#scheduleBounds(); }
+
+  /** Opens the browser surface without guessing a homepage. */
+  show(): void {
+    this.#open = true;
+    this.#element.hidden = false;
+    this.#scheduleBounds();
+    this.#address.focus();
+  }
+
+  async captureContext(): Promise<InAppBrowserCapture | undefined> {
+    if (!this.#open || !this.#url) return undefined;
+    return this.#bridge.captureBrowser();
+  }
 
   async open(value: string): Promise<void> {
     let url: URL;

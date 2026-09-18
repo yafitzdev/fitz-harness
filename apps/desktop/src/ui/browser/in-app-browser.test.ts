@@ -8,6 +8,7 @@ function setup() {
   let publishState: ((state: InAppBrowserState) => void) | undefined;
   const bridge = {
     openBrowser: vi.fn(async () => {}),
+    captureBrowser: vi.fn(async () => undefined),
     setBrowserBounds: vi.fn(async () => {}),
     browserAction: vi.fn(async () => {}),
     openExternal: vi.fn(async () => {}),
@@ -23,6 +24,14 @@ function setup() {
 beforeEach(() => document.body.replaceChildren());
 
 describe("InAppBrowser", () => {
+  it("opens an empty browser surface from the sidebar and focuses the address field", () => {
+    const { browser, mount } = setup();
+    browser.show();
+    expect(browser.visible).toBe(true);
+    expect(mount.querySelector<HTMLElement>(".in-app-browser")?.hidden).toBe(false);
+    expect(document.activeElement).toBe(mount.querySelector(".in-app-browser-address"));
+  });
+
   it("opens HTTP links inside Fitz and exposes native browser controls", async () => {
     const { browser, bridge, mount, state } = setup();
     await browser.open("http://127.0.0.1:3080");
@@ -50,5 +59,16 @@ describe("InAppBrowser", () => {
     expect(bridge.openBrowser).not.toHaveBeenCalled();
     expect(browser.visible).toBe(false);
     expect(showStatus).toHaveBeenCalledTimes(2);
+  });
+
+  it("captures context only while a loaded page is visible", async () => {
+    const { browser, bridge } = setup();
+    const capture = { url: "https://example.com/", title: "Example", text: "Hello", imageDataUrl: "data:image/png;base64,AAAA", capturedAt: "now" };
+    bridge.captureBrowser.mockResolvedValue(capture);
+    expect(await browser.captureContext()).toBeUndefined();
+    await browser.open(capture.url);
+    expect(await browser.captureContext()).toEqual(capture);
+    browser.close();
+    expect(await browser.captureContext()).toBeUndefined();
   });
 });

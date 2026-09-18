@@ -8,7 +8,7 @@ import { AgentPlanPanel } from "./ui/chat/agent-plan-panel.js";
 import { RunRecoveryView } from "./ui/chat/run-recovery-view.js";
 import { MediaJobFeed } from "./ui/chat/media-job-feed.js";
 import { MediaJobTracker, type MediaJobSummary } from "./ui/chat/media-job-tracker.js";
-import { Composer, type ComposerSubmission } from "./ui/chat/composer.js";
+import { Composer, type ComposerSubmission, type PastedAttachment } from "./ui/chat/composer.js";
 import { ConversationLanding } from "./ui/chat/conversation-landing.js";
 import { ConversationMessageFeed, type MessageAttachment } from "./ui/chat/conversation-message-feed.js";
 import { ConversationTranscript } from "./ui/chat/conversation-transcript.js";
@@ -74,6 +74,7 @@ const taskTitle = element("task-title");
 const engineState = element("engine-state");
 const routeState = element("route-state");
 const inspectorRenderToggle = element("inspector-render-toggle") as HTMLButtonElement;
+const inspectorBrowser = element("inspector-browser") as HTMLButtonElement;
 const inspectorArtifacts = element("inspector-artifacts") as HTMLButtonElement;
 const updateButton = element("update") as HTMLButtonElement;
 const selectPopover = element("select-popover");
@@ -467,6 +468,7 @@ const runRecovery = new RunRecoveryView({
 const promptSubmission = new PromptSubmissionController({
   draft: () => composer.submission,
   peekAttachments: () => composer.peekPastedAttachments(),
+  captureBrowserContext: () => captureBrowserContextAttachments(),
   consumeAttachments: (attachments) => { composer.consumePastedAttachments(attachments); },
   sessionId: () => projects.currentSessionId,
   isSessionCurrent: (sessionId) => projects.currentSessionId === sessionId,
@@ -920,6 +922,7 @@ for (const windowButton of document.querySelectorAll<HTMLButtonElement>("[data-w
   });
 }
 inspectorArtifacts.addEventListener("click", () => inspectorPanel.toggle());
+inspectorBrowser.addEventListener("click", () => { inspectorPanel.open(); inAppBrowser.show(); });
 window.addEventListener("fitz:open-resource", (event) => {
   const reference = (event as CustomEvent<{ reference?: string }>).detail?.reference;
   if (!reference) return;
@@ -1101,6 +1104,43 @@ function closePopovers(): void {
 
 async function sendPrompt(submittedContent?: string | ComposerSubmission, existingUserMessage?: HTMLElement, persistedMessageId?: string): Promise<void> {
   await promptSubmission.submit(submittedContent, existingUserMessage, persistedMessageId);
+}
+
+async function captureBrowserContextAttachments(): Promise<PastedAttachment[]> {
+  const capture = await inAppBrowser.captureContext();
+  if (!capture) return [];
+  const base = browserCaptureName(capture.title, capture.url);
+  const markdown = [
+    "# Browser context",
+    "",
+    `- URL: ${capture.url}`,
+    `- Title: ${capture.title || "Untitled page"}`,
+    `- Captured: ${capture.capturedAt}`,
+    "",
+    "## Visible page text",
+    "",
+    capture.text || "[The page had no visible text.]",
+  ].join("\n");
+  return [
+    { kind: "image", dataUrl: capture.imageDataUrl, mimeType: "image/png", name: `${base}.png` },
+    { kind: "file", dataUrl: utf8DataUrl("text/markdown", markdown), mimeType: "text/markdown", name: `${base}.md` },
+  ];
+}
+
+function browserCaptureName(title: string, url: string): string {
+  let host = "page";
+  try { host = new URL(url).hostname || host; } catch { /* The main process already validated the URL. */ }
+  const value = `Browser - ${title.trim() || host}`.replace(/[<>:"/\\|?*\u0000-\u001f]+/g, " ").replace(/\s+/g, " ").trim();
+  return value.slice(0, 96) || "Browser context";
+}
+
+function utf8DataUrl(mimeType: string, value: string): string {
+  const bytes = new TextEncoder().encode(value);
+  let binary = "";
+  for (let offset = 0; offset < bytes.length; offset += 0x8000) {
+    binary += String.fromCharCode(...bytes.subarray(offset, offset + 0x8000));
+  }
+  return `data:${mimeType};base64,${btoa(binary)}`;
 }
 
 function scheduleQueueRefresh(): void {

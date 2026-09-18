@@ -11,6 +11,16 @@ export interface InAppBrowserState {
   error?: string;
 }
 
+export interface InAppBrowserCapture {
+  url: string;
+  title: string;
+  text: string;
+  imageDataUrl: string;
+  capturedAt: string;
+}
+
+const MAX_CAPTURE_TEXT = 50_000;
+
 /** Owns the isolated Chromium surface shown beneath the renderer-owned browser toolbar. */
 export class InAppBrowserController {
   readonly #window: BrowserWindow;
@@ -34,6 +44,26 @@ export class InAppBrowserController {
     view.setVisible(true);
     this.#publish();
     await view.webContents.loadURL(url);
+  }
+
+  /** Captures only the page the user can currently see. Input values, cookies,
+   * storage, headers, and browser credentials are never serialized. */
+  async capture(): Promise<InAppBrowserCapture | undefined> {
+    const contents = this.#view?.webContents;
+    if (!this.#visible || !contents || contents.isDestroyed() || !contents.getURL()) return undefined;
+    const page = await contents.executeJavaScript(`(() => ({
+      url: location.href,
+      title: document.title,
+      text: (document.body?.innerText ?? "").slice(0, ${MAX_CAPTURE_TEXT})
+    }))()`, true) as { url?: unknown; title?: unknown; text?: unknown };
+    const image = await contents.capturePage();
+    return {
+      url: typeof page.url === "string" ? page.url : contents.getURL(),
+      title: typeof page.title === "string" ? page.title : contents.getTitle(),
+      text: typeof page.text === "string" ? page.text : "",
+      imageDataUrl: image.toDataURL(),
+      capturedAt: new Date().toISOString(),
+    };
   }
 
   setBounds(value: unknown): void {

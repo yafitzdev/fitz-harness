@@ -47,6 +47,29 @@ describe("PromptSubmissionController", () => {
     expect(options.consumeAttachments).toHaveBeenCalledWith([attachment]);
   });
 
+  it("captures visible browser context for a regular turn without consuming it from the composer", async () => {
+    const screenshot = { kind: "image" as const, dataUrl: "data:image/png;base64,AAAA", mimeType: "image/png", name: "Browser - Example.png" };
+    const pageText = { kind: "file" as const, dataUrl: "data:text/markdown;base64,IyBCcm93c2Vy", mimeType: "text/markdown", name: "Browser - Example.md" };
+    let artifact = 0;
+    const { controller, options } = setup({
+      captureBrowserContext: vi.fn(async () => [screenshot, pageText]),
+      uploadAttachment: vi.fn(async (_sessionId, attachment) => ({ id: `browser-${++artifact}`, name: attachment.name, mimeType: attachment.mimeType, kind: attachment.kind })),
+    });
+
+    await controller.submit("What am I looking at?");
+
+    expect(options.uploadAttachment).toHaveBeenNthCalledWith(1, "session-1", screenshot);
+    expect(options.uploadAttachment).toHaveBeenNthCalledWith(2, "session-1", pageText);
+    expect(options.startRun).toHaveBeenCalledWith(expect.objectContaining({
+      attachments: [{ artifactId: "browser-1" }, { artifactId: "browser-2" }],
+    }), expect.any(Function));
+    expect(options.consumeAttachments).not.toHaveBeenCalled();
+    expect(options.appendUser).toHaveBeenCalledWith("What am I looking at?", [
+      expect.objectContaining({ id: "browser-1", name: screenshot.name }),
+      expect.objectContaining({ id: "browser-2", name: pageText.name }),
+    ]);
+  });
+
   it("commits the user turn before the run appends visible reasoning activity", async () => {
     const messages = document.createElement("main");
     const landing = document.createElement("div");

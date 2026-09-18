@@ -209,6 +209,7 @@ ipcMain.handle("fitz:consumer-connections-sync", async () => {
 });
 ipcMain.handle("fitz:open-external", async (_event, url: unknown) => { if (typeof url !== "string" || !isAllowedExternalUrl(url)) throw new Error("External URL is not allowed"); await shell.openExternal(url); });
 ipcMain.handle("fitz:browser-open", async (event, url: unknown) => inAppBrowserFor(event.sender)?.open(url));
+ipcMain.handle("fitz:browser-capture", async (event) => inAppBrowserFor(event.sender)?.capture());
 ipcMain.handle("fitz:browser-bounds", (event, bounds: unknown) => inAppBrowserFor(event.sender)?.setBounds(bounds));
 ipcMain.handle("fitz:browser-action", (event, action: unknown) => inAppBrowserFor(event.sender)?.action(action));
 ipcMain.handle("fitz:choose-folder", async () => { const result = await dialog.showOpenDialog({ properties: ["openDirectory", "createDirectory"] }); return result.canceled ? undefined : result.filePaths[0]; });
