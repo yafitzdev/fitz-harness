@@ -54,29 +54,29 @@ describe("InspectorPanel", () => {
     expect(view.element.hidden).toBe(true);
     expect(view.resizer.className).toContain("inspector-resizer");
     expect(view.resizer.hidden).toBe(true);
-    // Primary views are selected inside the Inspector; resource tabs remain
-    // in the workspace header above it.
+    // The Inspector content has no second-level navigation. Artifacts,
+    // Browser, and resource tabs are all peers in the workspace header.
     expect(view.element.querySelector(".inspector-header")).toBeNull();
     expect(view.element.querySelector(".inspector-tabs")).toBeNull();
     expect(view.element.querySelector(".inspector-content")).not.toBeNull();
-    expect([...view.element.querySelectorAll(".inspector-view-button")].map((button) => button.textContent)).toEqual(["Artifacts", "Browser"]);
     expect(view.browserMount.hidden).toBe(true);
-    // The tab bar lives in the workspace header, above the panel; it starts
-    // hidden with no tabs — the repository is a view, not a tab.
+    // The tab bar lives in the workspace header and starts hidden with its two
+    // fixed peers. Resource tabs are added to this exact same row.
     expect(host.querySelector(".workspace-header .inspector-tabs")).not.toBeNull();
     expect(view.tabBar.hidden).toBe(true);
+    expect([...view.tabBar.querySelectorAll(".inspector-peer-tab")].map((button) => button.textContent)).toEqual(["Artifacts", "Browser"]);
     expect(view.tabBar.querySelectorAll(".inspector-tab")).toHaveLength(0);
     // The repository view renders once into the panel content.
     expect(view.element.querySelector(".inspector-empty")?.textContent).toContain("Agent-generated files and user uploads appear here");
     expect(host.querySelectorAll(".inspector-panel, .inspector-resizer")).toHaveLength(2);
   });
 
-  it("chooses Browser and Artifacts from inside the open Inspector", () => {
+  it("makes Browser and Artifacts peers of opened file tabs", () => {
     const host = mount();
     const onBrowserViewChange = vi.fn();
     const onContentViewChange = vi.fn();
     const view = new InspectorPanel(options(host, { onBrowserViewChange, onContentViewChange }));
-    const [artifacts, browser] = [...view.element.querySelectorAll<HTMLButtonElement>(".inspector-view-button")];
+    const [artifacts, browser] = [...view.tabBar.querySelectorAll<HTMLButtonElement>(".inspector-peer-tab")];
 
     view.open();
     browser!.click();

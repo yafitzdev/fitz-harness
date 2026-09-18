@@ -49,9 +49,9 @@ type InspectorTab = {
 /**
  * The Inspector — the right-hand resource panel. It is its own component: it
  * builds its shell (preview surface and resizer), owns the open/close state
- * and the resizable width, and composes its Artifacts/Browser view chooser
- * with the tabbed preview surface. Resource tabs live in the workspace header
- * above the panel, while the artifact repository is the panel's home view.
+ * and the resizable width. Artifacts, Browser, and resource tabs are peers in
+ * the workspace header above the panel; the artifact repository is the
+ * panel's home view.
  * The renderer never touches the panel's internals; it only drives this
  * public surface.
  */
@@ -66,8 +66,8 @@ export class InspectorPanel {
   readonly #repository: ArtifactRepository;
   readonly #renderToggle: HTMLButtonElement | undefined;
   readonly #repositoryView: HTMLElement;
-  readonly #artifactsViewButton: HTMLButtonElement;
-  readonly #browserViewButton: HTMLButtonElement;
+  readonly #artifactsTab: HTMLButtonElement;
+  readonly #browserTab: HTMLButtonElement;
   readonly #tabs: InspectorTab[] = [];
   readonly #resizeObserver: ResizeObserver;
   #activeTabId: string | undefined;
@@ -82,21 +82,13 @@ export class InspectorPanel {
     element.setAttribute("aria-label", "Inspector");
     element.hidden = true;
 
-    const viewSwitcher = document.createElement("nav");
-    viewSwitcher.className = "inspector-view-switcher";
-    viewSwitcher.setAttribute("role", "tablist");
-    viewSwitcher.setAttribute("aria-label", "Inspector views");
-    const artifactsViewButton = viewButton("Artifacts", "<path d='M3 6.5h5l1.5 2H17v8.5H3z'/><path d='M3 6.5V4h5l1.5 2H17v2.5'/>");
-    const browserViewButton = viewButton("Browser", "<circle cx='10' cy='10' r='7'/><path d='M3 10h14M10 3c2.4 2.6 2.4 11.4 0 14M10 3c-2.4 2.6-2.4 11.4 0 14'/>");
-    viewSwitcher.append(artifactsViewButton, browserViewButton);
-
     const content = document.createElement("div");
     content.id = "artifact-preview";
     content.className = "inspector-content";
     const browserMount = document.createElement("div");
     browserMount.className = "inspector-browser-mount";
     browserMount.hidden = true;
-    element.append(viewSwitcher, content, browserMount);
+    element.append(content, browserMount);
 
     // The tab bar lives in the workspace header, above the panel.
     const tabBar = document.createElement("nav");
@@ -108,6 +100,9 @@ export class InspectorPanel {
     tabBar.addEventListener("mousedown", (event) => {
       if (event.button === 1) event.preventDefault();
     });
+    const artifactsTab = peerTabButton("Artifacts");
+    const browserTab = peerTabButton("Browser");
+    tabBar.append(artifactsTab, browserTab);
     // Mount into the workspace header; CSS anchors the bar to the inspector
     // panel's left edge, so it stays out of the header's flex flow.
     options.tabMount.append(tabBar);
@@ -152,24 +147,31 @@ export class InspectorPanel {
     this.#tabBar = tabBar;
     this.#pane = pane;
     this.#renderToggle = options.renderToggle;
-    this.#artifactsViewButton = artifactsViewButton;
-    this.#browserViewButton = browserViewButton;
+    this.#artifactsTab = artifactsTab;
+    this.#browserTab = browserTab;
     this.#repository = new ArtifactRepository({
       onOpenFile: (path) => void this.inspect(path),
       onOpenArtifact: (artifact) => void this.previewArtifact(artifact),
       getProjectRoot: this.#options.getProjectRoot,
     });
 
-    // The repository is a persistent view behind the header's Artifacts
-    // button, not a tab: it renders once and is the panel's home view.
+    // The repository is a persistent first-level tab and the panel's home view.
     const repositoryView = document.createElement("div");
     repositoryView.className = "inspector-tabpanel";
     this.#repository.render(repositoryView);
     content.append(repositoryView);
     this.#repositoryView = repositoryView;
-    this.#selectView("artifacts");
-    artifactsViewButton.addEventListener("click", () => this.showRepository());
-    browserViewButton.addEventListener("click", () => this.showBrowser());
+    this.#selectBaseTab("artifacts");
+    artifactsTab.addEventListener("click", () => this.showRepository());
+    browserTab.addEventListener("click", () => this.showBrowser());
+    for (const [button, action] of [[artifactsTab, () => this.showRepository()], [browserTab, () => this.showBrowser()]] as const) {
+      button.addEventListener("keydown", (event) => {
+        if (event.key === "Enter" || event.key === " ") {
+          event.preventDefault();
+          action();
+        }
+      });
+    }
   }
 
   get element(): HTMLElement { return this.#element; }
@@ -214,12 +216,9 @@ export class InspectorPanel {
   close(): void {
     if (!this.#open) return;
     this.#open = false;
-    if (!this.#browserMount.hidden) {
-      this.#content.hidden = false;
-      this.#browserMount.hidden = true;
-      this.#selectView("artifacts");
-      this.#tabs.find((candidate) => candidate.id === this.#activeTabId)?.inspector?.setActive(true);
-    }
+    // The native browser view is destroyed when the panel closes, so return
+    // to the durable Artifacts tab instead of reopening onto an empty surface.
+    if (!this.#browserMount.hidden) this.#showRepository();
     this.#element.hidden = true;
     this.#resizer.hidden = true;
     this.#tabBar.hidden = true;
@@ -251,7 +250,11 @@ export class InspectorPanel {
     this.#tabs.find((candidate) => candidate.id === this.#activeTabId)?.inspector?.setActive(false);
     this.#content.hidden = true;
     this.#browserMount.hidden = false;
-    this.#selectView("browser");
+    for (const candidate of this.#tabs) {
+      candidate.button.classList.remove("active");
+      candidate.button.setAttribute("aria-selected", "false");
+    }
+    this.#selectBaseTab("browser");
     if (this.#renderToggle) this.#renderToggle.hidden = true;
     this.#options.onBrowserViewChange?.();
   }
@@ -426,6 +429,7 @@ export class InspectorPanel {
   #activateTab(id: string): void {
     this.#options.onContentViewChange?.();
     this.#showContentSurface();
+    this.#selectBaseTab(undefined);
     const tab = this.#tabs.find((candidate) => candidate.id === id);
     if (!tab) return;
     if (this.#activeTabId === id) {
@@ -457,23 +461,22 @@ export class InspectorPanel {
       candidate.content.hidden = true;
     }
     this.#repositoryView.hidden = false;
+    this.#selectBaseTab("artifacts");
     if (this.#renderToggle) this.#renderToggle.hidden = true;
   }
 
   #showContentSurface(): void {
     this.#content.hidden = false;
     this.#browserMount.hidden = true;
-    this.#selectView("artifacts");
   }
 
-  #selectView(view: "artifacts" | "browser"): void {
+  #selectBaseTab(view: "artifacts" | "browser" | undefined): void {
     for (const [button, active] of [
-      [this.#artifactsViewButton, view === "artifacts"],
-      [this.#browserViewButton, view === "browser"],
+      [this.#artifactsTab, view === "artifacts"],
+      [this.#browserTab, view === "browser"],
     ] as const) {
       button.classList.toggle("active", active);
       button.setAttribute("aria-selected", String(active));
-      button.tabIndex = active ? 0 : -1;
     }
   }
 
@@ -498,12 +501,12 @@ export class InspectorPanel {
   }
 }
 
-function viewButton(label: string, icon: string): HTMLButtonElement {
+function peerTabButton(label: string): HTMLButtonElement {
   const button = document.createElement("button");
   button.type = "button";
-  button.className = "inspector-view-button";
+  button.className = "inspector-peer-tab";
   button.setAttribute("role", "tab");
   button.setAttribute("aria-label", label);
-  button.append(svgIcon(icon), document.createTextNode(label));
+  button.append(document.createTextNode(label));
   return button;
 }

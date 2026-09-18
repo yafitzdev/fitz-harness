@@ -1,26 +1,19 @@
 /* The right-hand Inspector panel: shell, resizer, and preview surfaces. */
-.inspector-panel { position: absolute; z-index: 12; top: var(--workspace-header-height); right: 0; bottom: 0; width: var(--inspector-width); min-width: 0; display: grid; grid-template-rows: 42px minmax(0, 1fr); overflow: hidden; border-left: 1px solid var(--border); background: var(--grey-100); box-shadow: var(--shadow-panel); }
+.inspector-panel { position: absolute; z-index: 12; top: var(--workspace-header-height); right: 0; bottom: 0; width: var(--inspector-width); min-width: 0; display: grid; grid-template-rows: minmax(0, 1fr); overflow: hidden; border-left: 1px solid var(--border); background: var(--grey-100); box-shadow: var(--shadow-panel); }
 .inspector-resizer { position: absolute; z-index: 13; top: var(--workspace-header-height); right: calc(var(--inspector-width) - 3px); bottom: 0; width: 6px; cursor: col-resize; touch-action: none; }
 .inspector-resizer::after { content: ""; position: absolute; top: 0; bottom: 0; left: 2px; width: 2px; border-radius: 2px; background: transparent; transition: background-color 120ms ease; }
 .inspector-resizer:hover::after, .inspector-resizer:focus-visible::after, .inspector-resizer.dragging::after { background: var(--tint-accent); }
-.inspector-content { grid-row: 2; grid-column: 1; min-height: 0; overflow: hidden; background: var(--grey-100); }
+.inspector-content { grid-row: 1; grid-column: 1; min-height: 0; overflow: hidden; background: var(--grey-100); }
 .inspector-content[hidden], .inspector-browser-mount[hidden] { display: none; }
-.inspector-browser-mount { position: relative; grid-row: 2; grid-column: 1; min-width: 0; min-height: 0; overflow: hidden; }
+.inspector-browser-mount { position: relative; grid-row: 1; grid-column: 1; min-width: 0; min-height: 0; overflow: hidden; }
 
-/* Primary views live inside the sidebar: the workspace header only toggles it. */
-.inspector-view-switcher { display: flex; align-items: center; gap: 4px; padding: 6px 8px; border-bottom: 1px solid var(--border-soft); background: var(--grey-100); }
-.inspector-view-button { height: 29px; display: inline-flex; align-items: center; gap: 6px; padding: 0 10px; border: 0; border-radius: 7px; background: transparent; color: var(--subtle); font-size: 11.5px; cursor: pointer; }
-.inspector-view-button svg { width: 15px; height: 15px; }
-.inspector-view-button:hover { background: var(--tint-5); color: var(--muted); }
-.inspector-view-button.active { background: var(--selection); color: var(--grey-950); }
-
-/* Tabbed preview surface: the fixed Artifacts base tab plus closable resources. */
+/* One flat tab row: fixed Artifacts and Browser peers plus closable resources. */
 .inspector-tabs { display: flex; align-items: flex-end; gap: 2px; padding: 6px 10px 0; overflow-x: auto; scrollbar-width: none; border-bottom: 1px solid var(--border-soft); background: var(--grey-100); }
 .inspector-tabs::-webkit-scrollbar { display: none; }
-.inspector-tab { display: inline-flex; align-items: center; gap: 6px; min-width: 0; max-width: 200px; padding: 5px 8px 5px 10px; border: 1px solid transparent; border-bottom: 0; border-radius: 8px 8px 0 0; background: transparent; color: var(--subtle); font-size: 11px; cursor: pointer; white-space: nowrap; }
-.inspector-tab span { overflow: hidden; text-overflow: ellipsis; }
-.inspector-tab:hover { color: var(--muted); }
-.inspector-tab.active { background: var(--grey-200); border-color: var(--border-soft); color: var(--grey-900); }
+.inspector-tab, .inspector-peer-tab { display: inline-flex; align-items: center; gap: 6px; min-width: 0; max-width: 200px; padding: 5px 8px 5px 10px; border: 1px solid transparent; border-bottom: 0; border-radius: 8px 8px 0 0; background: transparent; color: var(--subtle); font-size: 11px; cursor: pointer; white-space: nowrap; }
+.inspector-tab span, .inspector-peer-tab span { overflow: hidden; text-overflow: ellipsis; }
+.inspector-tab:hover, .inspector-peer-tab:hover { color: var(--muted); }
+.inspector-tab.active, .inspector-peer-tab.active { background: var(--grey-200); border-color: var(--border-soft); color: var(--grey-900); }
 .inspector-tab-close { width: 16px; height: 16px; flex: 0 0 auto; display: grid; place-items: center; padding: 0; border: 0; border-radius: 4px; background: transparent; color: var(--subtle); cursor: pointer; }
 .inspector-tab-close svg { width: 10px; height: 10px; }
 .inspector-tab-close:hover { background: var(--grey-250); color: var(--grey-900); }
@@ -32,12 +25,12 @@
    title and header actions stay in normal flex flow. */
 .workspace-header .inspector-tabs { position: absolute; top: 0; bottom: 0; left: calc(100% - var(--inspector-width)); align-items: center; max-width: var(--inspector-width); min-width: 0; gap: 0; padding: 0 0 0 6px; overflow: visible; border-bottom: 0; background: transparent; }
 .workspace-header .inspector-tabs[hidden] { display: none; }
-.workspace-header .inspector-tab { position: relative; height: 26px; max-width: 180px; padding: 0 8px 0 12px; border-radius: 8px; border: 0; background: var(--grey-200); color: var(--subtle); font-size: 12px; }
-.workspace-header .inspector-tab span { transition: opacity 120ms ease; }
+.workspace-header .inspector-tab, .workspace-header .inspector-peer-tab { position: relative; height: 26px; max-width: 180px; padding: 0 8px 0 12px; border-radius: 8px; border: 0; background: var(--grey-200); color: var(--subtle); font-size: 12px; }
+.workspace-header .inspector-tab span, .workspace-header .inspector-peer-tab span { transition: opacity 120ms ease; }
 .workspace-header .inspector-tab:has(.inspector-tab-close:hover) span { opacity: .4; }
-.workspace-header .inspector-tab + .inspector-tab { margin-left: 6px; }
-.workspace-header .inspector-tab:hover { background: var(--tint-7); color: var(--muted); }
-.workspace-header .inspector-tab.active { background: var(--selection); color: var(--grey-950); }
+.workspace-header .inspector-tab + .inspector-tab, .workspace-header .inspector-peer-tab + .inspector-peer-tab, .workspace-header .inspector-peer-tab + .inspector-tab { margin-left: 6px; }
+.workspace-header .inspector-tab:hover, .workspace-header .inspector-peer-tab:hover { background: var(--tint-7); color: var(--muted); }
+.workspace-header .inspector-tab.active, .workspace-header .inspector-peer-tab.active { background: var(--selection); color: var(--grey-950); }
 
 /* The artifact repository list (the base tab). */
 .inspector-repository { display: grid; gap: 4px; padding: 10px; }
