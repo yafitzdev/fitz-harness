@@ -13,7 +13,6 @@ import { createHost } from "./create-app.js";
 import type { MediaJobCoordinator } from "./media-jobs.js";
 import { ModelCatalogService } from "./model-catalog.js";
 import { PiAgentRuntime, PiPackageService, WorkspaceMutationLeaseManager } from "@fitz/agent-pi";
-import { LspRegistry, StdioLspProvider } from "@fitz/lsp";
 import { createNInferPlaybook } from "./ninfer-playbook.js";
 import { createComfyUIPlaybook } from "./comfyui-playbook.js";
 import { reconcileNInferConfiguration } from "./ninfer-reconcile.js";
@@ -108,9 +107,6 @@ const desiredConfiguration = configuration.read();
 const reserveVramMiB = desiredConfiguration.inference.reserveVramMiB;
 const agentConcurrency = desiredConfiguration.inference.agentConcurrency;
 const agentConcurrencyPerOwner = desiredConfiguration.inference.agentConcurrencyPerUser;
-const lsp = new LspRegistry();
-for (const provider of desiredConfiguration.lsp.providers) lsp.registerProvider(new StdioLspProvider(provider));
-const lspEnabled = desiredConfiguration.lsp.providers.length > 0;
 const startupManager = new WindowsStartupManager(process.env.FITZ_STARTUP_LAUNCHER ?? resolve(moduleDirectory, "../start-host.ps1"));
 const sharingGateway = new SharedHostGateway({ target: new URL(`http://127.0.0.1:${port}`), port: desiredConfiguration.hosting.gatewayPort });
 const funnelManager = new TailscaleFunnelManager({ target: new URL(sharingGateway.origin), httpsPort: desiredConfiguration.hosting.publicPort });
@@ -165,7 +161,6 @@ const runtime = createHost({
   ...(security ? { security } : {}),
   ...(internalAgentToken ? { internalAgentToken } : {}),
   ...(process.env.FITZ_DEV_SESSION_TOKEN ? { devSessionToken: process.env.FITZ_DEV_SESSION_TOKEN } : {}),
-  lsp,
   sessionQuery,
   localPort: port,
   hostingService: hosting,
@@ -210,7 +205,6 @@ const runtime = createHost({
         return project?.rootPath ?? session?.workspaceRoot ?? process.cwd();
       },
       requestToolApproval: createToolApprovalRequester(store),
-      sessionQuery,
       toolPolicy: safety.createToolEvaluator(),
       toolLease: workspaceMutationLeases.acquire,
       redactToolResult: safety.createResultRedactor(),
@@ -220,8 +214,6 @@ const runtime = createHost({
       customTools: (context) => buildCustomToolDefinitions({
         store,
         safety,
-        lsp,
-        lspEnabled,
         ...(security ? { security } : {}),
         // Late-bound members are assigned after createHost() returns; reading them
         // on each invocation keeps the tool set current for every run.
@@ -233,13 +225,11 @@ const runtime = createHost({
       llmRoot: runtimePaths.llmRoot,
     }),
   } : {}),
-  // The Plugins page's Custom tab lists the host's in-process custom tools.
+  // The Plugins page's Built-in tab lists Fitz-owned runtime tools.
   // Late-bound members are read per request so the list matches what runs get.
   listCustomTools: () => listCustomToolSummaries({
     store,
     safety,
-    lsp,
-    lspEnabled,
     ...(security ? { security } : {}),
     ...(mediaJobs ? { mediaJobs } : {}),
     ...(agentRuns ? { agentRuns } : {}),

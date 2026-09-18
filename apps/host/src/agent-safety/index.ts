@@ -12,8 +12,8 @@ import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import type { SqliteStore } from "@fitz/storage";
 import type { SnapshotRecord, ToolActionRecord, TrashEntryRecord } from "@fitz/protocol";
-import type { SandboxedBashExecutor, ToolDefinition, ToolEvaluator, ToolResultRedactor, TrashMoveResult } from "@fitz/agent-pi";
-import { createSandboxedBashTool, createTrashTool } from "@fitz/agent-pi";
+import type { SandboxedBashExecutor, ToolDefinition, ToolEvaluator, ToolResultRedactor } from "@fitz/agent-pi";
+import { createSandboxedBashTool } from "@fitz/agent-pi";
 import { canonicalizePath, classifyPath, resolveAbsolutePath } from "./paths.js";
 import { createWorkspaceSnapshot, restoreWorkspaceSnapshot } from "./snapshot.js";
 import { TrashService } from "./trash.js";
@@ -208,12 +208,9 @@ export class AgentSafetyService {
     return ({ content }) => redactToolResultContent(content as Array<{ type: string; text?: string }>);
   }
 
-  /** The runtime's `customTools`: registers `fitz_trash` and the sandboxed `bash` for this run. */
+  /** Replaces Pi's local Bash backend with the Fitz sandbox; no extra tool is exposed. */
   createCustomTools(): (context: { cwd: string; runId?: string }) => ToolDefinition[] {
-    return (context) => [
-      createTrashTool(async (input) => this.trash(input.paths, context.runId, context.cwd)),
-      createSandboxedBashTool(this.#sandboxedBashExecutor(context.cwd)),
-    ];
+    return (context) => [createSandboxedBashTool(context.cwd, this.#sandboxedBashExecutor(context.cwd))];
   }
 
   /** The executor behind the sandboxed `bash` tool: run the policy-cleared command in the container. */
@@ -232,10 +229,10 @@ export class AgentSafetyService {
     };
   }
 
-  /** Handler backing the `fitz_trash` tool: move paths into the run trash, zone-validated. */
-  async trash(paths: string[], runId: string | undefined, cwd: string): Promise<TrashMoveResult | { error: string }> {
+  /** Internal zone-validated trash move used by host management and safety tests. */
+  async trash(paths: string[], runId: string | undefined, cwd: string): Promise<{ moved: number; entries: Array<{ originalPath: string; trashPath: string }> } | { error: string }> {
     const ctx = this.#getContext(runId, cwd);
-    const entries: TrashMoveResult["entries"] = [];
+    const entries: Array<{ originalPath: string; trashPath: string }> = [];
     const failures: string[] = [];
     for (const rawPath of paths) {
       const absolute = resolveAbsolutePath(rawPath, cwd);

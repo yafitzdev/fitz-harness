@@ -898,8 +898,8 @@ describe("Fitz host", () => {
     const runtime = createHost({
       adminToken: "plugins-token",
       listCustomTools: () => [
-        { name: "fitz_trash", label: "Move to trash", description: "Recoverable deletes" },
-        { name: "lsp", label: "Language server", description: "Read-only editor queries" },
+        { name: "agent_plan", label: "Agent plan", description: "Durable run plan" },
+        { name: "bash", label: "bash", description: "Sandboxed shell" },
       ],
     });
     try {
@@ -910,8 +910,8 @@ describe("Fitz host", () => {
       });
       expect(response.statusCode, response.body).toBe(200);
       expect(response.json().data).toEqual([
-        { name: "fitz_trash", label: "Move to trash", description: "Recoverable deletes" },
-        { name: "lsp", label: "Language server", description: "Read-only editor queries" },
+        { name: "agent_plan", label: "Agent plan", description: "Durable run plan" },
+        { name: "bash", label: "bash", description: "Sandboxed shell" },
       ]);
     } finally {
       await runtime.app.close();

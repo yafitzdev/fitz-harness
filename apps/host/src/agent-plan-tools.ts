@@ -382,7 +382,7 @@ function hasParentToolAfterWorkerLaunch(store: SqliteStore, runId: string): bool
   const firstWorker = events.find((event) => event.type === "tool.started" && event.data.toolName === "subagent");
   if (!firstWorker) return true;
   return events.some((event) => event.sequence > firstWorker.sequence && event.type === "tool.started"
-    && event.data.toolName !== "subagent" && event.data.toolName !== AGENT_PLAN_TOOL);
+    && event.data.toolName !== "subagent" && event.data.toolName !== AGENT_PLAN_TOOL && event.data.toolName !== "tool_search");
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

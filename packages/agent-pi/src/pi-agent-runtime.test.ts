@@ -4,8 +4,19 @@ import { once } from "node:events";
 import { access, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import type { SessionForensicsBundle, SessionQueryService } from "@fitz/protocol";
-import { broadFilesystemScanReason, buildFitzSystemInstructions, createSessionLookupTool, createTrashTool, FITZ_RUNTIME_CONTROL_ACTIVATION, formatSessionSnapshot, previewToolResultContent, PiAgentRuntime, readEnabledExtensionDirs, SESSION_LOOKUP_TOOL, TRASH_TOOL, withoutAssistantTextForTools, type PiSession, type PiSessionFactory, type PiSessionSnapshot } from "./pi-agent-runtime.js";
+import { Type } from "typebox";
+import { broadFilesystemScanReason, buildFitzSystemInstructions, FITZ_RUNTIME_CONTROL_ACTIVATION, previewToolResultContent, PiAgentRuntime, readEnabledExtensionDirs, withoutAssistantTextForTools, type PiSession, type PiSessionFactory, type ToolDefinition } from "./pi-agent-runtime.js";
+
+function testTool(name: string): ToolDefinition {
+  const parameters = Type.Object({});
+  return {
+    name,
+    label: name,
+    description: "Test-only tool",
+    parameters,
+    execute: async () => ({ content: [{ type: "text", text: "ok" }], details: undefined }),
+  };
+}
 
 describe("PiAgentRuntime", () => {
   it("passes Fitz runtime locations to the session factory", async () => {
@@ -67,7 +78,7 @@ describe("PiAgentRuntime", () => {
     let planned = false; let ready = false; const prompts: string[] = [];
     const runtime = new PiAgentRuntime({
       toolPolicy: async () => ({ action: "allow" }),
-      customTools: () => [{ ...createTrashTool(async () => ({ moved: 0, entries: [] })), name: "agent_plan" }],
+      customTools: () => [testTool("agent_plan")],
       runPlan: () => ({
         initialInstruction: "CREATE DURABLE PLAN FIRST",
         admissionReason: (call) => !planned && call.toolName !== "agent_plan" ? "plan required" : undefined,
@@ -751,6 +762,7 @@ describe("PiAgentRuntime", () => {
       createSession: async (options) => ({ subscribe: (next) => { listener = next; return () => undefined; }, prompt: async () => {
         expect(await options.approveTool({ toolCallId: "read-1", toolName: "read", input: { path: "README.md" } })).toEqual({ allowed: true });
         expect(await options.approveTool({ toolCallId: "web-1", toolName: "web_search", input: { query: "Pi extensions" } })).toEqual({ allowed: true });
+        expect(await options.approveTool({ toolCallId: "source-1", toolName: "source_check", input: { claim: "Pi supports extensions" } })).toEqual({ allowed: true });
         expect(await options.approveTool({ toolCallId: "plan-1", toolName: "agent_plan", input: { action: "set" } })).toEqual({ allowed: true });
         expect(await options.approveTool({ toolCallId: "img-1", toolName: "generate_image", input: { prompt: "a cat" } })).toEqual({ allowed: false, reason: "generate_image is blocked in Read only mode" });
         listener({ type: "message_update", assistantMessageEvent: { type: "text_delta", delta: "blocked" } });
@@ -837,8 +849,6 @@ describe("PiAgentRuntime", () => {
         cwd,
         baseUrl: `http://127.0.0.1:${address.port}/v1`,
         apiKey: "private-pi-token",
-        sessionQuery: { query: async () => undefined } as unknown as SessionQueryService,
-        customTools: () => [createTrashTool(async () => ({ moved: 0, entries: [] }))],
         spillToolResult: async ({ content }) => { const path = join(cwd, ".fitz", "tool-results", "probe.txt"); await mkdir(dirname(path), { recursive: true }); await writeFile(path, JSON.stringify(content), "utf8"); return { path }; },
       });
       const events = [];
@@ -847,11 +857,15 @@ describe("PiAgentRuntime", () => {
       expect(authorizations).toEqual(["Bearer private-pi-token", "Bearer private-pi-token"]);
       expect(requests[0].model).toBe("smart");
       expect(requests[0].tools[0]).toMatchObject({ type: "function", function: { name: "read" } });
-      expect(requests[0].tools.map((tool: any) => tool.function?.name ?? tool.name)).toEqual(expect.arrayContaining(["read", "bash", "edit", "write", "grep", "find", "ls"]));
+      expect(requests[0].tools.map((tool: any) => tool.function?.name ?? tool.name)).toEqual(expect.arrayContaining([
+        "read", "bash", "edit", "write", "grep", "find", "ls",
+        "web_search", "source_check", "fetch_content", "get_search_content",
+      ]));
       // Every tool name shipped to the OpenAI-compatible engine must match the
       // `^[a-zA-Z0-9_-]+$` function-name pattern (dots get rejected with a 400).
       const toolNames: string[] = requests[0].tools.map((tool: any) => tool.function?.name ?? tool.name);
-      expect(toolNames).toEqual(expect.arrayContaining([SESSION_LOOKUP_TOOL, TRASH_TOOL]));
+      expect(toolNames).not.toContain("fitz_trash");
+      expect(toolNames).not.toContain("fitz_session");
       expect(toolNames.every((name: string) => /^[a-zA-Z0-9_-]+$/.test(name))).toBe(true);
       const replayedTool = requests[1].messages.find((message: any) => message.role === "tool");
       const replayedToolText = JSON.stringify(replayedTool?.content);
@@ -867,6 +881,51 @@ describe("PiAgentRuntime", () => {
     } finally {
       await new Promise<void>((resolve) => server.close(() => resolve()));
       await rm(cwd, { recursive: true, force: true });
+    }
+  }, 30_000);
+
+  it("auto-enables tool_search above the threshold and activates a hidden tool for the next Pi turn", async () => {
+    const cwd = await mkdtemp(join(tmpdir(), "fitz-pi-tool-search-"));
+    const agentDir = await mkdtemp(join(tmpdir(), "fitz-pi-tool-search-agent-"));
+    const requests: any[] = [];
+    const server = createServer(async (request, response) => {
+      let body = ""; for await (const chunk of request) body += chunk; requests.push(JSON.parse(body));
+      response.writeHead(200, { "content-type": "text/event-stream" });
+      if (requests.length === 1) {
+        sse(response, { choices: [{ index: 0, delta: { role: "assistant", tool_calls: [{ index: 0, id: "call-search", type: "function", function: { name: "tool_search", arguments: '{"query":"special_hidden"}' } }] }, finish_reason: null }] });
+        sse(response, { choices: [{ index: 0, delta: {}, finish_reason: "tool_calls" }], usage: { prompt_tokens: 10, completion_tokens: 5 } });
+      } else {
+        sse(response, { choices: [{ index: 0, delta: { role: "assistant", content: "Hidden tool is ready" }, finish_reason: null }] });
+        sse(response, { choices: [{ index: 0, delta: {}, finish_reason: "stop" }], usage: { prompt_tokens: 20, completion_tokens: 5 } });
+      }
+      response.end("data: [DONE]\n\n");
+    });
+    server.listen(0, "127.0.0.1"); await once(server, "listening");
+    const address = server.address(); if (!address || typeof address === "string") throw new Error("Expected server address");
+    try {
+      const customTools = Array.from({ length: 15 }, (_, index) => testTool(index === 14 ? "special_hidden" : `extra_${index}`));
+      const runtime = new PiAgentRuntime({
+        cwd,
+        agentDir,
+        baseUrl: `http://127.0.0.1:${address.port}/v1`,
+        customTools: () => customTools,
+        toolSearchThreshold: 10,
+      });
+      const events = [];
+      for await (const event of runtime.run({ model: "smart", messages: [{ role: "user", content: "Find the special capability" }], maxTokens: 128 })) events.push(event);
+
+      expect(requests).toHaveLength(2);
+      const firstTools = requests[0].tools.map((entry: any) => entry.function?.name ?? entry.name);
+      const secondTools = requests[1].tools.map((entry: any) => entry.function?.name ?? entry.name);
+      expect(firstTools).toEqual(["read", "bash", "edit", "write", "grep", "find", "ls", "web_search", "tool_search"]);
+      expect(firstTools).not.toContain("special_hidden");
+      expect(secondTools).toEqual([...firstTools, "special_hidden"]);
+      expect(JSON.stringify(requests[1].messages)).toContain("special_hidden (activated)");
+      expect(events).toContainEqual(expect.objectContaining({ type: "assistant.delta", text: "Hidden tool is ready" }));
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+      await rm(cwd, { recursive: true, force: true });
+      await rm(agentDir, { recursive: true, force: true });
     }
   }, 30_000);
 
@@ -1185,7 +1244,7 @@ describe("PiAgentRuntime", () => {
   it("enforces an explicit Fast-worker request and then releases parent tools", async () => {
     let listener: Parameters<PiSession["subscribe"]>[0] = () => undefined;
     const runtime = new PiAgentRuntime({
-      customTools: () => [{ ...createTrashTool(async () => ({ moved: 0, entries: [] })), name: "subagent" }],
+      customTools: () => [testTool("subagent")],
       subagentBudget: () => ({ default: 0, smart: 1, fast: 3 }),
       toolPolicy: async () => ({ action: "allow" }),
       createSession: async (options) => ({
@@ -1249,7 +1308,7 @@ describe("PiAgentRuntime", () => {
       listener({ type: "message_update", assistantMessageEvent: { type: "text_delta", delta: "I launched them." } });
     });
     const runtime = new PiAgentRuntime({
-      customTools: () => [{ ...createTrashTool(async () => ({ moved: 0, entries: [] })), name: "subagent" }],
+      customTools: () => [testTool("subagent")],
       subagentBudget: () => ({ default: 0, smart: 0, fast: 2 }),
       createSession: async () => ({
         subscribe: (next) => { listener = next; return () => undefined; },
@@ -1292,146 +1351,23 @@ describe("PiAgentRuntime", () => {
   });
 });
 
-describe("fitz_session session lookup tool", () => {
-  const snapshot: PiSessionSnapshot = {
-    title: "Find the session",
-    status: "completed",
-    updatedAt: "2026-08-06T00:31:00Z",
-    messages: [
-      { sequence: 1, role: "user", text: "Where is my session?" },
-      { sequence: 2, role: "assistant", text: "Let me look it up." },
-    ],
-  };
-
-  it("formats a snapshot as a readable transcript", () => {
-    expect(formatSessionSnapshot(snapshot)).toBe([
-      "Session: Find the session",
-      "Status: completed",
-      "Updated: 2026-08-06T00:31:00Z",
-      "[1] USER: Where is my session?",
-      "[2] ASSISTANT: Let me look it up.",
-    ].join("\n"));
-  });
-
-  it("returns the formatted transcript when the session exists", async () => {
-    const service = {
-      query: async (request: { sessionId: string }) => request.sessionId === "abc-123"
-        ? { snapshot } as any
-        : undefined,
-    } as unknown as SessionQueryService;
-    const tool = createSessionLookupTool(service);
-    expect(tool.name).toBe(SESSION_LOOKUP_TOOL);
-    const result = await tool.execute("call-1", { sessionId: "abc-123" });
-    expect(result).toEqual({
-      content: [{ type: "text", text: formatSessionSnapshot(snapshot) }],
-      details: { source: "fitz_session" },
-    });
-  });
-
-  it("forwards and formats a requested forensic section", async () => {
-    let seen: { section?: string; includeArtifactContent?: boolean } | undefined;
-    const forensics = {
-      schemaVersion: 1,
-      generatedAt: "2026-08-06T00:31:00Z",
-      session: { id: "abc-123", title: "Find the session", status: "completed", createdAt: "2026-08-06T00:00:00Z", updatedAt: "2026-08-06T00:31:00Z" },
-      transcript: [], evidence: [], runs: [], approvals: [], artifacts: [], mediaJobs: [], usage: [], auditEvents: [], lifecycleEvents: [], legacyInferenceRequests: [], gpuWork: [],
-      coverage: { normalizedAdapterEvidence: true, persistenceErrors: [], rawProviderWirePayloads: "not-captured", externalProcessLogs: "not-captured", reasoning: "emitted-events-only", artifactContent: "metadata-only" },
-    } as SessionForensicsBundle;
-    const service = {
-      query: async (request: { section?: string; includeArtifactContent?: boolean }) => {
-        seen = request;
-        return { snapshot: { ...snapshot, forensics } } as any;
-      },
-    } as unknown as SessionQueryService;
-    const tool = createSessionLookupTool(service);
-    const result = await tool.execute("call-1", { sessionId: "abc-123", section: "overview", includeArtifactContent: true });
-    expect(seen).toEqual({ sessionId: "abc-123", section: "overview", includeArtifactContent: true });
-    expect(result.details).toEqual({ source: "fitz_session", section: "overview" });
-    expect(result.content[0]).toMatchObject({ type: "text", text: expect.stringContaining("Inference evidence: 0") });
-  });
-
-  it("reports a missing session gracefully", async () => {
-    const tool = createSessionLookupTool({ query: async () => undefined } as unknown as SessionQueryService);
-    const result = await tool.execute("call-1", { sessionId: "missing" });
-    expect(result.content[0]).toMatchObject({ type: "text", text: "No Fitz session found with id missing." });
-  });
-
-  it("turns query failures into an agent-readable message instead of crashing the tool", async () => {
-    const tool = createSessionLookupTool({ query: async () => { throw new Error("store locked"); } } as unknown as SessionQueryService);
-    const result = await tool.execute("call-1", { sessionId: "abc-123" });
-    expect(result.content[0]).toMatchObject({ type: "text", text: "Could not read Fitz session abc-123: store locked" });
-  });
-
-  it("forwards the canonical session query and enforces the run owner", async () => {
-    let seenRequest: unknown;
-    let seenQuery: SessionQueryService | undefined;
-    const service = {
-      query: async (request: unknown) => { seenRequest = request; return undefined; },
-    } as unknown as SessionQueryService;
-    const runtime = new PiAgentRuntime({
-      sessionQuery: service,
-      createSession: async (options) => {
-        seenQuery = options.sessionQuery;
-        return { subscribe: (listener) => { listener({ type: "message_update", assistantMessageEvent: { type: "text_delta", delta: "ok" } }); return () => undefined; }, prompt: async () => undefined, abort: async () => undefined, dispose: () => undefined };
-      },
-    });
-    const events = [];
-    for await (const event of runtime.run({ model: "fast", messages: [{ role: "user", content: "hi" }] }, undefined, { ownerUserId: "owner-1" })) events.push(event);
-    expect(seenQuery).toBeDefined();
-    await seenQuery!.query({ sessionId: "other-session" });
-    expect(seenRequest).toEqual({ sessionId: "other-session", ownerUserId: "owner-1" });
-    expect(events).toEqual([{ type: "assistant.delta", text: "ok" }]);
-  });
-
-  it("does not surface a session query when none is configured", async () => {
-    let seenQuery: unknown = "unset";
-    const runtime = new PiAgentRuntime({
-      createSession: async (options) => {
-        seenQuery = options.sessionQuery;
-        return { subscribe: (listener) => { listener({ type: "message_update", assistantMessageEvent: { type: "text_delta", delta: "ok" } }); return () => undefined; }, prompt: async () => undefined, abort: async () => undefined, dispose: () => undefined };
-      },
-    });
-    const events = []; for await (const event of runtime.run({ model: "fast", messages: [{ role: "user", content: "hi" }] })) events.push(event);
-    expect(seenQuery).toBeUndefined();
-    expect(events).toEqual([{ type: "assistant.delta", text: "ok" }]);
-  });
-
-  it("is treated as read-only by the approval gate", async () => {
-    let listener: Parameters<PiSession["subscribe"]>[0] = () => undefined;
-    const runtime = new PiAgentRuntime({
-      sessionQuery: { query: async () => undefined } as unknown as SessionQueryService,
-      createSession: async (options) => ({
-        subscribe: (next) => { listener = next; return () => undefined; },
-        prompt: async () => {
-          const decision = await options.approveTool({ toolCallId: "fitz-session-1", toolName: SESSION_LOOKUP_TOOL, input: { sessionId: "abc-123" } });
-          expect(decision).toEqual({ allowed: true });
-          listener({ type: "message_update", assistantMessageEvent: { type: "text_delta", delta: "read" } });
-        },
-        abort: async () => undefined,
-        dispose: () => undefined,
-      }),
-    });
-    const events = [];
-    for await (const event of runtime.run({ model: "fast", accessMode: "read-only", messages: [{ role: "user", content: "read my session" }] })) events.push(event);
-    expect(events).toEqual([{ type: "assistant.delta", text: "read" }]);
-  });
-});
-
 describe("readEnabledExtensionDirs", () => {
   it("returns the dirs of enabled registry packages only", async () => {
     const agentDir = await mkdtemp(join(tmpdir(), "fitz-pi-registry-"));
     try {
       await mkdir(join(agentDir, "extensions", "pi-a"), { recursive: true });
       await mkdir(join(agentDir, "extensions", "pi-b"), { recursive: true });
+      await mkdir(join(agentDir, "extensions", "pi-web-access"), { recursive: true });
       await writeFile(join(agentDir, "extensions", "registry.json"), JSON.stringify({
         version: 1,
         packages: [
           { source: "npm:pi-a", name: "pi-a", enabled: true },
           { source: "npm:pi-b", name: "pi-b", enabled: false },
+          { source: "npm:pi-web-access", name: "pi-web-access", enabled: true },
           { source: "local:/missing", name: "pi-gone", enabled: true },
         ],
       }));
-      // Disabled packages are excluded, and so are enabled entries whose dir vanished.
+      // Disabled, missing, and Fitz-bundled core packages are excluded.
       expect(await readEnabledExtensionDirs(agentDir)).toEqual([join(agentDir, "extensions", "pi-a")]);
     } finally { await rm(agentDir, { recursive: true, force: true }); }
   });

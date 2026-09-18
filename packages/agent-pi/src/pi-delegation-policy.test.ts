@@ -52,6 +52,18 @@ describe("PiDelegationPolicy", () => {
     expect(policy.admissionReason(call("read-3", "read", {}))).toContain("2-tool budget");
   });
 
+  it("does not charge tool discovery against a delegated worker's work budget", () => {
+    const policy = new PiDelegationPolicy({
+      model: "fast",
+      delegation: { role: role(1), parentRunId: "parent" },
+      messages: [{ role: "user", content: "Research this area." }],
+    }, undefined);
+
+    expect(policy.admissionReason(call("search", "tool_search", { query: "calendar" }))).toBeUndefined();
+    expect(policy.admissionReason(call("read-1", "read", {}))).toBeUndefined();
+    expect(policy.admissionReason(call("read-2", "read", {}))).toContain("1-tool budget");
+  });
+
   it("does not let duplicate tool-call ids satisfy initial fan-out twice", () => {
     const policy = new PiDelegationPolicy(
       { model: "fast", messages: [{ role: "user", content: "Launch two researcher subagents." }] },

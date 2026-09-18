@@ -17,6 +17,19 @@ describe("PiPackageService", () => {
     expect(result).toEqual({ total: 1, packages: [expect.objectContaining({ name: "pi-example", version: "1.2.3", publisher: "fitz", types: ["skill"] })] });
   });
 
+  it("keeps bundled web access out of the user extension catalog", async () => {
+    const service = new PiPackageService({
+      agentDir: await temporaryDirectory(), cwd: process.cwd(),
+      fetch: async () => new Response(JSON.stringify({ total: 2, objects: [
+        { package: { name: "pi-web-access", version: "0.18.0", keywords: ["pi-package", "extension"] } },
+        { package: { name: "pi-example", version: "1.0.0", keywords: ["pi-package", "extension"] } },
+      ] })) as typeof fetch,
+    });
+    const result = await service.catalog("", 0, 10);
+    expect(result.total).toBe(1);
+    expect(result.packages.map((entry) => entry.name)).toEqual(["pi-example"]);
+  });
+
   it("sorts the npm catalog by popularity when downloads is requested", async () => {
     const requested: string[] = [];
     const service = new PiPackageService({
@@ -97,6 +110,31 @@ describe("PiPackageService", () => {
     await expect(access(join(agentDir, "extensions", "package"))).rejects.toThrow();
   });
 
+  it("prunes legacy web-access registration and reserves the bundled package", async () => {
+    const root = await temporaryDirectory();
+    const agentDir = join(root, "agent");
+    const extensions = join(agentDir, "extensions");
+    const bundledDir = join(extensions, "pi-web-access");
+    const userDir = join(extensions, "pi-example");
+    await mkdir(bundledDir, { recursive: true });
+    await mkdir(userDir, { recursive: true });
+    await writeFile(join(bundledDir, "package.json"), JSON.stringify({ name: "pi-web-access", version: "0.18.0", pi: { extensions: ["index.ts"] } }));
+    await writeFile(join(userDir, "package.json"), JSON.stringify({ name: "pi-example", version: "1.0.0", pi: { extensions: ["index.ts"] } }));
+    await writeFile(join(extensions, "registry.json"), JSON.stringify({ version: 1, packages: [
+      { source: "npm:pi-web-access", name: "pi-web-access", version: "0.18.0", enabled: true },
+      { source: "npm:pi-example", name: "pi-example", version: "1.0.0", enabled: true },
+    ] }));
+    const service = new PiPackageService({ agentDir, cwd: root });
+
+    expect(await service.installed()).toEqual([expect.objectContaining({ displayName: "pi-example" })]);
+    expect(JSON.parse(await readFile(join(extensions, "registry.json"), "utf8"))).toEqual({
+      version: 1,
+      packages: [{ source: "npm:pi-example", name: "pi-example", version: "1.0.0", enabled: true }],
+    });
+    await expect(access(bundledDir)).resolves.toBeUndefined();
+    await expect(service.install("npm:pi-web-access")).rejects.toThrow("ships with Fitz");
+  });
+
   it("installs an npm Pi package into its own folder with its own node_modules", async () => {
     const root = await temporaryDirectory();
     const agentDir = join(root, "agent");
@@ -104,17 +142,17 @@ describe("PiPackageService", () => {
     await writeFile(stub, stubNpm, "utf8");
     const service = new PiPackageService({ agentDir, cwd: root, npmCommand: [process.execPath, stub] });
 
-    await service.install("npm:pi-web-access");
+    await service.install("npm:pi-example-access");
     const [installed] = await service.installed();
-    expect(installed).toEqual(expect.objectContaining({ source: "npm:pi-web-access", displayName: "pi-web-access", version: "1.0.0", enabled: true, installedPath: join(agentDir, "extensions", "pi-web-access") }));
+    expect(installed).toEqual(expect.objectContaining({ source: "npm:pi-example-access", displayName: "pi-example-access", version: "1.0.0", enabled: true, installedPath: join(agentDir, "extensions", "pi-example-access") }));
     expect(JSON.parse(await readFile(join(agentDir, "extensions", "registry.json"), "utf8"))).toEqual({
       version: 1,
-      packages: [{ source: "npm:pi-web-access", name: "pi-web-access", version: "1.0.0", enabled: true }],
+      packages: [{ source: "npm:pi-example-access", name: "pi-example-access", version: "1.0.0", enabled: true }],
     });
     // The wrapper install is hoisted: the package's real manifest and files sit at the
     // folder root, with its own node_modules beside them.
-    expect(JSON.parse(await readFile(join(agentDir, "extensions", "pi-web-access", "package.json"), "utf8")).name).toBe("pi-web-access");
-    expect(await readFile(join(agentDir, "extensions", "pi-web-access", "index.js"), "utf8")).toBe("export default {};\n");
+    expect(JSON.parse(await readFile(join(agentDir, "extensions", "pi-example-access", "package.json"), "utf8")).name).toBe("pi-example-access");
+    expect(await readFile(join(agentDir, "extensions", "pi-example-access", "index.js"), "utf8")).toBe("export default {};\n");
   });
 
   it("keeps a package's config.json when updating it", async () => {
@@ -123,15 +161,15 @@ describe("PiPackageService", () => {
     const stub = join(root, "stub-npm.js");
     await writeFile(stub, stubNpm, "utf8");
     const service = new PiPackageService({ agentDir, cwd: root, npmCommand: [process.execPath, stub] });
-    await service.install("npm:pi-web-access");
-    const configPath = join(agentDir, "extensions", "pi-web-access", "config.json");
+    await service.install("npm:pi-example-access");
+    const configPath = join(agentDir, "extensions", "pi-example-access", "config.json");
     await writeFile(configPath, JSON.stringify({ retries: 3 }));
 
     process.env.FITZ_STUB_VERSION = "2.0.0";
-    try { await service.update("npm:pi-web-access"); }
+    try { await service.update("npm:pi-example-access"); }
     finally { delete process.env.FITZ_STUB_VERSION; }
 
-    expect(await service.installed()).toEqual([expect.objectContaining({ source: "npm:pi-web-access", version: "2.0.0" })]);
+    expect(await service.installed()).toEqual([expect.objectContaining({ source: "npm:pi-example-access", version: "2.0.0" })]);
     expect(JSON.parse(await readFile(configPath, "utf8"))).toEqual({ retries: 3 });
   });
 

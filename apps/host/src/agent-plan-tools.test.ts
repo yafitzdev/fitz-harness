@@ -181,7 +181,10 @@ describe("durable agent plans", () => {
 
     expect(planAdmissionReason(store, "parent", { toolName: "agent_plan", input: { action: "status", wait_seconds: 30 } }))
       .toContain("accelerators");
-    store.appendAgentEvent({ protocolVersion: "1", runId: "parent", sequence: 2, timestamp: NOW, type: "tool.started", data: { toolName: "read" } });
+    store.appendAgentEvent({ protocolVersion: "1", runId: "parent", sequence: 2, timestamp: NOW, type: "tool.started", data: { toolName: "tool_search" } });
+    expect(planAdmissionReason(store, "parent", { toolName: "agent_plan", input: { action: "status", wait_seconds: 30 } }))
+      .toContain("accelerators");
+    store.appendAgentEvent({ protocolVersion: "1", runId: "parent", sequence: 3, timestamp: NOW, type: "tool.started", data: { toolName: "read" } });
     expect(planAdmissionReason(store, "parent", { toolName: "agent_plan", input: { action: "status", wait_seconds: 30 } }))
       .toBeUndefined();
     store.close();

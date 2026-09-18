@@ -1,9 +1,8 @@
 /**
  * Agent trash: deletes become moves into `<workspace>/.fitz-trash/<runId>/`.
  *
- * The policy engine rewrites `rm` commands into `mv` commands that land here, and the
- * `fitz_trash` tool routes through the same service, so a hard delete is impossible:
- * the worst case is "moved to trash", which the management API can restore.
+ * The policy engine rewrites `rm` commands into `mv` commands that land here, so agent
+ * deletion is recoverable through the management API without a separate model-facing tool.
  *
  * The trash dir lives inside the workspace (same filesystem → atomic renames) but is
  * classified "protected" so the agent can never touch it.

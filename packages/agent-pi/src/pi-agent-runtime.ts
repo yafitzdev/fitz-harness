@@ -1,19 +1,8 @@
 import type { AgentRuntime, AgentRuntimeEvent, AgentRuntimeRun, AgentRuntimeRunOptions } from "@fitz/agent-core";
-import type {
-  AgentRunRequest,
-  ChatMessage,
-  SessionQueryMessage,
-  SessionQueryRequest,
-  SessionQuerySection,
-  SessionQuerySnapshot,
-  SessionQueryService,
-  ToolAccessMode,
-} from "@fitz/protocol";
+import type { AgentRunRequest, ChatMessage, ToolAccessMode } from "@fitz/protocol";
 import type { Message, Model } from "@earendil-works/pi-ai/compat";
 import type { AgentToolResult, ToolDefinition } from "@earendil-works/pi-coding-agent";
 export type { ToolDefinition } from "@earendil-works/pi-coding-agent";
-import { LSP_TOOL_NAME } from "./lsp-tool.js";
-import { Type } from "typebox";
 import { existsSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -30,6 +19,13 @@ import {
   runtimeControlPrompt,
   type PromptProvenance,
 } from "./prompts.js";
+import {
+  createToolSearchTool,
+  DEFAULT_TOOL_SEARCH_THRESHOLD,
+  selectInitialTools,
+  TOOL_SEARCH_TOOL,
+} from "./tool-search.js";
+import { bundledWebAccessExtensionDir, isBundledCorePiPackage } from "./core-tools.js";
 
 type PiEvent =
   | { type: "message_start"; message: { role?: string; content?: unknown } }
@@ -75,13 +71,6 @@ export type ToolEvaluation =
 export type ToolEvaluator = (request: PiToolCall & { sessionId?: string; cwd: string; runId?: string }, signal: AbortSignal) => Promise<ToolEvaluation>;
 /** Redacts secrets from tool output before it reaches the model. Return undefined to leave output unchanged. */
 export type ToolResultRedactor = (event: { toolName: string; content: unknown[] }) => unknown[] | undefined;
-/** Outcome of moving paths to the agent trash. */
-export interface TrashMoveResult { moved: number; entries: Array<{ originalPath: string; trashPath: string }> }
-export type TrashToolHandler = (input: { paths: string[] }) => Promise<TrashMoveResult | { error: string }>;
-/** Canonical query message/snapshot aliases kept for the Pi adapter boundary. */
-export type PiSessionMessage = SessionQueryMessage;
-export type PiSessionSnapshot = SessionQuerySnapshot;
-export type PiSessionLookupSection = SessionQuerySection;
 export type SubagentRoute = "default" | "fast" | "smart";
 export type SubagentRouteBudget = Readonly<Record<SubagentRoute, number>>;
 export interface PiRunPlanPolicy {
@@ -122,8 +111,6 @@ export type PiSessionFactory = (options: {
    * recent window so tool output cannot fill their shorter shared context. */
   compaction?: { reserveTokens: number; keepRecentTokens: number };
   approveTool: (request: PiToolCall) => Promise<PiToolApprovalResult>;
-  /** Canonical session query boundary. */
-  sessionQuery?: SessionQueryService;
   /** Deterministic policy evaluation. When present it runs before `approveTool` for every tool call. */
   evaluateTool?: (request: PiToolCall) => Promise<ToolEvaluation>;
   /** Acquire an exclusive lease immediately before an allowed mutating tool executes. */
@@ -131,7 +118,7 @@ export type PiSessionFactory = (options: {
   /** Post-execution redaction of tool results before the model sees them. */
   redactResult?: ToolResultRedactor;
   spillResult?: (request: Omit<ToolResultSpillRequest, "runId" | "sessionId">) => Promise<{ path: string }>;
-  /** Extra tools registered per run (e.g. `fitz_trash`). */
+  /** Extra tools registered per run. */
   customTools?: ToolDefinition[];
   /** Trusted localhost-only correlation propagated to the Fitz completion gateway. */
   workContext?: PiWorkContext;
@@ -140,6 +127,9 @@ export type PiSessionFactory = (options: {
   history?: ChatMessage[];
   requestInstructions?: string[];
   runInstructions?: string[];
+  /** Registry-size cutoff after which runtime-owned tool discovery replaces
+   * non-essential tool schemas. Explicit activeTools allowlists bypass it. */
+  toolSearchThreshold?: number;
 }) => Promise<PiSession>;
 export interface PiAgentRuntimeOptions {
   cwd?: string | ((request: AgentRunRequest) => string);
@@ -159,8 +149,6 @@ export interface PiAgentRuntimeOptions {
   requestToolApproval?: ToolApprovalRequester;
   agentDir?: string;
   llmRoot?: string;
-  /** Canonical session query boundary for the read-only fitz_session tool. */
-  sessionQuery?: SessionQueryService;
   /** Deterministic host policy engine; evaluated for every non-read-only tool call before any approval gate. */
   toolPolicy?: ToolEvaluator;
   /** Coordinates workspace-mutating tools across concurrent agent runs. */
@@ -180,6 +168,8 @@ export interface PiAgentRuntimeOptions {
   runPlan?: (request: AgentRunRequest, context?: AgentRuntimeRunOptions) => PiRunPlanPolicy | undefined;
   /** Forward task correlation headers to the model endpoint. Enable only for Fitz's bundled localhost gateway. */
   forwardWorkContext?: boolean;
+  /** Auto-enable tool_search once the full registry grows beyond this size. */
+  toolSearchThreshold?: number;
 }
 
 export interface ToolResultSpillRequest {
@@ -196,10 +186,6 @@ const CODING_TOOLS = ["read", "bash", "edit", "write", "grep", "find", "ls"] as 
  * It deliberately carries no natural-language instruction for the model to
  * parrot or reinterpret; the actual control text lives in the system prompt. */
 export const FITZ_RUNTIME_CONTROL_ACTIVATION = "<fitz_runtime_control activation=\"system-prompt\" />";
-/** Read-only tool that reads a past conversation from the Fitz session store. */
-export const SESSION_LOOKUP_TOOL = "fitz_session";
-/** Explicit trash tool: the agent can offer to move files to the run trash instead of deleting. */
-export const TRASH_TOOL = "fitz_trash";
 /**
  * Media-generation tools (§5.9): Ask-first in every access mode — generation is paid
  * work (KD-7), so these never auto-allow even in full mode without a human gate.
@@ -208,14 +194,14 @@ export const TRASH_TOOL = "fitz_trash";
  */
 export const MEDIA_TOOLS = new Set(["generate_image", "generate_video", "generate_audio"]);
 const READ_ONLY_TOOLS = new Set([
-  "read", "grep", "find", "ls", SESSION_LOOKUP_TOOL,
+  "read", "grep", "find", "ls",
   // Durable plan updates mutate host bookkeeping, not the user's workspace.
   // They must remain available in Read only mode or every planned chat loops
   // forever trying to create the mandatory plan with a blocked tool.
   "agent_plan",
   // Fitz's bundled research extension tools only fetch public content and are
   // safe in researcher/reviewer read-only child sessions.
-  LSP_TOOL_NAME, "web_search", "fetch_content", "get_search_content",
+  "web_search", "source_check", "fetch_content", "get_search_content", TOOL_SEARCH_TOOL,
 ]);
 
 export class PiAgentRuntime implements AgentRuntime {
@@ -232,7 +218,6 @@ export class PiAgentRuntime implements AgentRuntime {
   readonly #requestToolApproval: ToolApprovalRequester | undefined;
   readonly #agentDir: string;
   readonly #llmRoot: string;
-  readonly #sessionQuery: SessionQueryService | undefined;
   readonly #toolPolicy: ToolEvaluator | undefined;
   readonly #toolLease: ToolLeaseAcquirer | undefined;
   readonly #redactToolResult: ToolResultRedactor | undefined;
@@ -241,6 +226,7 @@ export class PiAgentRuntime implements AgentRuntime {
   readonly #subagentBudget: ((request: AgentRunRequest, context?: AgentRuntimeRunOptions) => SubagentRouteBudget | undefined) | undefined;
   readonly #runPlan: ((request: AgentRunRequest, context?: AgentRuntimeRunOptions) => PiRunPlanPolicy | undefined) | undefined;
   readonly #forwardWorkContext: boolean;
+  readonly #toolSearchThreshold: number;
   constructor(options: PiAgentRuntimeOptions = {}) {
     this.#cwd = options.cwd ?? process.cwd();
     this.#tools = options.tools ?? CODING_TOOLS;
@@ -254,7 +240,6 @@ export class PiAgentRuntime implements AgentRuntime {
     this.#requestToolApproval = options.requestToolApproval;
     this.#agentDir = options.agentDir ?? process.env.FITZ_PI_AGENT_DIR ?? `${process.cwd()}/.fitz-pi`;
     this.#llmRoot = options.llmRoot ?? process.env.FITZ_LLM_ROOT ?? `${process.cwd()}/.llm`;
-    this.#sessionQuery = options.sessionQuery;
     this.#toolPolicy = options.toolPolicy;
     this.#toolLease = options.toolLease;
     this.#redactToolResult = options.redactToolResult;
@@ -263,6 +248,7 @@ export class PiAgentRuntime implements AgentRuntime {
     this.#subagentBudget = options.subagentBudget;
     this.#runPlan = options.runPlan;
     this.#forwardWorkContext = options.forwardWorkContext ?? false;
+    this.#toolSearchThreshold = options.toolSearchThreshold ?? DEFAULT_TOOL_SEARCH_THRESHOLD;
   }
   run(request: AgentRunRequest, signal?: AbortSignal, options?: AgentRuntimeRunOptions): AgentRuntimeRun {
     const channel = new EventChannel(); let session: PiSession | undefined; const controller = new AbortController();
@@ -313,7 +299,6 @@ export class PiAgentRuntime implements AgentRuntime {
             return decision;
           });
         },
-        ...(this.#sessionQuery ? { sessionQuery: scopedSessionQuery(this.#sessionQuery, options?.ownerUserId) } : {}),
         ...(this.#toolPolicy || this.#requestToolApproval
           ? { evaluateTool: async (toolCall) => {
               const admissionReason = runPlan?.admissionReason(toolCall) ?? delegation.admissionReason(toolCall) ?? workTools.admissionReason(toolCall);
@@ -332,6 +317,7 @@ export class PiAgentRuntime implements AgentRuntime {
         ...(promptInput.history.length ? { history: promptInput.history } : {}),
         ...(promptInput.requestInstructions.length ? { requestInstructions: promptInput.requestInstructions } : {}),
         ...(initialInstructions.length ? { runInstructions: initialInstructions } : {}),
+        toolSearchThreshold: this.#toolSearchThreshold,
       }); session = created; if (controller.signal.aborted) { await created.abort(); throw abortError(); }
       return created;
     })();
@@ -511,7 +497,7 @@ export class PiAgentRuntime implements AgentRuntime {
   }
 }
 
-const TOOL_BUDGET_EXEMPT = new Set(["agent_plan", "subagent"]);
+const TOOL_BUDGET_EXEMPT = new Set(["agent_plan", "subagent", TOOL_SEARCH_TOOL]);
 
 /** Per-root-run circuit breaker for runaway exploratory loops. Correctness does
  * not depend on the model honoring its notice: once capacity is consumed,
@@ -622,7 +608,7 @@ async function createSdkSession(options: Parameters<PiSessionFactory>[0]): Promi
     // (extensions/registry.json), so upstream auto-discovery and settings.json packages
     // must not leak in. Only the registry's enabled package dirs are loaded.
     noExtensions: true,
-    additionalExtensionPaths: await readEnabledExtensionDirs(options.agentDir),
+    additionalExtensionPaths: [bundledWebAccessExtensionDir(), ...await readEnabledExtensionDirs(options.agentDir)],
     // A Fitz-owned seed prevents the SDK's Pi-branded default prompt from ever
     // becoming the base. The complete dynamic prompt is assembled below after
     // all active tools, skills, and project instructions are known.
@@ -678,33 +664,63 @@ async function createSdkSession(options: Parameters<PiSessionFactory>[0]): Promi
   });
   await resourceLoader.reload();
   const extensionTools = resourceLoader.getExtensions().extensions.flatMap((extension) => [...extension.tools.keys()]);
-  // The SDK treats `tools` as a strict allowlist that also filters custom tools, so every
-  // custom tool we register (fitz_trash, fitz_session, the sandboxed bash) must be named
+  // The SDK treats `tools` as a strict allowlist that also filters custom tools. Every
+  // custom tool and native-tool override we register must be named
   // here or it is silently dropped from the session's tool registry.
-  const customToolNames = [
-    ...(options.sessionQuery ? [SESSION_LOOKUP_TOOL] : []),
-    ...(options.customTools?.map((tool) => tool.name) ?? []),
-  ];
-  const enabledTools = options.activeTools
+  const customToolNames = options.customTools?.map((tool) => tool.name) ?? [];
+  const availableTools = options.activeTools
     ? [...new Set(options.activeTools)]
     : [...new Set([...(options.tools ?? CODING_TOOLS), ...extensionTools, ...customToolNames])];
+  if (availableTools.includes(TOOL_SEARCH_TOOL)) {
+    throw new Error(`${TOOL_SEARCH_TOOL} is reserved for Fitz runtime tool discovery`);
+  }
+  const selection = options.activeTools
+    ? { enabled: false, active: availableTools, hidden: [] }
+    : selectInitialTools(availableTools, options.toolSearchThreshold);
+  let activeToolNames = [...selection.active];
+  let allToolDefinitions: ToolDefinition[] = [];
+  let activateTools: ((names: readonly string[]) => void) | undefined;
+  const toolSearch = selection.enabled ? createToolSearchTool({
+    tools: () => allToolDefinitions,
+    activeToolNames: () => activeToolNames,
+    activateToolNames: (names) => {
+      if (!activateTools) throw new Error("Tool discovery is not ready");
+      activateTools(names);
+    },
+  }) : undefined;
+  const registeredTools = selection.enabled ? [...availableTools, TOOL_SEARCH_TOOL] : availableTools;
+  const registeredCustomTools = toolSearch ? [...(options.customTools ?? []), toolSearch] : options.customTools;
   const result = await sdk.createAgentSession({
     cwd: options.cwd,
-    tools: enabledTools,
+    tools: registeredTools,
     model,
     thinkingLevel: options.thinkingLevel ?? "off",
     modelRuntime,
     resourceLoader,
     settingsManager,
-    ...(options.sessionQuery || options.customTools?.length
-      ? { customTools: [...(options.sessionQuery ? [createSessionLookupTool(options.sessionQuery)] : []), ...(options.customTools ?? [])] }
-      : {}),
+    ...(registeredCustomTools?.length ? { customTools: registeredCustomTools } : {}),
     sessionManager: sdk.SessionManager.inMemory(options.cwd),
   });
   const session = result.session;
+  allToolDefinitions = availableTools.flatMap((name) => {
+    const definition = session.getToolDefinition(name);
+    return definition ? [definition] : [];
+  });
+  if (selection.enabled) {
+    activateTools = (names) => {
+      const requested = new Set(names);
+      activeToolNames = [...new Set([
+        ...activeToolNames,
+        ...availableTools.filter((name) => requested.has(name)),
+      ])];
+      session.setActiveToolsByName(activeToolNames);
+      serializeWorkspaceMutationTools(session.agent.state.tools);
+    };
+    session.setActiveToolsByName(activeToolNames);
+  }
   piBaseSystemPrompt = session.systemPrompt;
   const toolDefinitions = new Map<string, ToolDefinition>();
-  for (const name of enabledTools) {
+  for (const name of activeToolNames) {
     const definition = session.getToolDefinition(name);
     if (definition) toolDefinitions.set(name, definition);
   }
@@ -712,7 +728,7 @@ async function createSdkSession(options: Parameters<PiSessionFactory>[0]): Promi
     cwd: options.cwd,
     agentDir: options.agentDir,
     llmRoot: options.llmRoot,
-    selectedTools: enabledTools,
+    selectedTools: activeToolNames,
     toolDefinitions,
     contextFiles: resourceLoader.getAgentsFiles().agentsFiles,
     skills: resourceLoader.getSkills().skills,
@@ -854,159 +870,28 @@ function workContextHeaders(context: PiWorkContext): Record<string, string> {
   };
 }
 
-/**
- * The `fitz_session` read-only tool: lets the agent read a past conversation from the Fitz
- * session store (the host SQLite store) by session id. Registered only when the host supplies
- * a query service, so sessions without store access never see a dead tool.
- */
-export function createSessionLookupTool(source: SessionQueryService): ToolDefinition {
-  const parameters = Type.Object({
-    sessionId: Type.String({ description: "The Fitz session id (a UUID, e.g. shown in the session header popover) to read" }),
-    after: Type.Optional(Type.Number({ description: "Only return transcript entries with sequence greater than this value" })),
-    limit: Type.Optional(Type.Number({ description: "Maximum number of transcript entries to return (default 200, max 1000)" })),
-    section: Type.Optional(Type.Union([
-      Type.Literal("overview"), Type.Literal("transcript"), Type.Literal("runs"),
-      Type.Literal("evidence"), Type.Literal("artifacts"), Type.Literal("media"),
-      Type.Literal("audit"), Type.Literal("all"),
-    ], { description: "Forensic section to read; transcript is the default and all returns the complete session bundle" })),
-    includeArtifactContent: Type.Optional(Type.Boolean({ description: "Include artifact bytes in the artifacts/all sections (default false)" })),
-  });
-  const tool: ToolDefinition<typeof parameters> = {
-    name: SESSION_LOOKUP_TOOL,
-    label: "Fitz session lookup",
-    description:
-      "Read a past Fitz Harness conversation or its versioned forensic record by session id. The default transcript section is paginated. Use overview first when diagnosing a failure, then runs/evidence/audit/artifacts/media as needed; use all only when the complete bundle is small enough. The current session's history is injected automatically, so this tool is for looking up OTHER sessions. Returns a formatted section, or a message saying the session was not found.",
-    promptSnippet: "Read past Fitz conversations or forensic evidence by session id",
-    promptGuidelines: [
-      "When the user references a previous conversation, use this tool with the session id they provide (they can find it in the session header popover).",
-      "Prefer reading a session over guessing what was discussed — the durable forensic bundle is the source of truth for conversation and execution history.",
-      "For a failure, read overview, then the relevant run and evidence sections; do not infer a provider failure from transcript text alone.",
-    ],
-    parameters,
-    execute: async (_toolCallId, params) => {
-      try {
-        const request: SessionQueryRequest = {
-          sessionId: params.sessionId,
-          ...(params.after !== undefined ? { after: params.after } : {}),
-          ...(params.limit !== undefined ? { limit: params.limit } : {}),
-          ...(params.section !== undefined ? { section: params.section } : {}),
-          ...(params.includeArtifactContent !== undefined ? { includeArtifactContent: params.includeArtifactContent } : {}),
-        };
-        const snapshot = (await source.query(request))?.snapshot;
-        return snapshot
-          ? toolResult(formatSessionSnapshot(snapshot, params.section), { source: "fitz_session", ...(params.section ? { section: params.section } : {}) })
-          : toolResult(`No Fitz session found with id ${params.sessionId}.`);
-      } catch (error) {
-        return toolResult(`Could not read Fitz session ${params.sessionId}: ${error instanceof Error ? error.message : String(error)}`);
-      }
-    },
-  };
-  return tool;
-}
-
-function scopedSessionQuery(service: SessionQueryService, ownerUserId: string | undefined): SessionQueryService {
-  if (!ownerUserId) return service;
-  return {
-    query: (request) => service.query({ ...request, ownerUserId }),
-  };
-}
-
 export function toolResult(text: string, details: unknown = undefined): AgentToolResult<unknown> {
   return { content: [{ type: "text", text }], details };
 }
 
 /**
- * The `fitz_trash` tool: moves paths into the run's agent trash instead of deleting them.
- * The host wires the handler to its TrashService so deletes the model performs explicitly
- * go through the same recoverable path as rewritten `rm` commands. Registered only when the
- * host supplies a trash handler via `customTools`.
- */
-export function createTrashTool(handler: TrashToolHandler): ToolDefinition {
-  const parameters = Type.Object({
-    paths: Type.Array(Type.String({ description: "Files or directories to move to the agent trash. Use absolute paths or paths relative to the workspace root." })),
-  });
-  const tool: ToolDefinition<typeof parameters> = {
-    name: TRASH_TOOL,
-    label: "Fitz trash",
-    description:
-      "Move files or directories to the current run's trash folder instead of hard-deleting them. Trash lives inside the workspace under .fitz-trash, is recoverable, and is emptied only with the user's explicit approval. Prefer this over rm/rmdir/del for anything the user might want back.",
-    promptSnippet: "Move files to the run trash instead of deleting",
-    promptGuidelines: [
-      "Prefer fitz_trash over destructive shell commands (rm, rmdir, del, rd, unlink, shred) whenever you are removing user-visible files.",
-      "Trashed paths can be restored from the host management UI; never bypass the trash to permanently delete data.",
-    ],
-    parameters,
-    execute: async (_toolCallId, params) => {
-      try {
-        const result = await handler({ paths: params.paths });
-        if ("error" in result) return toolResult(result.error);
-        const lines = result.entries.map((entry) => `  ${entry.originalPath} -> ${entry.trashPath}`);
-        return toolResult(`Moved ${result.moved} path(s) to the run trash:\n${lines.join("\n")}`);
-      } catch (error) {
-        return toolResult(`Could not trash the requested paths: ${error instanceof Error ? error.message : String(error)}`);
-      }
-    },
-  };
-  return tool;
-}
-
-export function formatSessionSnapshot(snapshot: PiSessionSnapshot, section: PiSessionLookupSection = "transcript"): string {
-  if (snapshot.forensics && section !== "transcript") return formatForensics(snapshot, section);
-  const lines = [
-    `Session: ${snapshot.title}`,
-    `Status: ${snapshot.status}`,
-    `Updated: ${snapshot.updatedAt}`,
-    ...snapshot.messages.map((message) => `[${message.sequence}] ${message.role.toUpperCase()}: ${message.text}`),
-  ];
-  return lines.join("\n");
-}
-
-function formatForensics(snapshot: PiSessionSnapshot, section: PiSessionLookupSection): string {
-  const bundle = snapshot.forensics!;
-  if (section === "overview") {
-    return [
-      `Session: ${bundle.session.title}`,
-      `Status: ${bundle.session.status}`,
-      `Updated: ${bundle.session.updatedAt}`,
-      `Transcript entries: ${bundle.transcript.length}`,
-      `Runs: ${bundle.runs.length}`,
-      `Inference evidence: ${bundle.evidence.length}`,
-      `Media jobs: ${bundle.mediaJobs.length}`,
-      `Artifacts: ${bundle.artifacts.length}`,
-      `Coverage: ${safeJson(bundle.coverage)}`,
-      `Run ids: ${bundle.runs.map((entry) => `${entry.run.id} (${entry.run.status})`).join(", ") || "none"}`,
-    ].join("\n");
-  }
-  const value = section === "runs" ? { runs: bundle.runs }
-    : section === "evidence" ? { coverage: bundle.coverage, evidence: bundle.evidence, usage: bundle.usage }
-      : section === "artifacts" ? { artifacts: bundle.artifacts }
-        : section === "media" ? { mediaJobs: bundle.mediaJobs }
-          : section === "audit" ? { auditEvents: bundle.auditEvents, lifecycleEvents: bundle.lifecycleEvents, legacyInferenceRequests: bundle.legacyInferenceRequests, gpuWork: bundle.gpuWork }
-            : bundle;
-  return safeJson(value);
-}
-
-function safeJson(value: unknown): string {
-  try { return JSON.stringify(value, null, 2) ?? String(value); }
-  catch { return String(value); }
-}
-
-/**
  * Absolute paths of the enabled Pi extension package dirs, per the Fitz-managed registry at
  * `{agentDir}/extensions/registry.json`. Fitz keeps all Pi packages in one folder that is
- * itself the registry, so these dirs are the only Pi extensions a session loads. Disabled
- * entries and dirs that no longer exist are excluded; any read/parse error yields an empty
- * list so a missing or corrupt registry never breaks session creation.
+ * itself the user-extension registry. Disabled entries, dirs that no longer exist, and packages
+ * promoted into Fitz core are excluded; any read/parse error yields an empty list so a missing
+ * or corrupt registry never breaks session creation.
  */
 export async function readEnabledExtensionDirs(agentDir: string): Promise<string[]> {
   try {
     const registry = JSON.parse(await readFile(join(agentDir, "extensions", "registry.json"), "utf8")) as {
-      packages?: Array<{ name?: unknown; enabled?: unknown }>;
+      packages?: Array<{ name?: unknown; source?: unknown; enabled?: unknown }>;
     };
     if (!Array.isArray(registry.packages)) return [];
     return registry.packages
-      .filter((entry): entry is { name: string; enabled?: boolean } =>
-        Boolean(entry) && typeof entry.name === "string" && entry.enabled !== false)
+      .filter((entry): entry is { name: string; source?: string; enabled?: boolean } =>
+        Boolean(entry) && typeof entry.name === "string" && entry.enabled !== false
+        && !isBundledCorePiPackage(entry.name)
+        && !(typeof entry.source === "string" && isBundledCorePiPackage(entry.source)))
       .map((entry) => join(agentDir, "extensions", entry.name))
       .filter((dir) => existsSync(dir));
   } catch {

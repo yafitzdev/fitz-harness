@@ -59,14 +59,14 @@ export class PiDelegationPolicy {
     if (fanoutReason) return fanoutReason;
     const smartPeerReason = this.#smartPeerReason(toolCall);
     if (smartPeerReason) return smartPeerReason;
-    if (this.toolCallBudget === undefined) return undefined;
+    if (this.toolCallBudget === undefined || toolCall.toolName === "tool_search") return undefined;
     if (this.#delegatedToolCalls >= this.toolCallBudget) return subagentBudgetReason(this.toolCallBudget);
     this.#delegatedToolCalls += 1;
     return undefined;
   }
 
   recordAllowedTool(toolCall: DelegationToolCall): void {
-    if (toolCall.toolName !== "subagent" && toolCall.toolName !== "agent_plan") this.#admittedParentWork = true;
+    if (toolCall.toolName !== "subagent" && toolCall.toolName !== "agent_plan" && toolCall.toolName !== "tool_search") this.#admittedParentWork = true;
   }
 
   /** Permanently closes a delegated worker's tool phase. The runtime enters

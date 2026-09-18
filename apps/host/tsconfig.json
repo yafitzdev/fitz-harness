@@ -17,7 +17,6 @@
     { "path": "../../packages/media" },
     { "path": "../../packages/protocol" },
     { "path": "../../packages/inference-core" },
-    { "path": "../../packages/lsp" },
     { "path": "../../packages/adapter-ninfer" },
     { "path": "../../packages/adapter-openai-compatible" },
     { "path": "../../packages/adapter-llama-cpp" },

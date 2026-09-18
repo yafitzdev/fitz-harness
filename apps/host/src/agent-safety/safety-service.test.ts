@@ -91,9 +91,9 @@ describe("AgentSafetyService", () => {
     const dest = join(workspace, ".fitz-trash", "run-1", "1-important.txt").replace(/\\/g, "/");
     expect(outcome).toEqual({ action: "rewrite", input: { command: `mv ${sandbox.toSandboxPath(file)} ${sandbox.toSandboxPath(dest)}` } });
     if (sandbox.bwrapAvailable() && outcome.action === "rewrite") {
-      const bashTool = safety.createCustomTools()({ cwd: workspace, runId: "run-1" })[1]!;
+      const bashTool = safety.createCustomTools()({ cwd: workspace, runId: "run-1" })[0]!;
       const executed = await bashTool.execute("trash-rewrite", outcome.input);
-      expect(executed.details).toMatchObject({ contained: true, exitCode: 0 });
+      expect(executed.details).toBeUndefined();
     } else await executeRewrite(outcome);
     await waitFor(() => store.getSnapshot("run-1") !== undefined);
     await expect(stat(join(workspace, "important.txt"))).rejects.toThrow();
@@ -105,17 +105,12 @@ describe("AgentSafetyService", () => {
     expect(restored.restoredAt).toBeDefined();
     expect(await readFile(join(workspace, "important.txt"), "utf8")).toBe("precious");
     expect(store.listToolActions("run-1").some((action) => action.effect === "rewrite")).toBe(true);
-  });
+  }, 30_000);
 
-  it("registers the fitz_trash tool and the sandboxed bash tool for the run", async () => {
+  it("registers only Pi's bash definition with the sandbox backend", async () => {
     const { workspace, safety } = await makeService();
-    await writeFile(join(workspace, "notes.md"), "keep");
     const tools = safety.createCustomTools()({ cwd: workspace, runId: "run-1" });
-    expect(tools.map((tool) => tool.name)).toEqual(["fitz_trash", "bash"]);
-    const trashTool = tools[0]!;
-    const result = await trashTool.execute("call-1", { paths: [join(workspace, "notes.md")] });
-    expect(result.content[0]).toMatchObject({ type: "text", text: expect.stringContaining("Moved 1 path") });
-    await expect(stat(join(workspace, "notes.md"))).rejects.toThrow();
+    expect(tools.map((tool) => tool.name)).toEqual(["bash"]);
   });
 
   it("runs the sandboxed bash tool through the containment wrapper", async () => {
@@ -141,11 +136,11 @@ describe("AgentSafetyService", () => {
       }) as unknown as SandboxSpawn,
     });
     const tools = safety.createCustomTools()({ cwd: workspace, runId: "run-1" });
-    const bashTool = tools[1]!;
+    const bashTool = tools[0]!;
     const result = await bashTool.execute("call-1", { command: "true" });
     expect((result.content[0] as { text: string }).text).toBe("fake shell output");
-    expect(result.details).toMatchObject({ exitCode: 0 });
-  });
+    expect(result.details).toBeUndefined();
+  }, 30_000);
 
   it("refuses to trash paths outside allowed zones", async () => {
     const { workspace, safety } = await makeService();

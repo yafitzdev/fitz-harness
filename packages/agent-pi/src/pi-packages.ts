@@ -3,6 +3,7 @@ import { spawn } from "node:child_process";
 import { existsSync } from "node:fs";
 import { basename, join, resolve, sep } from "node:path";
 import { loadSkills } from "@earendil-works/pi-coding-agent";
+import { isBundledCorePiPackage } from "./core-tools.js";
 
 export interface PiCatalogPackage {
   name: string;
@@ -117,19 +118,20 @@ export class PiPackageService {
     const response = await this.#fetch(url, { headers: { accept: "application/json", "user-agent": "Fitz-Harness" }, signal: AbortSignal.timeout(10_000) });
     if (!response.ok) throw new Error(`Pi catalog request failed (${response.status})`);
     const payload = await response.json() as { total?: number; objects?: Array<Record<string, unknown>> };
-    const packages = (payload.objects ?? []).map(catalogPackage).filter((value): value is PiCatalogPackage => Boolean(value));
+    const mapped = (payload.objects ?? []).map(catalogPackage).filter((value): value is PiCatalogPackage => Boolean(value));
+    const packages = mapped.filter((pkg) => !isBundledCorePiPackage(pkg.name));
     // npm only sorts server-side by its weighted score; name and date are
     // ordered here over the fetched page (approximate with pagination).
     if (sort === "name") packages.sort((left, right) => direction === "asc" ? left.name.localeCompare(right.name) : right.name.localeCompare(left.name));
     if (sort === "updated") packages.sort((left, right) => sortByUpdated(left, right, direction));
     if ((sort === "downloads" || sort === "likes") && direction === "asc") packages.reverse();
-    return { total: Number(payload.total ?? packages.length), packages };
+    return { total: Math.max(0, Number(payload.total ?? mapped.length) - (mapped.length - packages.length)), packages };
   }
 
   async installed(): Promise<InstalledPiPackage[]> {
     await this.#ensureMigrated();
     const registry = await this.#readRegistry();
-    return Promise.all(registry.packages.map(async (entry) => {
+    return Promise.all(registry.packages.filter((entry) => !isCoreRegistryEntry(entry)).map(async (entry) => {
       const dir = this.#entryDir(entry);
       const manifest = await packageManifest(dir);
       const version = entry.version ?? manifest?.version;
@@ -172,6 +174,7 @@ export class PiPackageService {
     return this.#serialize(async () => {
       await this.#ensureMigrated();
       const normalized = normalizeSource(source);
+      assertUserManagedPackage(normalized);
       const dir = this.#packageTargetDir(normalized);
       await mkdir(dir, { recursive: true });
       if (isNpmSource(normalized)) {
@@ -196,6 +199,7 @@ export class PiPackageService {
   update(source: string): Promise<void> {
     return this.#serialize(async () => {
       await this.#ensureMigrated();
+      assertUserManagedPackage(source);
       const registry = await this.#readRegistry();
       const entry = registry.packages.find((candidate) => candidate.source === source);
       if (!entry) throw new Error("Pi package is not installed");
@@ -217,6 +221,7 @@ export class PiPackageService {
   remove(source: string): Promise<void> {
     return this.#serialize(async () => {
       await this.#ensureMigrated();
+      assertUserManagedPackage(source);
       const registry = await this.#readRegistry();
       const index = registry.packages.findIndex((entry) => entry.source === source);
       if (index === -1) throw new Error("Pi package is not installed");
@@ -229,6 +234,7 @@ export class PiPackageService {
   setEnabled(source: string, enabled: boolean): Promise<void> {
     return this.#serialize(async () => {
       await this.#ensureMigrated();
+      assertUserManagedPackage(source);
       const registry = await this.#readRegistry();
       const entry = registry.packages.find((candidate) => candidate.source === source);
       if (!entry) throw new Error("Pi package is not installed");
@@ -310,9 +316,20 @@ export class PiPackageService {
     if (!this.#migration) {
       this.#migration = (async () => {
         if (!existsSync(this.#registryPath)) await this.#migrateLegacyLayout();
+        await this.#pruneBundledCorePackages();
       })().finally(() => { this.#migration = undefined; });
     }
     return this.#migration;
+  }
+
+  /** Old Fitz builds installed web access as a user extension. Keep its files
+   * for recoverability, but remove the stale registry entry now that the same
+   * pinned package ships from the application dependency graph. */
+  async #pruneBundledCorePackages(): Promise<void> {
+    if (!existsSync(this.#registryPath)) return;
+    const registry = await this.#readRegistry();
+    const packages = registry.packages.filter((entry) => !isCoreRegistryEntry(entry));
+    if (packages.length !== registry.packages.length) await this.#writeRegistry({ ...registry, packages });
   }
 
   #serialize<T>(operation: () => Promise<T>): Promise<T> {
@@ -430,6 +447,16 @@ export class PiPackageService {
 }
 
 interface PiRegistryEntry { source: string; name: string; version?: string; enabled: boolean }
+
+function isCoreRegistryEntry(entry: Pick<PiRegistryEntry, "source" | "name">): boolean {
+  return isBundledCorePiPackage(entry.source) || isBundledCorePiPackage(entry.name);
+}
+
+function assertUserManagedPackage(source: string): void {
+  if (isBundledCorePiPackage(source)) {
+    throw new Error("pi-web-access ships with Fitz and cannot be installed, updated, disabled, or removed as a user extension");
+  }
+}
 
 function catalogPackage(entry: Record<string, unknown>): PiCatalogPackage | undefined {
   const pkg = entry.package as Record<string, unknown> | undefined;
