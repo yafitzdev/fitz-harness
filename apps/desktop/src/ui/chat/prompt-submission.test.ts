@@ -47,27 +47,20 @@ describe("PromptSubmissionController", () => {
     expect(options.consumeAttachments).toHaveBeenCalledWith([attachment]);
   });
 
-  it("captures visible browser context for a regular turn without consuming it from the composer", async () => {
-    const screenshot = { kind: "image" as const, dataUrl: "data:image/png;base64,AAAA", mimeType: "image/png", name: "Browser - Example.png" };
-    const pageText = { kind: "file" as const, dataUrl: "data:text/markdown;base64,IyBCcm93c2Vy", mimeType: "text/markdown", name: "Browser - Example.md" };
-    let artifact = 0;
+  it("offers the visible browser as an ephemeral tool without attaching page data", async () => {
+    const browserContext = { endpoint: "http://127.0.0.1:4000/browser", token: "a".repeat(64), url: "https://example.com/", title: "Example" };
     const { controller, options } = setup({
-      captureBrowserContext: vi.fn(async () => [screenshot, pageText]),
-      uploadAttachment: vi.fn(async (_sessionId, attachment) => ({ id: `browser-${++artifact}`, name: attachment.name, mimeType: attachment.mimeType, kind: attachment.kind })),
+      browserContext: vi.fn(async () => browserContext),
     });
 
     await controller.submit("What am I looking at?");
 
-    expect(options.uploadAttachment).toHaveBeenNthCalledWith(1, "session-1", screenshot);
-    expect(options.uploadAttachment).toHaveBeenNthCalledWith(2, "session-1", pageText);
+    expect(options.uploadAttachment).not.toHaveBeenCalled();
     expect(options.startRun).toHaveBeenCalledWith(expect.objectContaining({
-      attachments: [{ artifactId: "browser-1" }, { artifactId: "browser-2" }],
+      browserContext,
     }), expect.any(Function));
     expect(options.consumeAttachments).not.toHaveBeenCalled();
-    expect(options.appendUser).toHaveBeenCalledWith("What am I looking at?", [
-      expect.objectContaining({ id: "browser-1", name: screenshot.name }),
-      expect.objectContaining({ id: "browser-2", name: pageText.name }),
-    ]);
+    expect(options.appendUser).toHaveBeenCalledWith("What am I looking at?");
   });
 
   it("commits the user turn before the run appends visible reasoning activity", async () => {

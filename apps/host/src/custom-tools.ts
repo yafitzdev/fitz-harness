@@ -15,6 +15,7 @@ import type { AgentRunRequest, Recipe, ResolvedAgentTopology } from "@fitz/proto
 import type { AgentRunCoordinator } from "./agent-runs.js";
 import type { AgentSafetyService } from "./agent-safety/index.js";
 import { createAgentPlanTool } from "./agent-plan-tools.js";
+import { createBrowserTool } from "./browser-tool.js";
 import type { MediaJobCoordinator } from "./media-jobs.js";
 import { createMediaTools } from "./media-tools.js";
 import { executionClassForRoute } from "./route-context.js";
@@ -55,6 +56,7 @@ export function buildCustomToolDefinitions(deps: CustomToolDependencies, context
   const subagentBudget = subagentRouteBudget(store, ownerUserId, parentRoute, parentRequest?.effort ?? "normal", loadedLocalTopology);
   return [
     ...safety.createCustomTools()(context),
+    ...(!delegated && parentRequest?.browserContext ? [createBrowserTool(parentRequest.browserContext)] : []),
     ...(!delegated ? [createAgentPlanTool({
       store,
       ...(parentRequest && subagentBudget ? { requiredWorkerRoutes: [...requiredInitialSubagentRoutes(parentRequest, subagentBudget)] } : {}),

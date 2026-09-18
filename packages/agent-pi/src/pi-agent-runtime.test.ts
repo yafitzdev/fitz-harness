@@ -5,7 +5,7 @@ import { access, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { Type } from "typebox";
-import { broadFilesystemScanReason, buildFitzSystemInstructions, FITZ_RUNTIME_CONTROL_ACTIVATION, previewToolResultContent, PiAgentRuntime, readEnabledExtensionDirs, withoutAssistantTextForTools, type PiSession, type PiSessionFactory, type ToolDefinition } from "./pi-agent-runtime.js";
+import { broadFilesystemScanReason, buildFitzSystemInstructions, compactEphemeralToolResult, FITZ_RUNTIME_CONTROL_ACTIVATION, previewToolResultContent, PiAgentRuntime, readEnabledExtensionDirs, withoutAssistantTextForTools, type PiSession, type PiSessionFactory, type ToolDefinition } from "./pi-agent-runtime.js";
 
 function testTool(name: string): ToolDefinition {
   const parameters = Type.Object({});
@@ -1380,6 +1380,18 @@ describe("readEnabledExtensionDirs", () => {
       await writeFile(join(agentDir, "extensions", "registry.json"), "not json", "utf8");
       expect(await readEnabledExtensionDirs(agentDir)).toEqual([]);
     } finally { await rm(agentDir, { recursive: true, force: true }); }
+  });
+});
+
+describe("ephemeral browser results", () => {
+  it("keeps page contents and screenshot pixels out of durable tool events", () => {
+    expect(compactEphemeralToolResult("browser", {
+      content: [
+        { type: "text", text: "private page text" },
+        { type: "image", mimeType: "image/png", data: "AAAA" },
+      ],
+      details: { action: "screenshot", url: "https://example.com/", title: "Example", capturedAt: "now" },
+    })).toEqual({ details: { action: "screenshot", url: "https://example.com/", title: "Example", capturedAt: "now" } });
   });
 });
 

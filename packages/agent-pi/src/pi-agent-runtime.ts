@@ -201,7 +201,7 @@ const READ_ONLY_TOOLS = new Set([
   "agent_plan",
   // Fitz's bundled research extension tools only fetch public content and are
   // safe in researcher/reviewer read-only child sessions.
-  "web_search", "source_check", "fetch_content", "get_search_content", TOOL_SEARCH_TOOL,
+  "web_search", "source_check", "fetch_content", "get_search_content", "browser", TOOL_SEARCH_TOOL,
 ]);
 
 export class PiAgentRuntime implements AgentRuntime {
@@ -653,6 +653,10 @@ async function createSdkSession(options: Parameters<PiSessionFactory>[0]): Promi
           activeToolLeases.delete(event.toolCallId);
           const redacted = options.redactResult?.({ toolName: event.toolName, content: event.content });
           const content = redacted ?? event.content;
+          // Browser observations are intentionally live-only. They are
+          // compacted before event persistence below, so never spill their
+          // page text or screenshot pixels into the workspace.
+          if (event.toolName === "browser") return redacted ? { content: content as typeof event.content } : undefined;
           const maxChars = options.maxToolResultChars ?? 12_000;
           if (toolResultTextLength(content) <= maxChars) return redacted ? { content: content as typeof event.content } : undefined;
           if (!options.spillResult) throw new Error(`Oversized ${event.toolName} result cannot be persisted because no spill store is configured`);
@@ -917,7 +921,25 @@ export function broadFilesystemScanReason(toolName: string, input: unknown): str
     ? "Fitz blocked an unbounded filesystem scan. Search the active project or the authoritative Fitz Pi/LLM directories supplied in the system instructions instead."
     : undefined;
 }
-function translateEvent(event: PiEvent): AgentRuntimeEvent | undefined { if (event.type === "message_update" && event.assistantMessageEvent.type === "text_delta" && event.assistantMessageEvent.delta) return { type: "assistant.delta", text: event.assistantMessageEvent.delta }; if (event.type === "message_update" && event.assistantMessageEvent.type === "thinking_delta" && event.assistantMessageEvent.delta) return { type: "reasoning.delta", text: event.assistantMessageEvent.delta }; if (event.type === "message_update" && event.assistantMessageEvent.type === "thinking_end") return { type: "reasoning.completed" }; if (event.type === "tool_execution_start") return { type: "tool.started", toolCallId: event.toolCallId, toolName: event.toolName, ...(event.args !== undefined ? { input: event.args } : {}) }; if (event.type === "tool_execution_end") return { type: "tool.completed", toolCallId: event.toolCallId, toolName: event.toolName, result: event.result, ...(event.isError !== undefined ? { isError: event.isError } : {}) }; return undefined; }
+function translateEvent(event: PiEvent): AgentRuntimeEvent | undefined { if (event.type === "message_update" && event.assistantMessageEvent.type === "text_delta" && event.assistantMessageEvent.delta) return { type: "assistant.delta", text: event.assistantMessageEvent.delta }; if (event.type === "message_update" && event.assistantMessageEvent.type === "thinking_delta" && event.assistantMessageEvent.delta) return { type: "reasoning.delta", text: event.assistantMessageEvent.delta }; if (event.type === "message_update" && event.assistantMessageEvent.type === "thinking_end") return { type: "reasoning.completed" }; if (event.type === "tool_execution_start") return { type: "tool.started", toolCallId: event.toolCallId, toolName: event.toolName, ...(event.args !== undefined ? { input: event.args } : {}) }; if (event.type === "tool_execution_end") return { type: "tool.completed", toolCallId: event.toolCallId, toolName: event.toolName, result: compactEphemeralToolResult(event.toolName, event.result), ...(event.isError !== undefined ? { isError: event.isError } : {}) }; return undefined; }
+
+/** Browser pixels and page text belong to the model's live tool turn, not the
+ * durable transcript or UI event stream. Preserve only compact activity
+ * metadata after the tool has completed. */
+export function compactEphemeralToolResult(toolName: string, result: unknown): unknown {
+  if (toolName !== "browser" || !result || typeof result !== "object" || Array.isArray(result)) return result;
+  const details = "details" in result && result.details && typeof result.details === "object" && !Array.isArray(result.details)
+    ? result.details as Record<string, unknown>
+    : {};
+  return {
+    details: {
+      ...(["action", "url", "title", "capturedAt", "unavailable"] as const).reduce<Record<string, unknown>>((safe, key) => {
+        if (typeof details[key] === "string" || typeof details[key] === "boolean") safe[key] = details[key];
+        return safe;
+      }, {}),
+    },
+  };
+}
 function isPlanReadyCall(event: Extract<PiEvent, { type: "tool_execution_start" }>): boolean {
   return event.toolName === "agent_plan" && Boolean(event.args && typeof event.args === "object" && "action" in event.args && event.args.action === "ready");
 }

@@ -1173,6 +1173,24 @@ describe("Fitz host", () => {
     const sse = await runtime.app.inject({ method: "GET", url: `/api/v1/agent/runs/${runId}/events`, headers: { accept: "text/event-stream", "last-event-id": "2" } }); expect(sse.statusCode).toBe(200); expect(sse.body).toContain("event: run.completed"); expect(sse.body).not.toContain("id: 1\n"); await runtime.app.close();
   });
 
+  it("accepts a scoped desktop browser capability without persisting its token", async () => {
+    const runtime = createHost();
+    const browserContext = { endpoint: "http://127.0.0.1:43123/browser", token: "a".repeat(64), url: "https://example.com/", title: "Example" };
+    const created = await runtime.app.inject({
+      method: "POST", url: "/api/v1/agent/runs",
+      payload: { model: "default", messages: [{ role: "user", content: "inspect the page" }], browserContext },
+    });
+    expect(created.statusCode, created.body).toBe(202);
+    expect(runtime.store.getAgentRunRequest(created.json().data.id)).not.toHaveProperty("browserContext");
+
+    const invalid = await runtime.app.inject({
+      method: "POST", url: "/api/v1/agent/runs",
+      payload: { model: "default", messages: [{ role: "user", content: "inspect" }], browserContext: { ...browserContext, endpoint: "http://example.com/browser" } },
+    });
+    expect(invalid.statusCode).toBe(400);
+    await runtime.app.close();
+  });
+
   it("defaults missing effort to Medium, accepts its public alias, and rejects unknown effort independently of max_tokens", async () => {
     const runtime = createHost();
     const normal = await runtime.app.inject({ method: "POST", url: "/api/v1/agent/runs", payload: { model: "default", messages: [{ role: "user", content: "normal" }], max_tokens: 77 } });

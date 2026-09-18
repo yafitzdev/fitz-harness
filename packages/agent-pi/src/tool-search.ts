@@ -9,7 +9,7 @@ export const DEFAULT_TOOL_SEARCH_THRESHOLD = 20;
  * direct; planning/delegation controls cannot safely be hidden behind search. */
 export const DEFAULT_PINNED_TOOLS = [
   "read", "bash", "edit", "write", "grep", "find", "ls",
-  "web_search", "agent_plan", "subagent",
+  "web_search", "browser", "agent_plan", "subagent",
 ] as const;
 
 export interface ToolSearchSelection {

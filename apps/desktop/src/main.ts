@@ -13,6 +13,7 @@ import { HOST_REQUEST_DEADLINES, HostClient, HostRequestError, hostRequestDeadli
 import { createModelUnloadOnQuitHandler } from "./model-unload-on-quit.js";
 import { readThemeColor } from "./theme-token.js";
 import { InAppBrowserController } from "./in-app-browser-main.js";
+import { BrowserAgentBridge } from "./browser-agent-bridge.js";
 import { parseAgentEventStream } from "./agent-event-stream.js";
 
 const { autoUpdater } = electronUpdater;
@@ -37,6 +38,8 @@ type InferenceExecutionClass = "self_hosted" | "metered_cloud";
 type HostAccessClass = "same_device" | "trusted_remote" | "public_remote";
 interface StoredConsumerConnection { id: string; displayName: string; baseUrl: string; authType: "none" | "bearer"; apiKey?: string; template: string; executionClass?: InferenceExecutionClass; accessClass?: HostAccessClass; models: Array<{ id: string; recipeId: string }>; mediaModels: Array<{ id: string; routeId: string; recipeId: string; modality: string; template: string }>; updatedAt: string }
 const inAppBrowsers = new WeakMap<BrowserWindow, InAppBrowserController>();
+const browserAgentTokens = new WeakMap<BrowserWindow, string>();
+const browserAgentBridge = new BrowserAgentBridge();
 const agentEventStreams = new Map<string, AbortController>();
 
 ipcMain.handle("fitz:request", async (event, input: unknown) => {
@@ -209,7 +212,11 @@ ipcMain.handle("fitz:consumer-connections-sync", async () => {
 });
 ipcMain.handle("fitz:open-external", async (_event, url: unknown) => { if (typeof url !== "string" || !isAllowedExternalUrl(url)) throw new Error("External URL is not allowed"); await shell.openExternal(url); });
 ipcMain.handle("fitz:browser-open", async (event, url: unknown) => inAppBrowserFor(event.sender)?.open(url));
-ipcMain.handle("fitz:browser-capture", async (event) => inAppBrowserFor(event.sender)?.capture());
+ipcMain.handle("fitz:browser-agent-context", (event) => {
+  const window = BrowserWindow.fromWebContents(event.sender);
+  const token = window ? browserAgentTokens.get(window) : undefined;
+  return token ? browserAgentBridge.context(token) : undefined;
+});
 ipcMain.handle("fitz:browser-bounds", (event, bounds: unknown) => inAppBrowserFor(event.sender)?.setBounds(bounds));
 ipcMain.handle("fitz:browser-action", (event, action: unknown) => inAppBrowserFor(event.sender)?.action(action));
 ipcMain.handle("fitz:choose-folder", async () => { const result = await dialog.showOpenDialog({ properties: ["openDirectory", "createDirectory"] }); return result.canceled ? undefined : result.filePaths[0]; });
@@ -252,7 +259,9 @@ ipcMain.handle("fitz:update-install", () => { if (app.isPackaged) autoUpdater.qu
 function createWindow(): void {
   const window = new BrowserWindow({ width: 1280, height: 800, minWidth: 860, minHeight: 560, frame: false, autoHideMenuBar: true, show: false, backgroundColor: windowBackground, webPreferences: { preload: join(directory, "preload.cjs"), contextIsolation: true, nodeIntegration: false, sandbox: true, webSecurity: true, plugins: true /* enable Chromium's PDF viewer for PDFs embedded in the Inspector */ } });
   const browser = new InAppBrowserController(window, browserBackground);
+  const browserAgentToken = browserAgentBridge.register(browser);
   inAppBrowsers.set(window, browser);
+  browserAgentTokens.set(window, browserAgentToken);
   window.webContents.setWindowOpenHandler(({ url }) => { if (isAllowedExternalUrl(url)) void shell.openExternal(url).catch(() => undefined); return { action: "deny" }; });
   window.webContents.on("will-navigate", (event, url) => { if (url !== window.webContents.getURL()) event.preventDefault(); });
   window.on("app-command", (_event, command) => {
@@ -260,7 +269,7 @@ function createWindow(): void {
     if (direction && !browser.handleMouseNavigation(direction)) window.webContents.send("fitz:navigation-command", direction);
   });
   const revealFallback = setTimeout(() => { if (!window.isDestroyed() && !window.isVisible()) window.show(); }, 12_000);
-  window.on("closed", () => { clearTimeout(revealFallback); browser.close(); });
+  window.on("closed", () => { clearTimeout(revealFallback); browserAgentBridge.unregister(browserAgentToken); browser.close(); });
   void window.loadFile(join(directory, "renderer", "index.html"));
 }
 function inAppBrowserFor(contents: Electron.WebContents): InAppBrowserController | undefined { const window = BrowserWindow.fromWebContents(contents); return window ? inAppBrowsers.get(window) : undefined; }
@@ -299,6 +308,7 @@ if (!primaryInstance) {
     if (process.env.FITZ_DESKTOP_SMOKE_OUTPUT) writeFileSync(process.env.FITZ_DESKTOP_SMOKE_OUTPUT, "FITZ_DESKTOP_SMOKE_OK\n", { encoding: "utf8", flag: "wx" });
     app.quit();
   } else {
+    await browserAgentBridge.start();
     createWindow();
     void ensureLocalServicesReady();
     if (app.isPackaged) void autoUpdater.checkForUpdates().catch(() => undefined);
@@ -306,6 +316,7 @@ if (!primaryInstance) {
     app.on("window-all-closed", () => { if (process.platform !== "darwin") app.quit(); });
   }
 }
+app.on("will-quit", () => browserAgentBridge.close());
 async function warmLocalDefault(): Promise<void> {
   try {
     const response = await hostClient.fetch("/api/v1/inference/warm", {

@@ -1,4 +1,4 @@
-import type { AgentEffort, MediaGenerationReference, MediaModality } from "@fitz/protocol";
+import type { AgentEffort, BrowserAgentContext, MediaGenerationReference, MediaModality } from "@fitz/protocol";
 import type { ComposerSubmission, PastedAttachment } from "./composer.js";
 import type { MediaCreationParams } from "./media-creation-form.js";
 import type { MessageAttachment } from "./conversation-message-feed.js";
@@ -17,9 +17,9 @@ export interface PromptRunSettings {
 export interface PromptSubmissionOptions {
   draft: () => ComposerSubmission;
   peekAttachments: () => PastedAttachment[];
-  /** Captures the user-visible browser at send time. These ephemeral inputs are
-   * uploaded with the turn but never enter or consume the composer's staged files. */
-  captureBrowserContext?: () => Promise<PastedAttachment[]>;
+  /** Returns an ephemeral capability for the currently visible browser. The
+   * agent decides whether to inspect it; no page data is attached on send. */
+  browserContext?: () => Promise<BrowserAgentContext | undefined>;
   consumeAttachments: (attachments: readonly PastedAttachment[]) => void;
   sessionId: () => string | undefined;
   isSessionCurrent?: (sessionId: string) => boolean;
@@ -50,6 +50,7 @@ export interface PromptSubmissionOptions {
     clientRequestId?: string;
     persistedMessageId?: string;
     attachments?: Array<{ artifactId: string }>;
+    browserContext?: BrowserAgentContext;
     messages: Array<{ role: "user"; content: PromptMessageContent }>;
   }, onAccepted: () => void) => Promise<void>;
   /** Submits a media job straight to the media-job pipeline, bypassing the LLM entirely. */
@@ -94,6 +95,7 @@ interface RetryableRunSubmission {
   attachments: readonly PastedAttachment[];
   uploaded: readonly UploadedAttachment[];
   clientRequestId: string;
+  browserContext?: BrowserAgentContext;
 }
 
 interface RetryableMediaMessage {
@@ -198,24 +200,22 @@ export class PromptSubmissionController {
       ? this.#retryableRun
       : undefined;
     if (!retryable && !mediaCommand) this.#retryableRun = undefined;
-    let browserAttachments: PastedAttachment[] = [];
-    if (!retryable && !existingUserMessage && !queued?.detached && !mediaCommand && this.#options.captureBrowserContext) {
+    let browserContext = retryable?.browserContext;
+    if (!retryable && !existingUserMessage && !queued?.detached && !mediaCommand && this.#options.browserContext) {
       try {
-        if (attachments.length <= 14) browserAttachments = await this.#options.captureBrowserContext();
-        else this.#options.showError("Browser context was not attached because this message already has too many files.");
+        browserContext = await this.#options.browserContext();
       } catch (error) {
-        this.#options.showError(`Browser context was not attached: ${this.#options.errorMessage(error)}`);
+        this.#options.showError(`Browser access is unavailable: ${this.#options.errorMessage(error)}`);
       }
       if (this.#options.isSessionCurrent?.(sessionId) === false) return;
     }
     // Media generation consumes only modalities its command can reference;
-    // unrelated files stay staged for the next regular message. Browser context
-    // is regular-chat evidence and is never sent to the media pipeline.
+    // unrelated files stay staged for the next regular message.
     const uploadable = mediaCommand
       ? attachments.filter((attachment) => mediaCommand === "video"
         ? attachment.kind === "image" || attachment.kind === "video" || attachment.kind === "audio"
         : mediaCommand === "image" && attachment.kind === "image")
-      : [...attachments, ...browserAttachments];
+      : attachments;
     const uploaded: UploadedAttachment[] = retryable ? [...retryable.uploaded] : [];
     if (!retryable) {
       for (const attachment of uploadable) {
@@ -318,7 +318,7 @@ export class PromptSubmissionController {
     // unlocked running composer cannot accidentally steer the same prompt.
     if (!queued?.detached) { this.#options.clearDraft(); this.#options.refreshContext(); }
     const clientRequestId = queued?.clientRequestId ?? retryable?.clientRequestId ?? crypto.randomUUID();
-    const retryState: RetryableRunSubmission = { sessionId, content, settings: { ...settings }, attachments: [...attachments], uploaded: [...uploaded], clientRequestId };
+    const retryState: RetryableRunSubmission = { sessionId, content, settings: { ...settings }, attachments: [...attachments], uploaded: [...uploaded], clientRequestId, ...(browserContext ? { browserContext } : {}) };
     let accepted = false;
     const accept = () => {
       if (accepted) return;
@@ -356,6 +356,7 @@ export class PromptSubmissionController {
         sessionId,
         accessMode: settings.accessMode,
         clientRequestId,
+        ...(browserContext ? { browserContext } : {}),
         ...(uploaded.length ? { attachments: uploaded.map(({ artifact }) => ({ artifactId: artifact.id })) } : {}),
         ...(persistedMessageId ? { persistedMessageId } : {}),
         messages: [{ role: "user", content }],

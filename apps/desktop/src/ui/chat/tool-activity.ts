@@ -38,6 +38,7 @@ const BUILT_IN_TOOLS: Record<string, ToolMeta> = {
   find: { kind: "command", presentVerb: "Finding", pastVerb: "Found", icon: "terminal", bucket: "code-search" },
   ls: { kind: "command", presentVerb: "Listing", pastVerb: "Listed", icon: "terminal", bucket: "code-search" },
   web_search: { kind: "command", presentVerb: "Running", pastVerb: "Ran", icon: "sparkle", displayName: "Web search", bucket: "web" },
+  browser: { kind: "command", presentVerb: "Inspecting", pastVerb: "Inspected", icon: "sparkle", displayName: "browser", bucket: "web" },
   tool_search: { kind: "command", presentVerb: "Finding", pastVerb: "Found", icon: "sparkle", displayName: "tools", bucket: "code-search" },
   fetch_content: { kind: "command", presentVerb: "Running", pastVerb: "Ran", icon: "sparkle", displayName: "Fetch content", bucket: "fetch" },
   get_search_content: { kind: "command", presentVerb: "Running", pastVerb: "Ran", icon: "sparkle", displayName: "Search result", bucket: "fetch" },

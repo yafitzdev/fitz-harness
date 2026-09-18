@@ -23,7 +23,7 @@ interface WorkspaceLock {
   waiters: Waiter[];
 }
 
-const READ_ONLY_TOOLS = new Set(["read", "grep", "find", "ls", "tool_search"]);
+const READ_ONLY_TOOLS = new Set(["read", "grep", "find", "ls", "browser", "tool_search"]);
 // Orchestration and media handoff tools do not mutate the workspace themselves.
 // A delegated worker's actual edit/bash calls acquire their own normal leases.
 const NON_WORKSPACE_TOOLS = new Set(["generate_image", "generate_video", "generate_audio", "subagent", "agent_plan"]);

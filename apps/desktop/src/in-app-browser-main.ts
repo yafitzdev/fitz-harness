@@ -11,11 +11,13 @@ export interface InAppBrowserState {
   error?: string;
 }
 
-export interface InAppBrowserCapture {
+export type InAppBrowserInspectionAction = "snapshot" | "screenshot";
+export interface InAppBrowserInspection {
   url: string;
   title: string;
   text: string;
-  imageDataUrl: string;
+  elements: string[];
+  imageDataUrl?: string;
   capturedAt: string;
 }
 
@@ -46,22 +48,39 @@ export class InAppBrowserController {
     await view.webContents.loadURL(url);
   }
 
-  /** Captures only the page the user can currently see. Input values, cookies,
+  context(): { url: string; title: string } | undefined {
+    const contents = this.#view?.webContents;
+    if (!this.#visible || !contents || contents.isDestroyed() || !contents.getURL()) return undefined;
+    return { url: contents.getURL(), title: contents.getTitle() };
+  }
+
+  /** Inspects only the page the user can currently see. Form values, cookies,
    * storage, headers, and browser credentials are never serialized. */
-  async capture(): Promise<InAppBrowserCapture | undefined> {
+  async inspect(action: InAppBrowserInspectionAction): Promise<InAppBrowserInspection | undefined> {
     const contents = this.#view?.webContents;
     if (!this.#visible || !contents || contents.isDestroyed() || !contents.getURL()) return undefined;
     const page = await contents.executeJavaScript(`(() => ({
       url: location.href,
       title: document.title,
-      text: (document.body?.innerText ?? "").slice(0, ${MAX_CAPTURE_TEXT})
-    }))()`, true) as { url?: unknown; title?: unknown; text?: unknown };
-    const image = await contents.capturePage();
+      text: (document.body?.innerText ?? "").slice(0, ${MAX_CAPTURE_TEXT}),
+      elements: Array.from(document.querySelectorAll("a,button,input,select,textarea,[role],[aria-label],h1,h2,h3"))
+        .filter((node) => { const box = node.getBoundingClientRect(); const style = getComputedStyle(node); return box.width > 0 && box.height > 0 && style.visibility !== "hidden" && style.display !== "none"; })
+        .slice(0, 200)
+        .map((node) => {
+          const tag = node.tagName.toLowerCase();
+          const role = node.getAttribute("role") || tag;
+          const label = node.getAttribute("aria-label") || node.textContent || node.getAttribute("placeholder") || node.getAttribute("alt") || node.getAttribute("title") || "";
+          return (role + ": " + label.trim()).slice(0, 220);
+        })
+        .filter(Boolean)
+    }))()`, true) as { url?: unknown; title?: unknown; text?: unknown; elements?: unknown };
+    const imageDataUrl = action === "screenshot" ? (await contents.capturePage()).toDataURL() : undefined;
     return {
       url: typeof page.url === "string" ? page.url : contents.getURL(),
       title: typeof page.title === "string" ? page.title : contents.getTitle(),
       text: typeof page.text === "string" ? page.text : "",
-      imageDataUrl: image.toDataURL(),
+      elements: Array.isArray(page.elements) ? page.elements.filter((item): item is string => typeof item === "string") : [],
+      ...(imageDataUrl ? { imageDataUrl } : {}),
       capturedAt: new Date().toISOString(),
     };
   }

@@ -60,6 +60,8 @@ describe("describeTool", () => {
     expect(describeTool("ls", { path: "." }, false)).toBe("Listed current directory");
     expect(describeTool("ls", { path: "src" }, false, "C:\\work\\fitz-harness")).toBe("Listed src");
     expect(describeTool("ls", { path: "C:\\work\\fitz-harness\\docs" }, false, "C:\\work\\fitz-harness")).toBe("Listed docs");
+    expect(describeTool("browser", undefined, true)).toBe("Inspecting browser");
+    expect(describeTool("browser", undefined, false)).toBe("Inspected browser");
     expect(describeTool("read", { path: "C:/work/fitz-harness/src/app.ts" }, false, "C:\\work\\fitz-harness")).toBe("Read src/app.ts");
     expect(describeTool("subagent", { role: "researcher", task: "Inspect routing" }, true)).toBe("Delegating to researcher");
     expect(describeTool("subagent", { role: "researcher", task: "Inspect routing" }, false)).toBe("Delegated to researcher");

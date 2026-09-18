@@ -18,7 +18,7 @@ describe("built-in tool inventory", () => {
     const summaries = listFitzToolSummaries([tool("bash"), tool("agent_plan")]);
     const names = summaries.map((entry) => entry.name);
     expect(names).toEqual(expect.arrayContaining([
-      "web_search", "source_check", "fetch_content", "get_search_content", "tool_search", "agent_plan",
+      "browser", "web_search", "source_check", "fetch_content", "get_search_content", "tool_search", "agent_plan",
     ]));
     expect(names).not.toContain("bash");
   });

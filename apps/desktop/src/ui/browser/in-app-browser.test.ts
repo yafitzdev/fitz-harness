@@ -8,7 +8,7 @@ function setup() {
   let publishState: ((state: InAppBrowserState) => void) | undefined;
   const bridge = {
     openBrowser: vi.fn(async () => {}),
-    captureBrowser: vi.fn(async () => undefined),
+    browserAgentContext: vi.fn(async () => undefined),
     setBrowserBounds: vi.fn(async () => {}),
     browserAction: vi.fn(async () => {}),
     openExternal: vi.fn(async () => {}),
@@ -68,14 +68,14 @@ describe("InAppBrowser", () => {
     expect(showStatus).toHaveBeenCalledTimes(2);
   });
 
-  it("captures context only while a loaded page is visible", async () => {
+  it("exposes an agent capability only while a loaded page is visible", async () => {
     const { browser, bridge } = setup();
-    const capture = { url: "https://example.com/", title: "Example", text: "Hello", imageDataUrl: "data:image/png;base64,AAAA", capturedAt: "now" };
-    bridge.captureBrowser.mockResolvedValue(capture);
-    expect(await browser.captureContext()).toBeUndefined();
-    await browser.open(capture.url);
-    expect(await browser.captureContext()).toEqual(capture);
+    const context = { endpoint: "http://127.0.0.1:4000/browser", token: "a".repeat(64), url: "https://example.com/", title: "Example" };
+    bridge.browserAgentContext.mockResolvedValue(context);
+    expect(await browser.agentContext()).toBeUndefined();
+    await browser.open(context.url);
+    expect(await browser.agentContext()).toEqual(context);
     browser.close();
-    expect(await browser.captureContext()).toBeUndefined();
+    expect(await browser.agentContext()).toBeUndefined();
   });
 });

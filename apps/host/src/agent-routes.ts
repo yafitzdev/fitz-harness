@@ -27,6 +27,7 @@ export function registerAgentRoutes(options: RegisterAgentRoutesOptions): void {
   app.post("/api/v1/agent/runs", async (request, reply) => {
     try {
       const body = parseAgentRunRequest(request.body);
+      if (body.browserContext && !isLoopbackAddress(request.ip)) throw new TypeError("browserContext is available only to the local desktop");
       const source = requireRecord(request.body);
       const persistedMessageId = source.persistedMessageId === undefined
         ? undefined
@@ -58,8 +59,9 @@ export function registerAgentRoutes(options: RegisterAgentRoutesOptions): void {
       // Edit/regenerate already committed their replacement user entry. Build
       // execution context from that canonical transcript and do not append the
       // same prompt a second time when the run is admitted.
-      const durableRequest = { ...body, model: executionRouteId, ...(persistedMessage ? { messages: [] } : {}) };
-      const executionRequest = { ...durableRequest, messages: persistedMessage ? [] : hydratedMessages };
+      const { browserContext, ...durableBody } = body;
+      const durableRequest = { ...durableBody, model: executionRouteId, ...(persistedMessage ? { messages: [] } : {}) };
+      const executionRequest = { ...durableRequest, ...(browserContext ? { browserContext } : {}), messages: persistedMessage ? [] : hydratedMessages };
       const prepared = await context.prepare(executionRequest, contextTokensForRequest(executionRequest, principal?.user.id));
       let run;
       try {
@@ -291,8 +293,30 @@ function parseAgentRunRequest(value: unknown): AgentRunRequest {
     accessMode,
     ...(typeof source.clientRequestId === "string" && source.clientRequestId.trim() ? { clientRequestId: validateClientRequestId(source.clientRequestId) } : {}),
     ...(Number.isSafeInteger(source.clientRetryCount) && Number(source.clientRetryCount) > 0 ? { clientRetryCount: Number(source.clientRetryCount) } : {}),
+    ...(source.browserContext !== undefined ? { browserContext: parseBrowserAgentContext(source.browserContext) } : {}),
   };
 }
+
+function parseBrowserAgentContext(value: unknown): NonNullable<AgentRunRequest["browserContext"]> {
+  const source = requireRecord(value);
+  const endpoint = requireString(source.endpoint, "browserContext.endpoint");
+  if (endpoint.length > 2_048) throw new TypeError("browserContext.endpoint is too long");
+  let parsed: URL;
+  try { parsed = new URL(endpoint); } catch { throw new TypeError("browserContext.endpoint is invalid"); }
+  if (parsed.protocol !== "http:" || parsed.hostname !== "127.0.0.1" || !parsed.port || parsed.pathname !== "/browser"
+    || parsed.username || parsed.password || parsed.search || parsed.hash) throw new TypeError("browserContext.endpoint is not an allowed desktop bridge");
+  const token = requireString(source.token, "browserContext.token");
+  if (!/^[0-9a-f]{64}$/.test(token)) throw new TypeError("browserContext.token is invalid");
+  const url = requireString(source.url, "browserContext.url");
+  if (url.length > 4_096) throw new TypeError("browserContext.url is too long");
+  let page: URL;
+  try { page = new URL(url); } catch { throw new TypeError("browserContext.url is invalid"); }
+  if ((page.protocol !== "http:" && page.protocol !== "https:") || page.username || page.password) throw new TypeError("browserContext.url is invalid");
+  const title = typeof source.title === "string" ? source.title.slice(0, 512) : "";
+  return { endpoint: parsed.toString(), token, url: page.toString(), title };
+}
+
+function isLoopbackAddress(value: string): boolean { return value === "127.0.0.1" || value === "::1" || value === "::ffff:127.0.0.1"; }
 
 function requirePersistedUserMessage(messageId: string, request: AgentRunRequest, store: SqliteStore) {
   if (!request.sessionId) throw new TypeError("persistedMessageId requires sessionId");

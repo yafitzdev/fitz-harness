@@ -13,7 +13,7 @@ describe("Fitz core tools", () => {
     const manifest = JSON.parse(await readFile(join(bundledWebAccessExtensionDir(), "package.json"), "utf8"));
     expect(manifest).toMatchObject({ name: BUNDLED_WEB_ACCESS_PACKAGE, version: "0.18.0" });
     expect(FITZ_CORE_TOOL_SUMMARIES.map((tool) => tool.name)).toEqual(expect.arrayContaining([
-      "web_search", "source_check", "fetch_content", "get_search_content", "tool_search",
+      "browser", "web_search", "source_check", "fetch_content", "get_search_content", "tool_search",
     ]));
   });
 

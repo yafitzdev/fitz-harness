@@ -14,6 +14,11 @@ export interface CoreToolSummary {
  * but loaded from the application dependency graph as part of agent-pi. */
 export const FITZ_CORE_TOOL_SUMMARIES: readonly CoreToolSummary[] = [
   {
+    name: "browser",
+    label: "Browser",
+    description: "Inspect the page currently open in Fitz on demand, as readable page text or a screenshot.",
+  },
+  {
     name: "web_search",
     label: "Web search",
     description: "Search the public web using Fitz's bundled research providers.",

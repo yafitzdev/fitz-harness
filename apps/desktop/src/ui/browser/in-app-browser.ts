@@ -1,8 +1,9 @@
-import type { DesktopBridge, InAppBrowserCapture, InAppBrowserState } from "../../preload.js";
+import type { BrowserAgentContext } from "@fitz/protocol";
+import type { DesktopBridge, InAppBrowserState } from "../../preload.js";
 import type { ActionFeedback } from "../primitives/action-status.js";
 import { svgIcon } from "../primitives/dom.js";
 
-type BrowserBridge = Pick<DesktopBridge, "openBrowser" | "captureBrowser" | "setBrowserBounds" | "browserAction" | "onBrowserState" | "openExternal">;
+type BrowserBridge = Pick<DesktopBridge, "openBrowser" | "browserAgentContext" | "setBrowserBounds" | "browserAction" | "onBrowserState" | "openExternal">;
 export interface InAppBrowserOptions {
   mount: HTMLElement;
   bridge: BrowserBridge;
@@ -52,8 +53,8 @@ export class InAppBrowser {
     const external = browserButton("Open in default browser", "<path d='M11 4h5v5'/><path d='m9 11 7-7'/><path d='M14 11v5H4V6h5'/>");
     const sharing = document.createElement("span");
     sharing.className = "in-app-browser-sharing";
-    sharing.textContent = "Shared on send";
-    sharing.title = "When you send a message, Fitz gives the agent a fresh screenshot and the visible text from this page.";
+    sharing.textContent = "Available to agent";
+    sharing.title = "The agent can inspect this page on demand. Nothing is attached to your message.";
     toolbar.append(back, forward, reload, addressForm, sharing, external);
     const viewport = document.createElement("div");
     viewport.className = "in-app-browser-viewport";
@@ -90,9 +91,9 @@ export class InAppBrowser {
     this.#address.focus();
   }
 
-  async captureContext(): Promise<InAppBrowserCapture | undefined> {
+  async agentContext(): Promise<BrowserAgentContext | undefined> {
     if (!this.#open || !this.#url) return undefined;
-    return this.#bridge.captureBrowser();
+    return this.#bridge.browserAgentContext();
   }
 
   async open(value: string): Promise<void> {
