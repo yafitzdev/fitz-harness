@@ -23,7 +23,11 @@
 /* The tab bar lives in the workspace header, above the panel: bubble tabs
    start at the inspector panel's left edge and grow rightward, while the
    title and header actions stay in normal flex flow. */
-.workspace-header .inspector-tabs { position: absolute; top: 0; bottom: 0; left: calc(100% - var(--inspector-width)); align-items: center; max-width: var(--inspector-width); min-width: 0; gap: 0; padding: 0 0 0 6px; overflow: visible; border-bottom: 0; background: transparent; }
+.workspace-header .inspector-tabs { position: absolute; top: 0; bottom: 0; left: calc(100% - var(--inspector-width)); width: var(--inspector-width); max-width: var(--inspector-width); min-width: 0; box-sizing: border-box; align-items: center; gap: 0; padding: 0 48px 0 6px; overflow-x: auto; overflow-y: hidden; border-bottom: 0; background: var(--grey-100); }
+.workspace.inspector-open .workspace-header::after { content: ""; position: absolute; z-index: 1; top: 0; right: var(--inspector-width); bottom: 0; width: 56px; pointer-events: none; background: linear-gradient(90deg, transparent, var(--grey-100)); }
+.workspace.inspector-open .workspace-title { max-width: calc(100% - var(--inspector-width) - 20px); overflow: hidden; }
+.workspace-header .inspector-tabs { z-index: 2; }
+.workspace-header .header-actions { position: relative; z-index: 3; }
 .workspace-header .inspector-tabs[hidden] { display: none; }
 .workspace-header .inspector-tab, .workspace-header .inspector-peer-tab { position: relative; height: 26px; max-width: 180px; padding: 0 8px 0 12px; border-radius: 8px; border: 0; background: var(--grey-200); color: var(--subtle); font-size: 12px; }
 .workspace-header .inspector-tab span, .workspace-header .inspector-peer-tab span { transition: opacity 120ms ease; }

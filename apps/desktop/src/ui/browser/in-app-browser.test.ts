@@ -50,6 +50,15 @@ describe("InAppBrowser", () => {
     expect(buttons).toHaveLength(4);
   });
 
+  it("treats a bare domain as an HTTPS address", async () => {
+    const { browser, bridge, mount } = setup();
+
+    await browser.open("google.com");
+
+    expect(bridge.openBrowser).toHaveBeenCalledWith("https://google.com/");
+    expect(mount.querySelector<HTMLInputElement>(".in-app-browser-address")?.value).toBe("https://google.com/");
+  });
+
   it("rejects privileged and credential-bearing URLs before they reach Electron", async () => {
     const { browser, bridge, showStatus } = setup();
     await browser.open("file:///C:/secrets.txt");

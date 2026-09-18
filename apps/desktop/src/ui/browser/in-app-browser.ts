@@ -46,6 +46,7 @@ export class InAppBrowser {
     address.inputMode = "url";
     address.autocomplete = "off";
     address.spellcheck = false;
+    address.placeholder = "example.com";
     address.setAttribute("aria-label", "Web address");
     addressForm.append(address);
     const external = browserButton("Open in default browser", "<path d='M11 4h5v5'/><path d='m9 11 7-7'/><path d='M14 11v5H4V6h5'/>");
@@ -97,10 +98,18 @@ export class InAppBrowser {
   async open(value: string): Promise<void> {
     let url: URL;
     try {
-      url = new URL(value.trim());
+      const input = value.trim();
+      if (!input) throw new Error("Enter a web address");
+      // Treat a bare hostname like a normal browser address bar. Explicit
+      // schemes remain explicit so the protocol policy below can reject them.
+      const candidate = /^[a-z][a-z\d+.-]*:\/\//i.test(input) ? input : `https://${input}`;
+      url = new URL(candidate);
       if ((url.protocol !== "http:" && url.protocol !== "https:") || url.username || url.password) throw new Error("Only HTTP and HTTPS links can open inside Fitz");
     } catch (error) {
-      this.#showStatus(message(error, "Enter a valid HTTP or HTTPS address"), "error");
+      const reason = error instanceof Error && !/failed to construct|invalid url/i.test(error.message)
+        ? error.message
+        : "Enter a valid web address";
+      this.#showStatus(reason, "error");
       return;
     }
     this.#url = url.toString();
