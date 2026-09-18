@@ -13,7 +13,7 @@ function buildPage(): HTMLElement {
       { id: "extension-tab", label: "Extensions", dataset: { type: "extension" }, active: true },
       { id: "skill-tab", label: "Skills", dataset: { type: "skill" } },
       { id: "prompt-tab", label: "Prompts", dataset: { type: "prompt" } },
-      { id: "custom-tab", label: "Custom", dataset: { type: "custom" } },
+      { id: "custom-tab", label: "Built-in", dataset: { type: "custom" } },
     ],
     actions: [{ id: "refresh-plugins", icon: managementRefreshIcon, label: "Refresh packages" }],
   });
@@ -33,7 +33,7 @@ function buildPage(): HTMLElement {
   custom.id = "plugins-custom-section";
   custom.className = "collapsible-section";
   custom.hidden = true;
-  custom.innerHTML = '<div class="collapsible-heading"><button class="collapsible-toggle" id="custom-tools-toggle" type="button" data-collapsible-key="custom" aria-expanded="true" aria-controls="custom-tools-body"><h2>Custom tools</h2></button></div><div id="custom-tools-body" class="collapsible-body"><div id="custom-tools" class="plugin-grid"></div></div>';
+  custom.innerHTML = '<div class="collapsible-heading"><button class="collapsible-toggle" id="custom-tools-toggle" type="button" data-collapsible-key="custom" aria-expanded="true" aria-controls="custom-tools-body"><h2>Built-in tools</h2></button></div><div id="custom-tools-body" class="collapsible-body"><div id="custom-tools" class="plugin-grid"></div></div>';
   layout.addContent({
     id: "plugins-view",
     title: "Extensions",
@@ -175,10 +175,10 @@ describe("PluginsPageController", () => {
       .toThrow("Plugins page is missing type tabs");
   });
 
-  it("switches to the Custom tab and lists the host's built-in tools", async () => {
+  it("switches to the Built-in tab and lists Fitz-owned tools", async () => {
     const api = vi.fn(async (path: string) => {
       if (path === "/api/v1/management/pi/custom-tools") return { data: [
-        { name: "fitz_trash", label: "Move to trash", description: "Recoverable deletes" },
+        { name: "agent_plan", label: "Agent plan", description: "Durable run plan" },
       ] };
       if (path === "/api/v1/management/pi/packages" || path === "/api/v1/management/pi/skills") return { data: [] };
       return { data: { total: 0, packages: [] } };
@@ -188,16 +188,16 @@ describe("PluginsPageController", () => {
 
     expect(page.querySelector("#plugins-custom-section")?.hasAttribute("hidden")).toBe(true);
     click(page.querySelector("#custom-tab")!);
-    await vi.waitFor(() => expect(page.querySelector("#custom-tools")?.textContent).toContain("fitz_trash"));
+    await vi.waitFor(() => expect(page.querySelector("#custom-tools")?.textContent).toContain("agent_plan"));
     expect(api).toHaveBeenCalledWith("/api/v1/management/pi/custom-tools");
     expect(page.querySelector("#custom-tab")?.classList.contains("active")).toBe(true);
     expect(page.querySelector("#extension-tab")?.classList.contains("active")).toBe(false);
-    expect(page.querySelector("#plugins-title")?.textContent).toBe("Custom");
+    expect(page.querySelector("#plugins-title")?.textContent).toBe("Built-in");
     expect(page.querySelector("#plugins-custom-section")?.hasAttribute("hidden")).toBe(false);
     expect(page.querySelector("#plugins-installed-section")?.hasAttribute("hidden")).toBe(true);
     expect(page.querySelector("#plugins-skills-section")?.hasAttribute("hidden")).toBe(true);
     expect(page.querySelector("#plugins-discover-section")?.hasAttribute("hidden")).toBe(true);
-    expect(page.querySelector("#custom-tools")?.textContent).toContain("fitz_trash");
+    expect(page.querySelector("#custom-tools")?.textContent).toContain("agent_plan");
     expect(page.querySelector("#custom-tools")?.textContent).toContain("Built-in");
   });
 });

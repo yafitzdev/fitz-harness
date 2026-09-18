@@ -63,7 +63,7 @@ function setup(api: PluginCatalogApi, searchDelayMs = 250) {
     typeTab("extension-tab", "Extensions", "extension", true),
     typeTab("skill-tab", "Skills", "skill"),
     typeTab("prompt-tab", "Prompts", "prompt"),
-    typeTab("custom-tab", "Custom", "custom"),
+    typeTab("custom-tab", "Built-in", "custom"),
   ];
   const elements: PluginCatalogElements = {
     pluginsView,
@@ -353,46 +353,49 @@ describe("PluginCatalogController", () => {
     expect(elements.pluginCatalog.querySelectorAll(".plugin-card")).toHaveLength(2);
   });
 
-  it("shows the read-only Custom tab with the host's built-in tools", async () => {
+  it("shows the read-only Built-in tab with Fitz-owned tools", async () => {
     const api = vi.fn(async (path: string) => {
       if (path === "/api/v1/management/pi/packages" || path === "/api/v1/management/pi/skills") return { data: [] };
       if (path === "/api/v1/management/pi/custom-tools") return { data: [
-        { name: "fitz_trash", label: "Move to trash", description: "Recoverable deletes" },
-        { name: "lsp", label: "Language server", description: "Read-only editor queries" },
+        { name: "agent_plan", label: "Agent plan", description: "Durable run plan" },
+        { name: "web_search", label: "Web search", description: "Search the public web" },
+        { name: "tool_search", label: "Tool search", description: "Find hidden tools" },
       ] };
       return { data: { total: 0, packages: [] } };
     });
     const { controller, elements, calls } = setup(api);
     await controller.load();
 
-    // Package views are the default; the Custom section starts hidden.
+    // Package views are the default; the Built-in section starts hidden.
     expect(elements.customSection.hidden).toBe(true);
     expect(elements.discoverSection.hidden).toBe(false);
 
     click(elements.typeTabs.find((tab) => tab.dataset.type === "custom")!);
-    await vi.waitFor(() => expect(elements.customTools.textContent).toContain("fitz_trash"));
+    await vi.waitFor(() => expect(elements.customTools.textContent).toContain("agent_plan"));
     expect(api).toHaveBeenCalledWith("/api/v1/management/pi/custom-tools");
-    expect(elements.title.textContent).toBe("Custom");
+    expect(elements.title.textContent).toBe("Built-in");
     expect(elements.customSection.hidden).toBe(false);
     expect(elements.installedSection.hidden).toBe(true);
     expect(elements.skillsSection.hidden).toBe(true);
     expect(elements.discoverSection.hidden).toBe(true);
-    expect(elements.customTools.querySelectorAll(".plugin-card")).toHaveLength(2);
-    expect(elements.customTools.textContent).toContain("fitz_trash");
-    expect(elements.customTools.textContent).toContain("lsp");
-    expect(elements.customTools.textContent).toContain("Move to trash");
+    expect(elements.customTools.querySelectorAll(".plugin-card")).toHaveLength(3);
+    expect(elements.customTools.textContent).toContain("agent_plan");
+    expect(elements.customTools.textContent).toContain("web_search");
+    expect(elements.customTools.textContent).toContain("tool_search");
+    expect(elements.customTools.textContent).not.toContain("bash");
+    expect(elements.customTools.textContent).toContain("Agent plan");
     // Built-in tools are read-only: no install/remove actions, no status toast.
     expect(elements.customTools.querySelector(".plugin-action")).toBeNull();
     expect(calls.showStatus).not.toHaveBeenCalled();
 
-    // Returning to a package tab hides the Custom section again.
+    // Returning to a package tab hides the Built-in section again.
     click(elements.typeTabs.find((tab) => tab.dataset.type === "extension")!);
     await vi.waitFor(() => expect(elements.customSection.hidden).toBe(true));
     expect(elements.discoverSection.hidden).toBe(false);
     expect(elements.installedSection.hidden).toBe(false);
   });
 
-  it("shows an empty state on the Custom tab when no tools are registered", async () => {
+  it("shows an empty state on the Built-in tab when no tools are registered", async () => {
     const api = vi.fn(async (path: string) => {
       if (path === "/api/v1/management/pi/custom-tools") return { data: [] };
       return { data: { total: 0, packages: [] } };
@@ -400,6 +403,6 @@ describe("PluginCatalogController", () => {
     const { controller, elements } = setup(api);
     await controller.load();
     click(elements.typeTabs.find((tab) => tab.dataset.type === "custom")!);
-    await vi.waitFor(() => expect(elements.customTools.textContent).toContain("No custom tools registered"));
+    await vi.waitFor(() => expect(elements.customTools.textContent).toContain("No built-in tools registered"));
   });
 });

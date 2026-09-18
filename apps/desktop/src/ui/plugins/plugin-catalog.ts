@@ -34,7 +34,7 @@ export interface PiSkillSummary {
   filePath: string;
 }
 
-/** One host-built agent tool shown on the Plugins page's Custom tab. */
+/** One Fitz-owned agent tool shown on the Plugins page's Built-in tab. */
 export interface CustomToolSummary {
   name: string;
   label: string;
@@ -84,11 +84,11 @@ export interface PluginCatalogElements {
   installedSection: HTMLElement;
   /** The Installed skills section; visible only on the Skills tab. */
   skillsSection: HTMLElement;
-  /** The Discover (npm catalog) section; hidden on the Custom tab. */
+  /** The Discover (npm catalog) section; hidden on the Built-in tab. */
   discoverSection: HTMLElement;
-  /** The Custom tools section; visible only on the Custom tab. */
+  /** The built-in tools section; visible only on the Built-in tab. */
   customSection: HTMLElement;
-  /** Grid that lists the host's built-in custom tools. */
+  /** Grid that lists Fitz-owned tools. */
   customTools: HTMLElement;
   pluginSearch: HTMLInputElement;
   installedPlugins: HTMLElement;
@@ -154,7 +154,7 @@ export class PluginCatalogController {
 
   showLoading(): void {
     const target = this.catalogType === "custom" ? this.elements.customTools : this.elements.installedPlugins;
-    target.replaceChildren(emptyState(this.catalogType === "custom" ? "Loading custom tools…" : "Loading plugins…"));
+    target.replaceChildren(emptyState(this.catalogType === "custom" ? "Loading built-in tools…" : "Loading plugins…"));
   }
 
   async load(appendCatalog = false): Promise<void> {
@@ -299,7 +299,7 @@ export class PluginCatalogController {
   private renderCustomTools(): void {
     this.elements.customTools.replaceChildren();
     if (!this.customTools.length) {
-      this.elements.customTools.append(emptyState("No custom tools registered"));
+      this.elements.customTools.append(emptyState("No built-in tools registered"));
       return;
     }
     for (const tool of this.customTools) {

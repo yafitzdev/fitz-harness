@@ -112,7 +112,7 @@ const pluginsLayout = new ManagementPageLayout(pluginsPage, {
     { id: "extension-tab", label: "Extensions", dataset: { type: "extension" }, active: true },
     { id: "skill-tab", label: "Skills", dataset: { type: "skill" } },
     { id: "prompt-tab", label: "Prompts", dataset: { type: "prompt" } },
-    { id: "custom-tab", label: "Custom", dataset: { type: "custom" } },
+    { id: "custom-tab", label: "Built-in", dataset: { type: "custom" } },
   ],
   actions: [{ id: "refresh-plugins", icon: managementRefreshIcon, label: "Refresh packages" }],
 });
