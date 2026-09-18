@@ -1,5 +1,9 @@
 import { createCopyButton } from "../primitives/copy-button.js";
+import { inferMimeTypeFromFilename } from "@fitz/media";
 import type { RequestUsageRecord } from "@fitz/protocol";
+import type { PastedAttachment } from "./composer.js";
+import type { MessageAttachment } from "./conversation-message-feed.js";
+import { attachmentKind, attachmentLimit, formatAttachmentLimit } from "./attachment-policy.js";
 
 export type ActionableMessageRole = "user" | "assistant";
 
@@ -7,19 +11,24 @@ export interface MessageActionsOptions {
   canEdit: () => boolean;
   onEditBlocked: () => void;
   copyText: (text: string) => void | Promise<void>;
-  resend: (text: string, article: HTMLElement, originalText: string) => void | Promise<void>;
+  resend: (submission: EditMessageSubmission, article: HTMLElement, originalText: string) => void | Promise<void>;
   regenerate: (article: HTMLElement) => void | Promise<void>;
+  onAttachmentError?: (message: string) => void;
 }
+
+export interface EditMessageSubmission { text: string; retainedAttachments: MessageAttachment[]; newAttachments: PastedAttachment[] }
 
 /** Owns message metadata, copy actions, and in-bubble user-message editing. */
 export class MessageActions {
   readonly #options: MessageActionsOptions;
+  readonly #attachmentsByArticle = new WeakMap<HTMLElement, readonly MessageAttachment[]>();
+  readonly #textByArticle = new WeakMap<HTMLElement, string>();
 
   constructor(options: MessageActionsOptions) {
     this.#options = options;
   }
 
-  attach(article: HTMLElement, content: HTMLElement, role: ActionableMessageRole, originalText: string, createdAt?: string): void {
+  attach(article: HTMLElement, content: HTMLElement, role: ActionableMessageRole, originalText: string, createdAt?: string, attachments: readonly MessageAttachment[] = []): void {
     const actions = document.createElement("div");
     actions.className = "message-actions";
     const time = document.createElement("time");
@@ -27,9 +36,17 @@ export class MessageActions {
     time.dateTime = createdAt ?? new Date().toISOString();
     time.textContent = this.#formatTimestamp(createdAt);
     actions.append(time, this.#copyButton(content));
-    if (role === "user") actions.append(this.#actionButton("Edit message", this.#editIcon(), () => this.#startEdit(article, content, actions, originalText)));
+    if (role === "user") {
+      this.#attachmentsByArticle.set(article, [...attachments]);
+      this.#textByArticle.set(article, originalText);
+      actions.append(this.#actionButton("Edit message", this.#editIcon(), () => this.#startEdit(article, content, actions, this.#textByArticle.get(article) ?? "", this.#attachmentsByArticle.get(article) ?? [])));
+    }
     else actions.append(this.#actionButton("Regenerate response", this.#regenerateIcon(), () => void this.#options.regenerate(article)));
     article.append(actions);
+  }
+
+  setAttachments(article: HTMLElement, attachments: readonly MessageAttachment[]): void {
+    this.#attachmentsByArticle.set(article, [...attachments]);
   }
 
   setPerformance(content: HTMLElement, usage: RequestUsageRecord): void {
@@ -65,34 +82,121 @@ export class MessageActions {
     time.title = details.join("\n");
   }
 
-  #startEdit(article: HTMLElement, content: HTMLElement, actions: HTMLElement, originalText: string): void {
+  #startEdit(article: HTMLElement, content: HTMLElement, actions: HTMLElement, originalText: string, attachments: readonly MessageAttachment[]): void {
     if (!this.#options.canEdit()) { this.#options.onEditBlocked(); return; }
+    const originalAttachmentStrip = article.querySelector<HTMLElement>(":scope > .message-attachments");
+    if (originalAttachmentStrip) originalAttachmentStrip.hidden = true;
     const bubble = document.createElement("div");
     bubble.className = "message-edit-bubble";
+    const attachmentList = document.createElement("div");
+    attachmentList.className = "message-edit-attachments";
     const editor = document.createElement("textarea");
     editor.className = "message-inline-editor";
     editor.value = originalText;
     editor.setAttribute("aria-label", "Edit message");
     const controls = document.createElement("div");
     controls.className = "message-edit-controls";
+    const fileInput = document.createElement("input");
+    fileInput.type = "file";
+    fileInput.multiple = true;
+    fileInput.hidden = true;
+    const add = this.#textButton("Add files", "message-edit-add");
     const cancel = this.#textButton("Cancel", "message-edit-cancel");
     const send = this.#textButton("Send", "message-edit-send");
-    const restore = () => { bubble.replaceWith(content); actions.hidden = false; article.classList.remove("editing"); };
-    const submit = () => {
+    const retainedIds = new Set(attachments.map((attachment) => attachment.id));
+    const staged: PastedAttachment[] = [];
+    let active = true;
+    const cleanup = () => {
+      active = false;
+      for (const attachment of staged) if (attachment.previewUrl) URL.revokeObjectURL(attachment.previewUrl);
+    };
+    const restore = () => {
+      cleanup();
+      bubble.replaceWith(content);
+      article.querySelector<HTMLElement>(":scope > .message-attachments")?.removeAttribute("hidden");
+      actions.hidden = false;
+      article.classList.remove("editing");
+    };
+    const renderAttachments = () => {
+      attachmentList.replaceChildren();
+      const existing = attachments.filter((attachment) => retainedIds.has(attachment.id));
+      const rows: Array<{ name: string; source: string | undefined; remove: () => void }> = [
+        ...existing.map((attachment) => ({
+          name: attachment.name,
+          source: attachment.dataUrl ?? [...(originalAttachmentStrip?.querySelectorAll<HTMLElement>("[data-attachment-id]") ?? [])]
+            .find((element) => element.dataset.attachmentId === attachment.id)?.querySelector<HTMLImageElement>("img")?.src,
+          remove: () => { retainedIds.delete(attachment.id); renderAttachments(); },
+        })),
+        ...staged.map((attachment) => ({
+          name: attachment.name,
+          source: attachment.dataUrl ?? attachment.previewUrl,
+          remove: () => {
+            const index = staged.indexOf(attachment);
+            if (index >= 0) staged.splice(index, 1);
+            if (attachment.previewUrl) URL.revokeObjectURL(attachment.previewUrl);
+            renderAttachments();
+          },
+        })),
+      ];
+      for (const row of rows) attachmentList.append(editAttachmentChip(row.name, row.source, row.remove));
+      attachmentList.hidden = rows.length === 0;
+    };
+    const stageFiles = (files: readonly File[]) => {
+      for (const file of files) {
+        if (retainedIds.size + staged.length >= 16) { this.#options.onAttachmentError?.("A message can contain at most 16 attachments."); break; }
+        const kind = attachmentKind(file.type, file.name);
+        const limit = attachmentLimit(kind);
+        if (file.size > limit) { this.#options.onAttachmentError?.(`${file.name || "Attachment"} is too large (max ${formatAttachmentLimit(limit)}).`); continue; }
+        const previewUrl = kind === "image" || kind === "video" ? URL.createObjectURL(file) : undefined;
+        staged.push({ file, ...(previewUrl ? { previewUrl } : {}), mimeType: file.type || inferMimeTypeFromFilename(file.name), name: file.name || `file-${Date.now()}`, kind });
+      }
+      renderAttachments();
+    };
+    const stageClipboardFile = (file: File) => {
+      const kind = attachmentKind(file.type, file.name);
+      if (kind !== "image" && kind !== "pdf") return;
+      const limit = 5_000_000;
+      if (file.size > limit) { this.#options.onAttachmentError?.(`Pasted ${kind} is too large (max 5 MB).`); return; }
+      if (retainedIds.size + staged.length >= 16) { this.#options.onAttachmentError?.("A message can contain at most 16 attachments."); return; }
+      const reader = new FileReader();
+      reader.onload = () => {
+        if (!active || typeof reader.result !== "string") return;
+        staged.push({ dataUrl: reader.result, mimeType: file.type || (kind === "pdf" ? "application/pdf" : "image/png"), name: file.name || `${kind}-${Date.now()}.${kind === "pdf" ? "pdf" : "png"}`, kind });
+        renderAttachments();
+      };
+      reader.readAsDataURL(file);
+    };
+    const setBusy = (busy: boolean) => { editor.disabled = busy; add.disabled = busy; cancel.disabled = busy; send.disabled = busy; };
+    const submit = async () => {
       const revised = editor.value.trim();
-      if (!revised) { editor.focus(); return; }
-      content.textContent = revised;
-      restore();
-      void Promise.resolve(this.#options.resend(revised, article, originalText)).catch(() => { content.textContent = originalText; });
+      if (!revised && retainedIds.size + staged.length === 0) { editor.focus(); return; }
+      setBusy(true);
+      try {
+        await this.#options.resend({ text: revised, retainedAttachments: attachments.filter((attachment) => retainedIds.has(attachment.id)), newAttachments: [...staged] }, article, originalText);
+        content.textContent = revised;
+        content.hidden = !revised;
+        this.#textByArticle.set(article, revised);
+        restore();
+      } catch {
+        setBusy(false);
+        editor.focus();
+      }
     };
     cancel.addEventListener("click", restore);
-    send.addEventListener("click", submit);
+    add.addEventListener("click", () => fileInput.click());
+    fileInput.addEventListener("change", () => { stageFiles([...(fileInput.files ?? [])]); fileInput.value = ""; });
+    send.addEventListener("click", () => void submit());
+    editor.addEventListener("paste", (event) => {
+      const file = [...(event.clipboardData?.items ?? [])].find((item) => item.kind === "file")?.getAsFile();
+      if (file) stageClipboardFile(file);
+    });
     editor.addEventListener("keydown", (event) => {
       if (event.key === "Escape") { event.preventDefault(); restore(); }
-      if (event.key === "Enter" && (event.ctrlKey || event.metaKey)) { event.preventDefault(); submit(); }
+      if (event.key === "Enter" && (event.ctrlKey || event.metaKey)) { event.preventDefault(); void submit(); }
     });
-    controls.append(cancel, send);
-    bubble.append(editor, controls);
+    renderAttachments();
+    controls.append(fileInput, add, cancel, send);
+    bubble.append(attachmentList, editor, controls);
     actions.hidden = true;
     article.classList.add("editing");
     content.replaceWith(bubble);
@@ -146,6 +250,23 @@ export class MessageActions {
   #editIcon(): SVGElement { return this.#icon('<path d="m4.2 14.8.7-3.2 7.8-7.8a1.45 1.45 0 0 1 2.05 2.05L7 13.65z"></path><path d="m11.7 4.8 2.05 2.05"></path>'); }
   #regenerateIcon(): SVGElement { return this.#icon('<path d="M15.5 7.2A6 6 0 1 0 16 11"></path><path d="M15.5 3.8v3.4h-3.4"></path>'); }
 }
+
+function editAttachmentChip(name: string, source: string | undefined, onRemove: () => void): HTMLElement {
+  const chip = document.createElement("div");
+  chip.className = "message-edit-attachment";
+  if (source) { const image = document.createElement("img"); image.src = source; image.alt = ""; chip.append(image); }
+  const label = document.createElement("span");
+  label.textContent = name;
+  const remove = document.createElement("button");
+  remove.type = "button";
+  remove.className = "message-edit-attachment-remove";
+  remove.setAttribute("aria-label", `Remove ${name}`);
+  remove.textContent = "×";
+  remove.addEventListener("click", onRemove);
+  chip.append(label, remove);
+  return chip;
+}
+
 
 interface TokenRate {
   rate: number;

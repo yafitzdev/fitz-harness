@@ -1,12 +1,12 @@
 import { ComposerControls, type ComposerControlsElements } from "./composer-controls.js";
-import { inferMimeTypeFromFilename } from "@fitz/media";
 import { svgIcon as svg, textBlock } from "../primitives/dom.js";
 import type { OverlayHost } from "../primitives/overlay-host.js";
 import type { DesktopBridge } from "../../preload.js";
-import { MEDIA_REFERENCE_MAX_BYTES, type MediaModality } from "@fitz/protocol";
+import type { MediaModality } from "@fitz/protocol";
 import { ComposerReferenceRegistry, type ComposerReference, type ComposerReferenceProvider } from "./composer-references.js";
+import { attachmentKind, attachmentLimit, formatAttachmentLimit, type AttachmentKind } from "./attachment-policy.js";
 
-export type AttachmentKind = "image" | "video" | "audio" | "pdf" | "file";
+export type { AttachmentKind } from "./attachment-policy.js";
 export type PastedAttachment = {
   dataUrl?: string;
   file?: File;
@@ -404,7 +404,7 @@ export class Composer {
     if (this.options.isRunning()) return;
     const kind = attachmentKind(file.type, file.name);
     const limit = attachmentLimit(kind);
-    if (file.size > limit) { this.options.onError(`Attached ${kind} is too large (max ${formatMegabytes(limit)})`); return; }
+    if (file.size > limit) { this.options.onError(`Attached ${kind} is too large (max ${formatAttachmentLimit(limit)})`); return; }
     this.stageSelectedFile(file, kind);
   }
 
@@ -631,7 +631,7 @@ export class Composer {
       // Clipboard Files do not reliably expose a local filesystem path, so
       // pasted payloads retain the bounded JSON upload path.
       const limit = 5_000_000;
-      if (file.size > limit) { this.options.onError(`Pasted ${kind} is too large (max ${formatMegabytes(limit)})`); return; }
+      if (file.size > limit) { this.options.onError(`Pasted ${kind} is too large (max ${formatAttachmentLimit(limit)})`); return; }
       this.readPastedFile(file, kind);
       break;
     }
@@ -842,23 +842,3 @@ export class Composer {
 }
 
 function errorMessage(error: unknown): string { return error instanceof Error ? error.message : String(error); }
-
-function attachmentKind(mimeType: string, name = ""): AttachmentKind {
-  if (mimeType.startsWith("image/")) return "image";
-  if (mimeType.startsWith("video/")) return "video";
-  if (mimeType.startsWith("audio/")) return "audio";
-  if (mimeType === "application/pdf") return "pdf";
-  const inferred = inferMimeTypeFromFilename(name);
-  if (inferred.startsWith("image/")) return "image";
-  if (inferred.startsWith("video/")) return "video";
-  if (inferred.startsWith("audio/")) return "audio";
-  if (inferred === "application/pdf") return "pdf";
-  return "file";
-}
-
-function attachmentLimit(kind: AttachmentKind): number {
-  if (kind === "image" || kind === "video" || kind === "audio") return MEDIA_REFERENCE_MAX_BYTES[kind];
-  return 5_000_000;
-}
-
-function formatMegabytes(bytes: number): string { return `${bytes / 1_000_000} MB`; }

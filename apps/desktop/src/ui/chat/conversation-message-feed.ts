@@ -10,7 +10,8 @@ export interface ConversationMessageActivity {
 }
 
 export interface ConversationMessageActions {
-  attach(article: HTMLElement, content: HTMLElement, role: ActionableMessageRole, text: string, createdAt?: string): void;
+  attach(article: HTMLElement, content: HTMLElement, role: ActionableMessageRole, text: string, createdAt?: string, attachments?: readonly MessageAttachment[]): void;
+  setAttachments?(article: HTMLElement, attachments: readonly MessageAttachment[]): void;
 }
 
 export interface ConversationMessageFeedOptions {
@@ -76,7 +77,7 @@ export class ConversationMessageFeed {
     if (role === "user" && attachments.length) article.append(this.#attachmentStrip(attachments));
     if (!text) content.hidden = true;
     article.append(content);
-    if (role === "user" || role === "assistant") this.#options.actions.attach(article, content, role, text, createdAt);
+    if (role === "user" || role === "assistant") this.#options.actions.attach(article, content, role, text, createdAt, attachments);
     this.#options.messages.append(article);
     this.#scroll();
     return content;
@@ -89,6 +90,7 @@ export class ConversationMessageFeed {
       const button = document.createElement("button");
       button.type = "button";
       button.className = `message-attachment${attachment.kind === "image" || attachment.mimeType.startsWith("image/") ? " image" : " file"}`;
+      button.dataset.attachmentId = attachment.id;
       button.setAttribute("aria-label", `Open attachment ${attachment.name}`);
       button.addEventListener("click", () => this.#options.openAttachment?.(attachment));
       if (attachment.kind === "image" || attachment.mimeType.startsWith("image/")) {
@@ -110,6 +112,17 @@ export class ConversationMessageFeed {
       strip.append(button);
     }
     return strip;
+  }
+
+  replaceUserAttachments(article: HTMLElement, attachments: readonly MessageAttachment[]): void {
+    article.querySelector<HTMLElement>(":scope > .message-attachments")?.remove();
+    this.#options.actions.setAttachments?.(article, attachments);
+    if (!attachments.length) return;
+    const content = article.querySelector<HTMLElement>(":scope > .message-body, :scope > .message-edit-bubble");
+    const strip = this.#attachmentStrip(attachments);
+    if (content) article.insertBefore(strip, content);
+    else article.prepend(strip);
+    if (article.classList.contains("editing")) strip.hidden = true;
   }
 
   appendCommentary(text: string, createdAt?: string): HTMLElement {

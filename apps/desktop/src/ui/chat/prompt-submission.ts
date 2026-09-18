@@ -180,7 +180,7 @@ export class PromptSubmissionController {
     const attachments = existingUserMessage || queued?.detached ? [] : this.#options.peekAttachments();
     // A media command with no prompt text is still a valid submission: media
     // commands generate with a default prompt instead of being silently dropped.
-    if (!content && attachments.length === 0 && !mediaCommand) return;
+    if (!content && attachments.length === 0 && !mediaCommand && !persistedMessageId) return;
     const settings = queued?.settings ?? this.#options.settings();
     if (!settings.routeId && !mediaCommand) { this.#options.showError("No model route is available"); return; }
     let sessionId = this.#options.sessionId();
@@ -201,7 +201,7 @@ export class PromptSubmissionController {
       : undefined;
     if (!retryable && !mediaCommand) this.#retryableRun = undefined;
     let browserContext = retryable?.browserContext;
-    if (!retryable && !existingUserMessage && !queued?.detached && !mediaCommand && this.#options.browserContext) {
+    if (!retryable && !queued?.detached && !mediaCommand && this.#options.browserContext) {
       try {
         browserContext = await this.#options.browserContext();
       } catch (error) {

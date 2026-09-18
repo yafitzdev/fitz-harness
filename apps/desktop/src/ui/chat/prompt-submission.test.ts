@@ -105,6 +105,18 @@ describe("PromptSubmissionController", () => {
     }), expect.any(Function));
   });
 
+  it("resends an attachment-only edited turn with empty text", async () => {
+    const row = document.createElement("article");
+    const { controller, options } = setup();
+
+    await controller.submit("", row, "message-with-attachment");
+
+    expect(options.startRun).toHaveBeenCalledWith(expect.objectContaining({
+      persistedMessageId: "message-with-attachment",
+      messages: [{ role: "user", content: "" }],
+    }), expect.any(Function));
+  });
+
   it("serializes duplicate submissions while the first chat is materializing", async () => {
     let resolveSession!: (value: string) => void;
     const ensureSession = vi.fn(() => new Promise<string>((resolve) => { resolveSession = resolve; }));

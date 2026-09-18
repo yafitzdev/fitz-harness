@@ -3,6 +3,51 @@ import { describe, expect, it, vi } from "vitest";
 import { MessageActions } from "./message-actions.js";
 
 describe("MessageActions", () => {
+  it("lets an edited message remove retained attachments", async () => {
+    let actions!: MessageActions;
+    const resend = vi.fn(async (_submission, target: HTMLElement) => { actions.setAttachments(target, []); });
+    actions = new MessageActions({ canEdit: () => true, onEditBlocked: vi.fn(), copyText: vi.fn(), resend, regenerate: vi.fn() });
+    const article = document.createElement("article"); article.className = "message user";
+    const strip = document.createElement("div"); strip.className = "message-attachments";
+    const preview = document.createElement("button"); preview.dataset.attachmentId = "image-1"; strip.append(preview);
+    const content = document.createElement("div"); content.className = "message-body"; content.textContent = "Look";
+    article.append(strip, content); document.body.append(article);
+    const attachment = { id: "image-1", name: "old.png", mimeType: "image/png", kind: "image" };
+    actions.attach(article, content, "user", "Look", undefined, [attachment]);
+
+    article.querySelector<HTMLButtonElement>('[aria-label="Edit message"]')!.click();
+    article.querySelector<HTMLButtonElement>('[aria-label="Remove old.png"]')!.click();
+    article.querySelector<HTMLTextAreaElement>(".message-inline-editor")!.value = "Look again";
+    article.querySelector<HTMLButtonElement>(".message-edit-send")!.click();
+    await vi.waitFor(() => expect(resend).toHaveBeenCalledOnce());
+
+    expect(resend).toHaveBeenCalledWith({ text: "Look again", retainedAttachments: [], newAttachments: [] }, article, "Look");
+    await vi.waitFor(() => expect(article.querySelector(".message-inline-editor")).toBeNull());
+    article.querySelector<HTMLButtonElement>('[aria-label="Edit message"]')!.click();
+    expect(article.querySelector<HTMLTextAreaElement>(".message-inline-editor")?.value).toBe("Look again");
+    expect(article.querySelectorAll(".message-edit-attachment")).toHaveLength(0);
+  });
+
+  it("lets an edited message attach a new image", async () => {
+    const resend = vi.fn(async () => undefined);
+    const createObjectURL = vi.spyOn(URL, "createObjectURL").mockReturnValue("blob:new-image");
+    vi.spyOn(URL, "revokeObjectURL").mockImplementation(() => undefined);
+    const actions = new MessageActions({ canEdit: () => true, onEditBlocked: vi.fn(), copyText: vi.fn(), resend, regenerate: vi.fn() });
+    const article = document.createElement("article"); article.className = "message user";
+    const content = document.createElement("div"); content.className = "message-body"; content.textContent = "Look"; article.append(content); document.body.append(article);
+    actions.attach(article, content, "user", "Look");
+    article.querySelector<HTMLButtonElement>('[aria-label="Edit message"]')!.click();
+    const file = new File(["pixels"], "new.png", { type: "image/png" });
+    const input = article.querySelector<HTMLInputElement>('input[type="file"]')!;
+    Object.defineProperty(input, "files", { configurable: true, value: [file] });
+    input.dispatchEvent(new Event("change"));
+    article.querySelector<HTMLButtonElement>(".message-edit-send")!.click();
+    await vi.waitFor(() => expect(resend).toHaveBeenCalledOnce());
+
+    expect(resend.mock.calls[0]?.[0]).toMatchObject({ text: "Look", retainedAttachments: [], newAttachments: [{ file, name: "new.png", kind: "image" }] });
+    expect(createObjectURL).toHaveBeenCalledWith(file);
+  });
+
   it("confirms a successful copy inline and restores the copy icon", async () => {
     vi.useFakeTimers();
     const copyText = vi.fn(async () => undefined);

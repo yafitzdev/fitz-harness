@@ -1,6 +1,6 @@
 import { appendMarkdown, configureChatContentRuntime, setMarkdown } from "./markdown.js";
 import { estimateTokens } from "./context-estimate.js";
-import { MessageActions } from "./ui/chat/message-actions.js";
+import { MessageActions, type EditMessageSubmission } from "./ui/chat/message-actions.js";
 import { AssistantPerformance } from "./ui/chat/assistant-performance.js";
 import { ActivityTimeline } from "./ui/chat/activity-timeline.js";
 import { AgentRunController } from "./ui/chat/agent-run-controller.js";
@@ -8,7 +8,7 @@ import { AgentPlanPanel } from "./ui/chat/agent-plan-panel.js";
 import { RunRecoveryView } from "./ui/chat/run-recovery-view.js";
 import { MediaJobFeed } from "./ui/chat/media-job-feed.js";
 import { MediaJobTracker, type MediaJobSummary } from "./ui/chat/media-job-tracker.js";
-import { Composer, type ComposerSubmission } from "./ui/chat/composer.js";
+import { Composer, type ComposerSubmission, type PastedAttachment } from "./ui/chat/composer.js";
 import { ConversationLanding } from "./ui/chat/conversation-landing.js";
 import { ConversationMessageFeed, type MessageAttachment } from "./ui/chat/conversation-message-feed.js";
 import { ConversationTranscript } from "./ui/chat/conversation-transcript.js";
@@ -485,16 +485,7 @@ const promptSubmission = new PromptSubmissionController({
   clearDraft: () => composer.clearDraft(),
   setDraft: (value) => composer.setDraft(value),
   resetWarmup: () => agentRuns.resetWarmup(),
-  uploadAttachment: async (sessionId, attachment) => {
-    const artifact = attachment.file
-      ? await artifactController.uploadFile(sessionId, attachment.file)
-      : await artifactController.uploadData(sessionId, {
-          name: attachment.name,
-          mimeType: attachment.mimeType,
-          contentBase64: attachment.dataUrl?.split(",")[1] ?? "",
-        });
-    return artifact as { id: string; name: string; mimeType: string; kind: string; byteSize?: number };
-  },
+  uploadAttachment: uploadChatAttachment,
   discardUploadedAttachment: (sessionId, artifactId) => artifactController.discardUpload(sessionId, artifactId),
   clearLanding: () => { if (messages.querySelector(".landing, .new-chat-landing")) messages.replaceChildren(); },
   appendUser: (content, attachments) => { appendMessage("user", content, undefined, undefined, attachments); },
@@ -643,8 +634,9 @@ const messageActions = new MessageActions({
   canEdit: () => !agentRuns.active,
   onEditBlocked: () => showStatus("Wait for the current response before editing a message.", "error"),
   copyText: (text) => window.fitz.copyText(text),
-  resend: (text, article, originalText) => editUserMessage(text, article, originalText),
+  resend: (submission, article, originalText) => editUserMessage(submission, article, originalText),
   regenerate: (article) => regenerateAssistantResponse(article),
+  onAttachmentError: (message) => showStatus(message, "error"),
 });
 const assistantPerformance = new AssistantPerformance({
   api,
@@ -1203,16 +1195,23 @@ async function regenerateAssistantResponse(article: HTMLElement): Promise<void> 
   } catch (error) { showStatus(errorMessage(error), "error"); }
 }
 
-async function editUserMessage(text: string, article: HTMLElement, originalText: string): Promise<void> {
+async function editUserMessage(submission: EditMessageSubmission, article: HTMLElement, originalText: string): Promise<void> {
+  const uploaded: MessageAttachment[] = [];
+  let replacementCommitted = false;
+  const sessionId = projects.currentSessionId;
   try {
     if (agentRuns.active) throw new Error("Wait for the current response before editing a message.");
-    const sessionId = projects.currentSessionId;
     if (!sessionId) throw new Error("This message is not attached to a session.");
+    for (const attachment of submission.newAttachments) {
+      uploaded.push(await uploadChatAttachment(sessionId, attachment));
+    }
+    const attachments = [...submission.retainedAttachments, ...uploaded];
     const request: EditUserTurnRequest = {
-      text,
+      text: submission.text,
       originalText,
       ...(article.dataset.transcriptId ? { messageId: article.dataset.transcriptId } : {}),
       ...(article.dataset.transcriptSequence ? { sequence: Number(article.dataset.transcriptSequence) } : {}),
+      attachmentIds: attachments.map((attachment) => attachment.id),
     };
     const response = await hostApi.request<ApiData<EditedUserTurn>>(`/api/v1/sessions/${encodeURIComponent(sessionId)}/edit`, "POST", request);
     if (projects.currentSessionId !== sessionId) return;
@@ -1220,20 +1219,40 @@ async function editUserMessage(text: string, article: HTMLElement, originalText:
     if (!Number.isSafeInteger(editSequence) || editSequence < 0) throw new Error("The edited transcript position is unavailable");
     const retainedContextTokens = Number(response.data.estimatedContextTokens);
     if (!Number.isFinite(retainedContextTokens) || retainedContextTokens < 0) throw new Error("The edited context estimate is unavailable");
+    replacementCommitted = true;
     article.dataset.transcriptId = response.data.messageId;
     article.dataset.transcriptSequence = String(editSequence);
+    conversationMessages.replaceUserAttachments(article, response.data.attachments);
     let next = article.nextElementSibling;
     while (next) { const remove = next; next = next.nextElementSibling; remove.remove(); }
     conversationTranscript.truncateFrom(editSequence);
     activityTimeline.clear();
     agentPlanPanel.reset();
     conversationContext.recalibrate(retainedContextTokens);
-    await sendPrompt(text, article, response.data.messageId);
-    composer.pushHistory(text);
+    await sendPrompt(submission.text, article, response.data.messageId);
+    if (submission.text) composer.pushHistory(submission.text);
   } catch (error) {
+    if (!replacementCommitted && sessionId) await Promise.allSettled(uploaded.map((attachment) => artifactController.discardUpload(sessionId, attachment.id)));
     showStatus(errorMessage(error), "error");
     throw error;
   }
+}
+
+async function uploadChatAttachment(sessionId: string, attachment: PastedAttachment): Promise<MessageAttachment> {
+  const artifact = attachment.file
+    ? await artifactController.uploadFile(sessionId, attachment.file)
+    : await artifactController.uploadData(sessionId, {
+        name: attachment.name,
+        mimeType: attachment.mimeType,
+        contentBase64: attachment.dataUrl?.split(",")[1] ?? "",
+      });
+  return {
+    id: String(artifact.id),
+    name: String(artifact.name ?? attachment.name),
+    mimeType: String(artifact.mimeType ?? attachment.mimeType),
+    kind: String(artifact.kind ?? attachment.kind),
+    ...(Number.isFinite(Number(artifact.byteSize)) ? { byteSize: Number(artifact.byteSize) } : {}),
+  };
 }
 
 function appendCommentary(text: string, createdAt?: string): HTMLElement {
