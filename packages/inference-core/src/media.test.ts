@@ -591,6 +591,7 @@ describe("InferenceScheduler media jobs", () => {
     let lifecycle!: LifecycleManager;
     const defaultRecipe = recipe("local-default", 1);
     lifecycle = new LifecycleManager({
+      resources: new ResourceGovernor(safeThermalGuard().monitor),
       adapters: new EngineAdapterRegistry([chatAdapter, mediaAdapter]),
       clock,
       thermalGuard: safeThermalGuard(),

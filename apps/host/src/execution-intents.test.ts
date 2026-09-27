@@ -1,13 +1,13 @@
 import { describe, expect, it } from "vitest";
 import type { Recipe, Route } from "@fitz/protocol";
 import { FakeEngineAdapter } from "@fitz/inference-core/testing";
-import { EngineAdapterRegistry, InferenceScheduler, LifecycleManager, ManualClock, RouteResolver } from "@fitz/inference-core";
+import { EngineAdapterRegistry, InferenceScheduler, LifecycleManager, ManualClock, RouteResolver, ResourceGovernor } from "@fitz/inference-core";
 import { ExecutionIntentManager } from "./execution-intents.js";
 
 describe("ExecutionIntentManager", () => {
   it("prepares a declared chat intent and adopts its reservation without a second load", async () => {
     const adapter = new FakeEngineAdapter();
-    const lifecycle = new LifecycleManager({ adapters: new EngineAdapterRegistry([adapter]) });
+    const lifecycle = new LifecycleManager({ resources: testResources(), adapters: new EngineAdapterRegistry([adapter]) });
     const selected = recipe("best");
     const scheduler = new InferenceScheduler(new RouteResolver([route("default", selected.id)], [selected]), lifecycle);
     const intents = new ExecutionIntentManager({ scheduler, lifecycle, routes: scheduler.routes });
@@ -27,7 +27,7 @@ describe("ExecutionIntentManager", () => {
 
   it("lets a submitter adopt while preparation is still loading", async () => {
     const adapter = new FakeEngineAdapter({ loadDelayMs: 20 });
-    const lifecycle = new LifecycleManager({ adapters: new EngineAdapterRegistry([adapter]) });
+    const lifecycle = new LifecycleManager({ resources: testResources(), adapters: new EngineAdapterRegistry([adapter]) });
     const selected = recipe("best");
     const scheduler = new InferenceScheduler(new RouteResolver([route("default", selected.id)], [selected]), lifecycle);
     const intents = new ExecutionIntentManager({ scheduler, lifecycle, routes: scheduler.routes });
@@ -40,7 +40,7 @@ describe("ExecutionIntentManager", () => {
 
   it("is idempotent and does not pretend unsupported intent types are prepared", async () => {
     const adapter = new FakeEngineAdapter();
-    const lifecycle = new LifecycleManager({ adapters: new EngineAdapterRegistry([adapter]) });
+    const lifecycle = new LifecycleManager({ resources: testResources(), adapters: new EngineAdapterRegistry([adapter]) });
     const selected = recipe("best");
     const scheduler = new InferenceScheduler(new RouteResolver([route("default", selected.id)], [selected]), lifecycle);
     const intents = new ExecutionIntentManager({ scheduler, lifecycle, routes: scheduler.routes });
@@ -55,7 +55,7 @@ describe("ExecutionIntentManager", () => {
   it("releases a pending reservation and makes cancellation observable", async () => {
     const clock = new ManualClock(0);
     const adapter = new FakeEngineAdapter({ loadDelayMs: 50 });
-    const lifecycle = new LifecycleManager({ adapters: new EngineAdapterRegistry([adapter]), clock });
+    const lifecycle = new LifecycleManager({ resources: testResources(), adapters: new EngineAdapterRegistry([adapter]), clock });
     const selected = recipe("best");
     const scheduler = new InferenceScheduler(new RouteResolver([route("default", selected.id)], [selected]), lifecycle);
     const intents = new ExecutionIntentManager({ scheduler, lifecycle, routes: scheduler.routes });
@@ -68,7 +68,7 @@ describe("ExecutionIntentManager", () => {
   it("reports a reservation as expired after its bounded lifetime", async () => {
     const clock = new ManualClock(0);
     const adapter = new FakeEngineAdapter();
-    const lifecycle = new LifecycleManager({ adapters: new EngineAdapterRegistry([adapter]), clock });
+    const lifecycle = new LifecycleManager({ resources: testResources(), adapters: new EngineAdapterRegistry([adapter]), clock });
     const selected = recipe("best");
     const scheduler = new InferenceScheduler(new RouteResolver([route("default", selected.id)], [selected]), lifecycle);
     const intents = new ExecutionIntentManager({ scheduler, lifecycle, routes: scheduler.routes });
@@ -81,7 +81,7 @@ describe("ExecutionIntentManager", () => {
 
   it("does not let an older preparation corrupt an updated declaration", async () => {
     const adapter = new FakeEngineAdapter({ loadDelayMs: 20 });
-    const lifecycle = new LifecycleManager({ adapters: new EngineAdapterRegistry([adapter]) });
+    const lifecycle = new LifecycleManager({ resources: testResources(), adapters: new EngineAdapterRegistry([adapter]) });
     const selected = recipe("best");
     const scheduler = new InferenceScheduler(new RouteResolver([route("default", selected.id)], [selected]), lifecycle);
     const intents = new ExecutionIntentManager({ scheduler, lifecycle, routes: scheduler.routes });
@@ -113,4 +113,8 @@ async function waitFor(predicate: () => boolean): Promise<void> {
     await new Promise((resolve) => setTimeout(resolve, 2));
   }
   throw new Error("Timed out waiting for intent");
+}
+
+function testResources(): ResourceGovernor {
+  return new ResourceGovernor({ snapshot: async () => ({ capturedAt: new Date(0).toISOString(), totalRamMiB: 64000, freeRamMiB: 48000, totalVramMiB: 32000, usedVramMiB: 4000, freeVramMiB: 28000, gpuTelemetryAvailable: true }) });
 }
