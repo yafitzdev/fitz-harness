@@ -10,11 +10,22 @@ import { RouteResolver } from "./route-resolver.js";
 import { InferenceScheduler } from "./scheduler.js";
 
 describe("InferenceScheduler", () => {
+  it("reports request-correlated startup steps through the first token", async () => {
+    const adapter = new FakeEngineAdapter();
+    const lifecycle = new LifecycleManager({ resources: testResources(), adapters: new EngineAdapterRegistry([adapter]) });
+    const scheduler = new InferenceScheduler(new RouteResolver([route("default", "best")], [recipe("best", 600)]), lifecycle);
+    await collect(scheduler.enqueue("default", { messages: [{ role: "user", content: "hello" }] }, undefined, { runId: "startup-run" }));
+    const events = lifecycle.events.after(0).filter((event) => event.type === "request.startup.updated");
+    expect(events.map((event) => event.data.phase)).toEqual(["engine", "prompt", "first-token"]);
+    expect(events.every((event) => event.data.runId === "startup-run")).toBe(true);
+    expect(events.at(-1)?.data.steps.map((step) => step.id)).toEqual(["runtime", "release", "validation", "resources", "launch-0", "process-0", "weights-0", "capacity", "ready"]);
+    expect(events.at(-1)?.data.steps.every((step) => step.status === "completed" || step.status === "skipped")).toBe(true);
+  });
   it("loads once, reuses the instance, and evicts after TTL", async () => {
     const clock = new ManualClock(Date.UTC(2026, 6, 31));
     const adapter = new FakeEngineAdapter();
     const events = new LifecycleEventBus();
-    const lifecycle = new LifecycleManager({
+    const lifecycle = new LifecycleManager({ resources: testResources(),
       adapters: new EngineAdapterRegistry([adapter]),
       events,
       clock,
@@ -46,7 +57,7 @@ describe("InferenceScheduler", () => {
 
   it("exposes bounded engine diagnostics without leaking the instance secret", async () => {
     const adapter = new FakeEngineAdapter();
-    const lifecycle = new LifecycleManager({ adapters: new EngineAdapterRegistry([adapter]) });
+    const lifecycle = new LifecycleManager({ resources: testResources(), adapters: new EngineAdapterRegistry([adapter]) });
     const scheduler = new InferenceScheduler(new RouteResolver([route("default", "best")], [recipe("best", 60)]), lifecycle);
     await collect(scheduler.enqueue("default", { messages: [{ role: "user", content: "diagnostics" }] }));
     const handle = adapter.starts[0]! as unknown as Record<string, unknown>;
@@ -57,7 +68,7 @@ describe("InferenceScheduler", () => {
 
   it("restarts a loaded recipe when its runtime configuration changes", async () => {
     const adapter = new FakeEngineAdapter();
-    const lifecycle = new LifecycleManager({ adapters: new EngineAdapterRegistry([adapter]) });
+    const lifecycle = new LifecycleManager({ resources: testResources(), adapters: new EngineAdapterRegistry([adapter]) });
     const initialRecipe = recipe("best", 600);
     const routes = new RouteResolver([route("default", "best")], [initialRecipe]);
     const scheduler = new InferenceScheduler(routes, lifecycle);
@@ -89,7 +100,7 @@ describe("InferenceScheduler", () => {
       }
     }
     const adapter = new RecoveringAdapter();
-    const lifecycle = new LifecycleManager({ adapters: new EngineAdapterRegistry([adapter]), resources: testResources() });
+    const lifecycle = new LifecycleManager({ resources: testResources(), adapters: new EngineAdapterRegistry([adapter]) });
     const selected = recipe("recoverable", 60);
     await lifecycle.warm(selected);
     expect(adapter.launchRecipes).toEqual([selected, selected]);
@@ -104,7 +115,7 @@ describe("InferenceScheduler", () => {
       }
     }
     const adapter = new OomAdapter();
-    const lifecycle = new LifecycleManager({ adapters: new EngineAdapterRegistry([adapter]), resources: testResources() });
+    const lifecycle = new LifecycleManager({ resources: testResources(), adapters: new EngineAdapterRegistry([adapter]) });
 
     await expect(lifecycle.warm(recipe("too-large", 60))).rejects.toThrow("CUDA out of memory");
     expect(adapter.starts).toHaveLength(2);
@@ -124,7 +135,7 @@ describe("InferenceScheduler", () => {
       }
     }
     const adapter = new StubbornAdapter();
-    const lifecycle = new LifecycleManager({ adapters: new EngineAdapterRegistry([adapter]), resources: testResources() });
+    const lifecycle = new LifecycleManager({ resources: testResources(), adapters: new EngineAdapterRegistry([adapter]) });
     await lifecycle.warm(recipe("first", 60));
 
     await expect(lifecycle.warm(recipe("second", 60))).rejects.toThrow("did not stop");
@@ -139,7 +150,7 @@ describe("InferenceScheduler", () => {
   it("caps text model residency at ten idle minutes", async () => {
     const clock = new ManualClock(Date.UTC(2026, 6, 31));
     const adapter = new FakeEngineAdapter();
-    const lifecycle = new LifecycleManager({ adapters: new EngineAdapterRegistry([adapter]), clock });
+    const lifecycle = new LifecycleManager({ resources: testResources(), adapters: new EngineAdapterRegistry([adapter]), clock });
     const scheduler = new InferenceScheduler(
       new RouteResolver([route("default", "best")], [recipe("best", 3_600)]),
       lifecycle,
@@ -155,7 +166,7 @@ describe("InferenceScheduler", () => {
 
   it("shares a speculative warm-up load with the first generation", async () => {
     const adapter = new FakeEngineAdapter({ prepareDelayMs: 10, loadDelayMs: 10 });
-    const lifecycle = new LifecycleManager({ adapters: new EngineAdapterRegistry([adapter]) });
+    const lifecycle = new LifecycleManager({ resources: testResources(), adapters: new EngineAdapterRegistry([adapter]) });
     const selectedRecipe = recipe("best", 600);
     const scheduler = new InferenceScheduler(new RouteResolver([route("default", "best")], [selectedRecipe]), lifecycle);
 
@@ -179,7 +190,7 @@ describe("InferenceScheduler", () => {
       }
     }
     const adapter = new ProgressAdapter();
-    const lifecycle = new LifecycleManager({ adapters: new EngineAdapterRegistry([adapter]) });
+    const lifecycle = new LifecycleManager({ resources: testResources(), adapters: new EngineAdapterRegistry([adapter]) });
     const loading = lifecycle.warm(recipe("progress", 600));
     await waitFor(() => lifecycle.snapshot().state === "LOADING");
     expect(lifecycle.snapshot().startupProgress).toEqual({ phase: "weights", completed: 3, total: 10 });
@@ -190,7 +201,7 @@ describe("InferenceScheduler", () => {
 
   it("prepares a recipe without starting its model and reuses that work on activation", async () => {
     const adapter = new FakeEngineAdapter();
-    const lifecycle = new LifecycleManager({ adapters: new EngineAdapterRegistry([adapter]) });
+    const lifecycle = new LifecycleManager({ resources: testResources(), adapters: new EngineAdapterRegistry([adapter]) });
     const selectedRecipe = recipe("best", 600);
 
     await Promise.all([lifecycle.prepare(selectedRecipe), lifecycle.prepare(selectedRecipe)]);
@@ -205,7 +216,7 @@ describe("InferenceScheduler", () => {
 
   it("falls back to ordinary cold activation when optional preparation fails", async () => {
     const adapter = new FakeEngineAdapter({ failPrepare: true });
-    const lifecycle = new LifecycleManager({ adapters: new EngineAdapterRegistry([adapter]) });
+    const lifecycle = new LifecycleManager({ resources: testResources(), adapters: new EngineAdapterRegistry([adapter]) });
     const selectedRecipe = recipe("best", 600);
 
     await expect(lifecycle.prepare(selectedRecipe)).rejects.toThrow("preparation failure");
@@ -218,7 +229,7 @@ describe("InferenceScheduler", () => {
   it("serializes requests and switches recipes safely", async () => {
     const adapter = new FakeEngineAdapter({ tokenDelayMs: 1 });
     const events = new LifecycleEventBus();
-    const lifecycle = new LifecycleManager({
+    const lifecycle = new LifecycleManager({ resources: testResources(),
       adapters: new EngineAdapterRegistry([adapter]),
       events,
     });
@@ -241,7 +252,7 @@ describe("InferenceScheduler", () => {
 
   it("runs one recipe concurrently up to its declared limit and switches only after the batch drains", async () => {
     const adapter = new FakeEngineAdapter({ tokenDelayMs: 20 });
-    const lifecycle = new LifecycleManager({ adapters: new EngineAdapterRegistry([adapter]) });
+    const lifecycle = new LifecycleManager({ resources: testResources(), adapters: new EngineAdapterRegistry([adapter]) });
     const scheduler = new InferenceScheduler(
       new RouteResolver(
         [route("subagent", "batched"), route("default", "main")],
@@ -272,7 +283,7 @@ describe("InferenceScheduler", () => {
   it("round-robins queued GPU work across users without reordering either user", async () => {
     const adapter = new FakeEngineAdapter({ tokenDelayMs: 15 });
     const events = new LifecycleEventBus();
-    const lifecycle = new LifecycleManager({ adapters: new EngineAdapterRegistry([adapter]), events });
+    const lifecycle = new LifecycleManager({ resources: testResources(), adapters: new EngineAdapterRegistry([adapter]), events });
     const scheduler = new InferenceScheduler(
       new RouteResolver([route("default", "default")], [recipe("default", 60)]),
       lifecycle,
@@ -299,7 +310,7 @@ describe("InferenceScheduler", () => {
   it("prioritizes a committed reservation over a speculative warmup", async () => {
     const adapter = new FakeEngineAdapter({ tokenDelayMs: 15 });
     const events = new LifecycleEventBus();
-    const lifecycle = new LifecycleManager({ adapters: new EngineAdapterRegistry([adapter]), events });
+    const lifecycle = new LifecycleManager({ resources: testResources(), adapters: new EngineAdapterRegistry([adapter]), events });
     const scheduler = new InferenceScheduler(
       new RouteResolver([route("default", "default")], [recipe("default", 60)]),
       lifecycle,
@@ -320,7 +331,7 @@ describe("InferenceScheduler", () => {
   it("queues model activation behind active generation instead of bypassing the GPU slot", async () => {
     const adapter = new FakeEngineAdapter({ tokenDelayMs: 10, loadDelayMs: 5 });
     const events = new LifecycleEventBus();
-    const lifecycle = new LifecycleManager({ adapters: new EngineAdapterRegistry([adapter]), events });
+    const lifecycle = new LifecycleManager({ resources: testResources(), adapters: new EngineAdapterRegistry([adapter]), events });
     const scheduler = new InferenceScheduler(
       new RouteResolver(
         [route("default", "default"), route("smart", "smart")],
@@ -350,7 +361,7 @@ describe("InferenceScheduler", () => {
       [route("default", "old")],
       [recipe("old", 60), recipe("selected", 60)],
     );
-    const lifecycle = new LifecycleManager({ adapters: new EngineAdapterRegistry([adapter]), events });
+    const lifecycle = new LifecycleManager({ resources: testResources(), adapters: new EngineAdapterRegistry([adapter]), events });
     const scheduler = new InferenceScheduler(routes, lifecycle, events);
 
     const obsolete = scheduler.enqueueWarm("default");
@@ -366,7 +377,7 @@ describe("InferenceScheduler", () => {
   it("coalesces duplicate warm-ups for the same route recipe", async () => {
     const adapter = new FakeEngineAdapter({ loadDelayMs: 20 });
     const routes = new RouteResolver([route("default", "default")], [recipe("default", 60)]);
-    const lifecycle = new LifecycleManager({ adapters: new EngineAdapterRegistry([adapter]) });
+    const lifecycle = new LifecycleManager({ resources: testResources(), adapters: new EngineAdapterRegistry([adapter]) });
     const scheduler = new InferenceScheduler(routes, lifecycle);
 
     const first = scheduler.enqueueWarm("default");
@@ -380,7 +391,7 @@ describe("InferenceScheduler", () => {
   it("tests an exact recipe without assigning it to a consumer route", async () => {
     const adapter = new FakeEngineAdapter();
     const events = new LifecycleEventBus();
-    const lifecycle = new LifecycleManager({ adapters: new EngineAdapterRegistry([adapter]), events });
+    const lifecycle = new LifecycleManager({ resources: testResources(), adapters: new EngineAdapterRegistry([adapter]), events });
     const scheduler = new InferenceScheduler(
       new RouteResolver([route("default", "routed")], [recipe("routed", 60), recipe("unassigned", 60)]),
       lifecycle,
@@ -409,7 +420,7 @@ describe("InferenceScheduler", () => {
       }
     }
     const adapter = new RestoreFailingAdapter();
-    const lifecycle = new LifecycleManager({ adapters: new EngineAdapterRegistry([adapter]) });
+    const lifecycle = new LifecycleManager({ resources: testResources(), adapters: new EngineAdapterRegistry([adapter]) });
     const routed = recipe("routed", 60);
     const scheduler = new InferenceScheduler(
       new RouteResolver([route("default", routed.id)], [routed, recipe("unassigned", 60)]),
@@ -430,7 +441,7 @@ describe("InferenceScheduler", () => {
   it("cancels active and queued work without wedging the scheduler", async () => {
     const adapter = new FakeEngineAdapter({ tokenDelayMs: 30 });
     const events = new LifecycleEventBus();
-    const lifecycle = new LifecycleManager({ adapters: new EngineAdapterRegistry([adapter]), events });
+    const lifecycle = new LifecycleManager({ resources: testResources(), adapters: new EngineAdapterRegistry([adapter]), events });
     const scheduler = new InferenceScheduler(
       new RouteResolver([route("default", "default")], [recipe("default", 60)]),
       lifecycle,
@@ -452,7 +463,7 @@ describe("InferenceScheduler", () => {
 
   it("quiesces all work before unloading and remains reusable", async () => {
     const adapter = new FakeEngineAdapter({ tokenDelayMs: 5, responseFactory: () => "x".repeat(400) });
-    const lifecycle = new LifecycleManager({ adapters: new EngineAdapterRegistry([adapter]) });
+    const lifecycle = new LifecycleManager({ resources: testResources(), adapters: new EngineAdapterRegistry([adapter]) });
     const scheduler = new InferenceScheduler(
       new RouteResolver([route("default", "default")], [recipe("default", 60)]),
       lifecycle,
@@ -483,7 +494,7 @@ describe("InferenceScheduler", () => {
       if (signal.aborted) throw Object.assign(new Error("Aborted"), { name: "AbortError" });
       yield { text: "done" };
     };
-    const lifecycle = new LifecycleManager({ adapters: new EngineAdapterRegistry([adapter]) });
+    const lifecycle = new LifecycleManager({ resources: testResources(), adapters: new EngineAdapterRegistry([adapter]) });
     const scheduler = new InferenceScheduler(new RouteResolver([route("default", "default")], [recipe("default", 60)]), lifecycle);
     const active = scheduler.enqueue("default", { messages: [{ role: "user", content: "active" }] });
     const result = collect(active).catch((error) => error);
@@ -501,7 +512,7 @@ describe("InferenceScheduler", () => {
 
   it("applies finite backpressure and settles already-aborted submissions", async () => {
     const adapter = new FakeEngineAdapter({ tokenDelayMs: 30 });
-    const lifecycle = new LifecycleManager({ adapters: new EngineAdapterRegistry([adapter]) });
+    const lifecycle = new LifecycleManager({ resources: testResources(), adapters: new EngineAdapterRegistry([adapter]) });
     const scheduler = new InferenceScheduler(
       new RouteResolver([route("default", "default")], [recipe("default", 60)]),
       lifecycle,
@@ -523,7 +534,7 @@ describe("InferenceScheduler", () => {
   it("recovers from a generation failure by replacing the failed instance", async () => {
     const adapter = new FakeEngineAdapter({ failWhenPromptIncludes: "explode" });
     const events = new LifecycleEventBus();
-    const lifecycle = new LifecycleManager({ adapters: new EngineAdapterRegistry([adapter]), events });
+    const lifecycle = new LifecycleManager({ resources: testResources(), adapters: new EngineAdapterRegistry([adapter]), events });
     const scheduler = new InferenceScheduler(
       new RouteResolver([route("default", "default")], [recipe("default", 60)]),
       lifecycle,
@@ -541,7 +552,7 @@ describe("InferenceScheduler", () => {
   it("keeps a healthy instance resident after a rejected request", async () => {
     const clock = new ManualClock(Date.UTC(2026, 6, 31));
     const adapter = new FakeEngineAdapter({ rejectWhenPromptIncludes: "too large" });
-    const lifecycle = new LifecycleManager({ adapters: new EngineAdapterRegistry([adapter]), clock });
+    const lifecycle = new LifecycleManager({ resources: testResources(), adapters: new EngineAdapterRegistry([adapter]), clock });
     const scheduler = new InferenceScheduler(
       new RouteResolver([route("default", "best")], [recipe("best", 600)]),
       lifecycle,
@@ -565,7 +576,7 @@ describe("InferenceScheduler", () => {
 
   it("records one terminal usage fact with provider token telemetry", async () => {
     const adapter = new FakeEngineAdapter();
-    const lifecycle = new LifecycleManager({ adapters: new EngineAdapterRegistry([adapter]) });
+    const lifecycle = new LifecycleManager({ resources: testResources(), adapters: new EngineAdapterRegistry([adapter]) });
     const records: import("@fitz/protocol").RequestUsageRecord[] = [];
     const scheduler = new InferenceScheduler(
       new RouteResolver([route("smart", "reasoner")], [recipe("reasoner", 60)]),
@@ -586,7 +597,7 @@ describe("InferenceScheduler", () => {
 
   it("captures the normalized request, every adapter delta, and terminal error state", async () => {
     const adapter = new FakeEngineAdapter({ responseFactory: () => "captured" });
-    const lifecycle = new LifecycleManager({ adapters: new EngineAdapterRegistry([adapter]), resources: testResources() });
+    const lifecycle = new LifecycleManager({ resources: testResources(), adapters: new EngineAdapterRegistry([adapter]) });
     const records: import("@fitz/protocol").InferenceEvidenceRecord[] = [];
     const deltas: import("@fitz/protocol").InferenceEvidenceDelta[] = [];
     const scheduler = new InferenceScheduler(
@@ -614,7 +625,7 @@ describe("InferenceScheduler", () => {
 
   it("records an already-aborted admission instead of losing the request", async () => {
     const adapter = new FakeEngineAdapter();
-    const lifecycle = new LifecycleManager({ adapters: new EngineAdapterRegistry([adapter]) });
+    const lifecycle = new LifecycleManager({ resources: testResources(), adapters: new EngineAdapterRegistry([adapter]) });
     const records: import("@fitz/protocol").InferenceEvidenceRecord[] = [];
     const scheduler = new InferenceScheduler(
       new RouteResolver([route("default", "best")], [recipe("best", 60)]),
@@ -639,7 +650,7 @@ describe("InferenceScheduler", () => {
       }
     }
     const adapter = new AtomicNoUsageAdapter({ loadDelayMs: 5, responseFactory: () => "a".repeat(400) });
-    const lifecycle = new LifecycleManager({ adapters: new EngineAdapterRegistry([adapter]) });
+    const lifecycle = new LifecycleManager({ resources: testResources(), adapters: new EngineAdapterRegistry([adapter]) });
     const records: import("@fitz/protocol").RequestUsageRecord[] = [];
     const scheduler = new InferenceScheduler(
       new RouteResolver([route("fast", "atomic")], [recipe("atomic", 60)]),
@@ -667,7 +678,7 @@ describe("InferenceScheduler", () => {
     const clock = new ManualClock(Date.UTC(2026, 6, 31));
     const adapter = new FakeEngineAdapter();
     const selected = recipe("reserved", 0);
-    const lifecycle = new LifecycleManager({ adapters: new EngineAdapterRegistry([adapter]), clock });
+    const lifecycle = new LifecycleManager({ resources: testResources(), adapters: new EngineAdapterRegistry([adapter]), clock });
 
     const reservation = await lifecycle.reserve(selected, undefined, { ttlMs: 10_000 });
     await clock.advanceBy(9_999);
@@ -680,7 +691,7 @@ describe("InferenceScheduler", () => {
   it("queues intent preparation through the same GPU lane as generation", async () => {
     const adapter = new FakeEngineAdapter();
     const selected = recipe("reserved", 60);
-    const lifecycle = new LifecycleManager({ adapters: new EngineAdapterRegistry([adapter]) });
+    const lifecycle = new LifecycleManager({ resources: testResources(), adapters: new EngineAdapterRegistry([adapter]) });
     const scheduler = new InferenceScheduler(new RouteResolver([route("default", selected.id)], [selected]), lifecycle);
 
     const reservation = await scheduler.enqueueReservation("default", undefined, { ttlMs: 20_000 }).result;

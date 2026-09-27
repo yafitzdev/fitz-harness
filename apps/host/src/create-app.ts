@@ -338,6 +338,10 @@ export function createHost(options: CreateHostOptions = {}): HostRuntime {
     (intentId) => executionIntents.getPriority(intentId),
   );
   const unsubscribeAgentModelRequests = events.subscribe((event) => {
+    if (event.type === "request.startup.updated") {
+      try { agentRuns.recordStartupProgress(event); } catch { /* Startup telemetry is supplementary. */ }
+      return;
+    }
     if (event.type !== "queue.updated" || event.data.kind !== "chat" || !event.data.runId) return;
     try { agentRuns.recordModelRequest(event); }
     catch { /* Correlation is supplementary; it must never interrupt inference or later lifecycle subscribers. */ }

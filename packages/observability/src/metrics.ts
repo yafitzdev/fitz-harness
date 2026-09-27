@@ -35,6 +35,7 @@ export class MetricsRegistry {
   }
 
   observeLifecycleEvent(event: InferenceLifecycleEvent): void {
+    if (event.type === "request.startup.updated") return;
     if (event.type === "queue.updated") {
       this.gauge("inference_queue_depth", event.data.depth);
       if (event.data.status !== "queued") {

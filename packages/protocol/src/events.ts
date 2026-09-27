@@ -1,4 +1,4 @@
-import type { InstanceState } from "./domain.js";
+import type { EngineStartupProgress, EngineStartupStep, InstanceState } from "./domain.js";
 
 export interface EventEnvelope<TType extends string, TData> {
   sequence: number;
@@ -44,9 +44,18 @@ export type QueueUpdatedEvent = EventEnvelope<
   }
 >;
 
-export type InferenceLifecycleEvent = InstanceStateChangedEvent | QueueUpdatedEvent;
+export type RequestStartupEvent = EventEnvelope<"request.startup.updated", {
+  requestId: string;
+  runId?: string;
+  phase: "engine" | "prompt" | "first-token";
+  steps: EngineStartupStep[];
+  progress?: EngineStartupProgress;
+}>;
+
+export type InferenceLifecycleEvent = InstanceStateChangedEvent | QueueUpdatedEvent | RequestStartupEvent;
 
 export type NewInferenceLifecycleEvent =
+  | { type: "request.startup.updated"; data: RequestStartupEvent["data"] }
   | {
       type: "instance.state.changed";
       data: InstanceStateChangedEvent["data"];

@@ -194,7 +194,7 @@ function readStartupProgress(payload: unknown): EngineStartupProgress | undefine
   const values = progress as Record<string, unknown>;
   const completed = values.done_bytes ?? values.completed;
   const total = values.total_bytes ?? values.total;
-  if (typeof completed !== "number" || typeof total !== "number" || !Number.isFinite(completed) || !Number.isFinite(total) || total <= 0) return undefined;
+  if (typeof completed !== "number" || typeof total !== "number" || !Number.isFinite(completed) || !Number.isFinite(total) || total < 0) return undefined;
   return { completed: Math.min(total, Math.max(0, completed)), total, ...(typeof record.phase === "string" ? { phase: record.phase } : {}) };
 }
 

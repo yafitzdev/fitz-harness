@@ -1,5 +1,6 @@
 import type { AgentEventEnvelope, AgentEventType, AgentQueueItem, AgentRunRecord, AgentRunRequest, ArtifactRecord, QueueUpdatedEvent, SubagentRoleDefinition } from "@fitz/protocol";
 import { AGENT_PROTOCOL_VERSION } from "@fitz/protocol";
+import type { RequestStartupEvent } from "@fitz/protocol";
 import type { ExecutionIntentPriority } from "@fitz/protocol";
 import { OwnerFairQueue, type InferenceScheduler, type ScheduledStream } from "@fitz/inference-core";
 import type { AgentRuntime, AgentRuntimeEvent, AgentRuntimeRun } from "@fitz/agent-core";
@@ -147,10 +148,8 @@ export class AgentRunCoordinator {
    * proximity which request produced a message. */
   recordModelRequest(event: QueueUpdatedEvent): void {
     if (event.data.kind !== "chat" || !event.data.runId) return;
-    // Queue placement already has a durable lifecycle stream. The agent ledger
-    // needs only execution boundaries, avoiding repeated position updates when
-    // unrelated work enters or leaves the lane.
-    if (event.data.status === "queued") return;
+    // Keep model queue placement on the run stream so startup UI never has
+    // to infer this request's wait from the global engine state.
     const run = this.store.getAgentRun(event.data.runId);
     if (!run || run.status === "completed" || run.status === "failed" || run.status === "cancelled" || run.status === "interrupted") return;
     if (event.data.status === "started") this.#latestModelRequest.set(event.data.runId, event.data.requestId);
@@ -163,6 +162,13 @@ export class AgentRunCoordinator {
       depth: event.data.depth,
       lifecycleSequence: event.sequence,
     });
+  }
+  recordStartupProgress(event: RequestStartupEvent): void {
+    const runId = event.data.runId;
+    if (!runId) return;
+    const run = this.store.getAgentRun(runId);
+    if (!run || !["queued", "running"].includes(run.status)) return;
+    this.#emit(runId, "model.startup.updated", event.data);
   }
   recordClientRetry(runId: string, retryCount: number): void {
     const attempt = retryCount + 1;

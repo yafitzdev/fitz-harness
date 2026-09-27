@@ -2,6 +2,7 @@ import type {
   InferenceLifecycleEvent,
   InstanceStateChangedEvent,
   QueueUpdatedEvent,
+  RequestStartupEvent,
 } from "@fitz/protocol";
 import { PROTOCOL_VERSION } from "@fitz/protocol";
 
@@ -36,6 +37,10 @@ export class LifecycleEventBus {
       type: "queue.updated",
       data,
     });
+  }
+
+  requestStartupUpdated(data: RequestStartupEvent["data"]): RequestStartupEvent {
+    return this.#publish({ sequence: ++this.#sequence, protocolVersion: PROTOCOL_VERSION, timestamp: new Date().toISOString(), type: "request.startup.updated", data });
   }
 
   subscribe(listener: EventListener): () => void {

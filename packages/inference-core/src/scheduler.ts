@@ -386,19 +386,42 @@ export class InferenceScheduler {
     let promptTokens: number | undefined;
     let completionTokens: number | undefined;
     const localTelemetry: LocalChatTelemetry = { generatedText: "", outputChunks: 0 };
+    let startupTimer: ReturnType<typeof setInterval> | undefined;
+    let reportStartup: (() => void) | undefined;
     let evidenceDeltaSequence = 0;
     let evidenceRecipe: Recipe | undefined;
     try {
       if (job.kind === "chat") {
         chatRecipe = job.recipeId ? this.routes.resolveRecipe(job.recipeId) : this.routes.resolve(job.routeId).recipe;
         evidenceRecipe = chatRecipe;
+        let startupPhase: "engine" | "prompt" | "first-token" = "engine";
+        let lastStartup = "";
+        const publishStartup = () => {
+          try {
+            const snapshot = job.lane === "gpu" ? this.lifecycle.snapshot() : undefined;
+            const matching = snapshot?.startupRecipeId === chatRecipe?.id;
+            const data = { requestId: job.id, ...(job.context.runId ? { runId: job.context.runId } : {}), phase: startupPhase,
+              steps: matching ? snapshot?.startupSteps ?? [] : [],
+              ...(matching && startupPhase === "engine" && snapshot?.startupProgress ? { progress: snapshot.startupProgress } : {}),
+            };
+            const key = JSON.stringify(data);
+            if (key === lastStartup) return;
+            lastStartup = key;
+            this.events.requestStartupUpdated(data);
+          } catch { /* Optional UI telemetry must not interrupt inference. */ }
+        };
+        reportStartup = publishStartup;
+        publishStartup();
+        startupTimer = setInterval(publishStartup, 200);
         this.#safeRecordEvidence(this.#evidenceFor(job, "running", chatRecipe, { startedAt: started.toISOString(), engine: this.#engineEvidence(job.lane) }));
         const execution = job.lane === "cloud" ? this.#remoteText : this.lifecycle;
         for await (const delta of execution.run(chatRecipe, job.request, job.controller.signal, {
-          onInferenceStarted: () => { localTelemetry.inferenceStarted = new Date(); },
+          onInferenceStarted: () => { localTelemetry.inferenceStarted = new Date(); startupPhase = "prompt"; publishStartup(); },
           ...(job.reservationId ? { reservationId: job.reservationId } : {}),
         })) {
-          if (!firstOutput && (delta.text || delta.reasoning || delta.toolCalls?.length)) firstOutput = new Date();
+          if (!firstOutput && (delta.text || delta.reasoning || delta.toolCalls?.length)) {
+            firstOutput = new Date(); startupPhase = "first-token"; publishStartup(); clearInterval(startupTimer); startupTimer = undefined;
+          }
           const generated = generatedDeltaText(delta);
           if (generated) {
             localTelemetry.generatedText += generated;
@@ -479,6 +502,7 @@ export class InferenceScheduler {
       // immediately refresh the Usage page.
       closeJob(job);
     } catch (error) {
+      reportStartup?.();
       if (job.kind === "chat") {
         await this.#evidenceDeltas.flush(job.id);
         const status = isAbort(error) ? "cancelled" : "failed" as const;
@@ -493,6 +517,7 @@ export class InferenceScheduler {
       failJob(job, error);
       throw error;
     } finally {
+      if (startupTimer) clearInterval(startupTimer);
       job.detachExternalAbort?.();
     }
   }

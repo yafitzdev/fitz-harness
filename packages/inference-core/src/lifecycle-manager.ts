@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import type {
   InferenceDelta,
+  EngineStartupStep,
   InferenceRequest,
   InstanceSnapshot,
   InstanceState,
@@ -65,6 +66,8 @@ interface ReservationRecord {
 }
 
 export class LifecycleManager {
+  #startupSteps: EngineStartupStep[] = [];
+  #startupRecipeId: string | undefined;
   readonly events: LifecycleEventBus;
   readonly resources: ResourceGovernor;
   readonly thermalGuard: GpuThermalGuard;
@@ -121,6 +124,7 @@ export class LifecycleManager {
       : undefined;
     return {
       state: this.#state,
+      ...(this.#startupRecipeId ? { startupRecipeId: this.#startupRecipeId, startupSteps: this.#startupSteps.map((step) => ({ ...step })) } : {}),
       ...(startupProgress ? { startupProgress } : {}),
       activeLeases: this.#activeLeases,
       ...(this.#instanceId ? { id: this.#instanceId } : {}),
@@ -568,21 +572,36 @@ export class LifecycleManager {
   }
 
   async #loadRecipe(recipe: Recipe, signal: AbortSignal): Promise<void> {
+    this.#startupRecipeId = recipe.id;
+    this.#startupSteps = [
+      ["runtime", "Preparing runtime"], ["release", "Releasing previous model memory"],
+      ["validation", "Validating model configuration"], ["resources", "Checking available RAM and GPU memory"],
+      ["launch-0", "Allocating engine endpoint"], ["process-0", "Starting engine process"],
+      ["weights-0", "Loading model weights and initializing the engine"], ["capacity", "Checking model context capacity"], ["ready", "Model ready"],
+    ].map(([id, label]) => ({ id: id!, label: label!, status: "pending" }));
+    this.#startupStep("runtime", "Preparing runtime");
     await this.#cancelPreparationsExcept(recipe);
     try { await this.prepare(recipe); }
     catch {
       // Preparation is a latency optimization. A failed cache/runtime warm-up must
       // never prevent the adapter's normal cold activation path from running.
+      const step = this.#startupSteps.find((step) => step.id === "runtime")!;
+      step.status = "skipped";
+      step.detail = "Optional preparation unavailable; continuing with cold startup";
     }
     if (this.#state !== "UNLOADED" && this.#state !== "FAILED") {
+      this.#startupStep("release", "Releasing previous model memory");
       await this.#stopUnlocked("recipe-switch", "graceful");
     } else if (this.#state === "FAILED") {
       if (this.#adapter && this.#handle) {
+        this.#startupStep("release", "Releasing previous model memory");
         const report = await this.#adapter.stop(this.#handle, "force");
         if (!report.stopped) throw new Error("Failed engine process did not stop before recipe switch");
       }
       this.#clearInstance();
     }
+    const releaseStep = this.#startupSteps.find((step) => step.id === "release")!;
+    if (releaseStep.status === "pending") { releaseStep.status = "skipped"; releaseStep.detail = "No previous model to release"; }
 
     this.#recipe = recipe;
     this.#adapter = this.adapters.get(recipe.adapter);
@@ -591,21 +610,29 @@ export class LifecycleManager {
     this.#transition("PREPARING", "load-requested");
 
     try {
+      this.#startupStep("validation", "Validating model configuration");
       const validation = await this.#adapter.validateRecipe(recipe);
       if (!validation.valid) throw new Error(validation.issues.map((issue) => issue.message).join("; "));
+      this.#startupStep("resources", "Checking available RAM and GPU memory");
       const estimate = await this.#adapter.estimateResources(recipe);
       await this.resources.assertCanLoad(recipe, estimate);
       const adapter = this.#adapter;
       this.#transition("LOADING", "launching-engine");
       for (let attempt = 0; attempt < 2; attempt += 1) {
+        this.#startupStep(`launch-${attempt}`, attempt ? "Retrying engine startup" : "Allocating engine endpoint");
         const allocation = { host: "127.0.0.1", port: await this.#allocatePort() };
         const spec = await adapter.buildLaunchSpec(recipe, allocation);
         try {
+          this.#startupStep(`process-${attempt}`, "Starting engine process");
           this.#handle = await adapter.start(recipe, spec, signal);
+          this.#startupStep(`weights-${attempt}`, "Loading model weights and initializing the engine");
           await adapter.waitUntilReady(this.#handle, signal);
           break;
         } catch (error) {
+          const failedStep = this.#startupSteps.findLast((step) => step.status === "running");
+          if (failedStep) { failedStep.status = "failed"; failedStep.detail = errorMessage(error); }
           if (this.#handle) {
+            this.#startupStep(`cleanup-${attempt}`, "Releasing failed engine memory");
             const stopped = await adapter.stop(this.#handle, "force");
             if (!stopped.stopped) throw new Error("Failed engine process did not stop before startup retry", { cause: error });
             this.#handle = undefined;
@@ -615,6 +642,7 @@ export class LifecycleManager {
         }
       }
       if (!this.#handle) throw new Error("Engine startup completed without a process handle");
+      this.#startupStep("capacity", "Checking model context capacity");
       const reportedCapacity = isMediaEngineAdapter(adapter)
         ? undefined
         : await adapter.contextCapacity?.(this.#handle, recipe);
@@ -624,7 +652,11 @@ export class LifecycleManager {
       this.#startedAt = this.#clock.now();
       this.#lastActivityAt = this.#startedAt;
       this.#transition("READY", "engine-ready");
+      this.#startupStep("ready", "Model ready");
+      this.#startupSteps.find((step) => step.id === "ready")!.status = "completed";
     } catch (error) {
+      const step = this.#startupSteps.findLast((step) => step.status === "running");
+      if (step) { step.status = "failed"; step.detail = errorMessage(error); }
       this.#failureReason = errorMessage(error);
       if (this.#handle) {
         try {
@@ -636,6 +668,17 @@ export class LifecycleManager {
       }
       if (this.#state !== "FAILED") this.#transition("FAILED", "load-failed");
       throw error;
+    }
+  }
+
+  #startupStep(id: string, label: string): void {
+    const previous = this.#startupSteps.findLast((step) => step.status === "running");
+    if (previous?.status === "running") previous.status = "completed";
+    const existing = this.#startupSteps.find((step) => step.id === id);
+    if (existing) existing.status = "running";
+    else {
+      const before = this.#startupSteps.findIndex((step) => step.id === "capacity");
+      this.#startupSteps.splice(before < 0 ? this.#startupSteps.length : before, 0, { id, label, status: "running" });
     }
   }
 
