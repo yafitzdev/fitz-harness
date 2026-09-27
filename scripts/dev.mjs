@@ -10,6 +10,7 @@ import {
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const mode = process.argv.includes("--fake") ? "fake" : "ninfer";
+const web = process.argv.includes("--web");
 const port = parsePort(process.env.FITZ_PORT ?? "8787");
 const dataRoot = resolve(process.env.FITZ_DATA_ROOT ?? join(root, "data"));
 
@@ -57,11 +58,13 @@ function startDevelopmentProcesses(engineMode, session) {
         ...process.env,
         FITZ_ENGINE_MODE: engineMode,
         FITZ_DEV_SESSION_TOKEN: session.token,
+        ...(web ? { FITZ_WEB_UI_ROOT: join(root, "apps", "desktop", "dist") } : {}),
         // One repo-contained dev data root for everything: sessions, pi packages, logs, cache.
         FITZ_DATA_ROOT: dataRoot,
       },
     },
   );
+  if (web) console.info(`Fitz web UI: http://127.0.0.1:${port}/`);
   let stopping = false;
   const stop = () => {
     if (stopping) return;

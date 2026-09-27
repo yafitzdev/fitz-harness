@@ -7,11 +7,11 @@ if (process.env.FITZ_ALLOW_LIVE_NINFER !== "1") {
 
 const runtimeLayout = {
   id: "inference-linux",
-  distribution: "Fitz-Inference",
+  distribution: "wsl-inference",
   hostRoot: "",
-  guestRoot: "/opt/fitz/llm",
-  modelRoot: "/opt/fitz/llm/models/ninfer",
-  executable: "/opt/fitz/llm/engines/ninfer/ninfer-serve",
+  guestRoot: "/llm",
+  modelRoot: "/llm/models/ninfer",
+  executable: "/llm/engines/ninfer/build/apps/ninfer-serve",
 };
 const playbook = createNInferPlaybook(runtimeLayout);
 const recipes = playbook.recipes.map(configuredRecipe);

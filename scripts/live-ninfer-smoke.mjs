@@ -9,8 +9,8 @@ if (process.env.FITZ_ALLOW_LIVE_NINFER !== "1") {
 }
 
 const profile = process.env.FITZ_NINFER_PROFILE ?? "27b";
-const ninferModelRoot = "/opt/fitz/llm/models/ninfer";
-const ninferExecutable = "/opt/fitz/llm/engines/ninfer/ninfer-serve";
+const ninferModelRoot = "/llm/models/ninfer";
+const ninferExecutable = "/llm/engines/ninfer/build/apps/ninfer-serve";
 const selected =
   profile === "35b"
     ? {
@@ -39,7 +39,7 @@ configuration.readinessTimeoutMs = 180_000;
 recipe.configuration = configuration;
 
 const port = await availablePort();
-const adapter = new NInferEngineAdapter({ pollIntervalMs: 500, stopTimeoutMs: 15_000, managedLinux: { distribution: "Fitz-Inference", user: "root" } });
+const adapter = new NInferEngineAdapter({ pollIntervalMs: 500, stopTimeoutMs: 15_000, managedLinux: { distribution: "wsl-inference", user: "root" } });
 const controller = new AbortController();
 const validation = await adapter.validateRecipe(recipe);
 if (!validation.valid) throw new Error(JSON.stringify(validation.issues));

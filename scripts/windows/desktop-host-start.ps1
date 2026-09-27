@@ -12,5 +12,6 @@ if (-not (Test-Path -LiteralPath $serverPath -PathType Leaf)) {
 
 [Environment]::SetEnvironmentVariable("ELECTRON_RUN_AS_NODE", "1", "Process")
 [Environment]::SetEnvironmentVariable("FITZ_STARTUP_LAUNCHER", $PSCommandPath, "Process")
+[Environment]::SetEnvironmentVariable("FITZ_WEB_UI_ROOT", (Join-Path $resourcesRoot "app.asar\dist"), "Process")
 & $desktopExecutable $serverPath
 exit $LASTEXITCODE

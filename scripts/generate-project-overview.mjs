@@ -24,8 +24,8 @@ import { fileURLToPath } from "node:url";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const llmRoot = process.env.FITZ_LLM_ROOT ?? (process.platform === "win32"
-  ? "\\\\wsl.localhost\\Fitz-Inference\\opt\\fitz\\llm"
-  : "/opt/fitz/llm");
+  ? "\\\\wsl.localhost\\wsl-inference\\llm"
+  : "/llm");
 const TEST_CACHE = join(root, "scripts", ".overview-tests.json");
 const OUT = join(root, "docs", "project-overview.html");
 
@@ -438,10 +438,10 @@ ${apiRows}
 
   <section id="inference">
     <h3 class="section-title">Inference engine &amp; routing</h3>
-    <div class="section-sub">Stable routes extracted from engine playbooks; model families from <span class="chip">/opt/fitz/llm/models</span>.</div>
+    <div class="section-sub">Stable routes extracted from engine playbooks; model families from <span class="chip">/llm/models</span>.</div>
     <div class="grid">
       <div class="card"><span class="mono">routes</span><h5>Stable route ids</h5><p>${routeChips || '<span class="faint">none found</span>'}</p></div>
-      <div class="card"><span class="mono">models on disk</span><h5>Model families</h5><p>${modelChips || '<span class="faint">/opt/fitz/llm/models not present on this machine</span>'}</p></div>
+      <div class="card"><span class="mono">models on disk</span><h5>Model families</h5><p>${modelChips || '<span class="faint">/llm/models not present on this machine</span>'}</p></div>
     </div>
     <h4>Lifecycle</h4>
     <pre><code><span class="tok-c">// packages/inference-core — the state machine that owns every engine</span>

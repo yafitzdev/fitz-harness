@@ -13,6 +13,8 @@
     "dev": "node scripts/dev.mjs",
     "dev:ninfer": "node scripts/dev.mjs",
     "dev:fake": "node scripts/dev.mjs --fake",
+    "dev:web": "node scripts/dev.mjs --web",
+    "dev:web:fake": "node scripts/dev.mjs --web --fake",
     "start": "pnpm --filter @fitz/host start",
     "smoke": "pnpm build && node scripts/smoke-host.mjs",
     "smoke:h3": "tsx scripts/smoke-h3.ts",
