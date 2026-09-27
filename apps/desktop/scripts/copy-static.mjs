@@ -28,6 +28,7 @@ cpSync(new URL("../src/ui/primitives/scroll-surface.css", import.meta.url), new 
 cpSync(new URL("../src/ui/primitives/overlay-host.css", import.meta.url), new URL("../dist/ui/primitives/overlay-host.css", import.meta.url));
 cpSync(new URL("../src/ui/primitives/action-menu.css", import.meta.url), new URL("../dist/ui/primitives/action-menu.css", import.meta.url));
 cpSync(new URL("../src/ui/primitives/action-status.css", import.meta.url), new URL("../dist/ui/primitives/action-status.css", import.meta.url));
+cpSync(new URL("../src/ui/primitives/progress-bar.css", import.meta.url), new URL("../dist/ui/primitives/progress-bar.css", import.meta.url));
 cpSync(new URL("../src/ui/chat/message-actions.css", import.meta.url), new URL("../dist/ui/chat/message-actions.css", import.meta.url));
 cpSync(new URL("../src/ui/chat/activity-timeline.css", import.meta.url), new URL("../dist/ui/chat/activity-timeline.css", import.meta.url));
 cpSync(new URL("../src/ui/chat/agent-plan-panel.css", import.meta.url), new URL("../dist/ui/chat/agent-plan-panel.css", import.meta.url));
