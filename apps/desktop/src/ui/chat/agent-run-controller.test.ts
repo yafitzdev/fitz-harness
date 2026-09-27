@@ -31,7 +31,7 @@ function request(): AgentRunRequest {
 
 function setup(
   api: AgentRunControllerOptions["api"],
-  options: Pick<AgentRunControllerOptions, "subscribeAgentEvents" | "yieldToPaint" | "loadFinalAssistant" | "onRunSettled" | "refreshAssistantPerformance" | "showRecovery"> = {},
+  options: Pick<AgentRunControllerOptions, "subscribeAgentEvents" | "yieldToPaint" | "loadFinalAssistant" | "onRunSettled" | "refreshAssistantPerformance" | "applyAssistantPerformance" | "isSessionCurrent" | "showRecovery"> = {},
 ) {
   const messages = document.createElement("main");
   document.body.append(messages);
@@ -72,6 +72,24 @@ afterEach(() => {
 });
 
 describe("AgentRunController", () => {
+  it("applies terminal usage without fetching it again", async () => {
+    const usage = { id: "usage-final", runId: "run-inline", kind: "chat", status: "completed", routeId: "default", executionLane: "gpu", enqueuedAt: "now", completedAt: "now" } as const;
+    const api = vi.fn(async (path: string) => path === "/api/v1/agent/runs"
+      ? { data: { id: "run-inline" } }
+      : { events: [
+        { sequence: 1, type: "assistant.delta", data: { text: "Done", requestId: "usage-final" } },
+        { sequence: 2, type: "run.completed", data: { usage } },
+      ] });
+    const applyAssistantPerformance = vi.fn();
+    const refreshAssistantPerformance = vi.fn();
+    const { controller } = setup(api, { applyAssistantPerformance, refreshAssistantPerformance });
+
+    await controller.start(request());
+
+    expect(applyAssistantPerformance).toHaveBeenCalledWith("run-inline", usage);
+    expect(refreshAssistantPerformance).not.toHaveBeenCalled();
+  });
+
   it("offers the durable Continue action when a live stream reconnects after a host restart", async () => {
     vi.useFakeTimers();
     const run = { id: "run-interrupted", resumable: true, error: "host_restarted", checkpoint: { resumeSafety: "review-required" } };
@@ -108,6 +126,28 @@ describe("AgentRunController", () => {
     expect(refreshAssistantPerformance).toHaveBeenCalledWith("run-done");
   });
 
+  it("becomes idle and starts telemetry without waiting for terminal repair reads", async () => {
+    const pendingForever = new Promise<never>(() => undefined);
+    const api = vi.fn(async (path: string) => path === "/api/v1/agent/runs"
+      ? { data: { id: "run-nonblocking" } }
+      : { events: [
+        { sequence: 1, type: "assistant.delta", data: { text: "Done", requestId: "usage-final" } },
+        { sequence: 2, type: "run.completed", data: {} },
+      ] });
+    const refreshAssistantPerformance = vi.fn(async () => undefined);
+    const { controller, calls } = setup(api, {
+      loadFinalAssistant: () => pendingForever,
+      onRunSettled: () => pendingForever,
+      refreshAssistantPerformance,
+    });
+
+    await controller.start(request());
+
+    expect(controller.active).toBe(false);
+    expect(calls.setStatus).toHaveBeenLastCalledWith("Ready", "idle");
+    expect(refreshAssistantPerformance).toHaveBeenCalledWith("run-nonblocking");
+  });
+
   it("does not show recovery in another chat when its lookup finishes after detach", async () => {
     let resolveRun!: (response: Record<string, unknown>) => void;
     const runState = new Promise<Record<string, unknown>>((resolve) => { resolveRun = resolve; });
@@ -124,7 +164,7 @@ describe("AgentRunController", () => {
     expect(showRecovery).not.toHaveBeenCalled();
   });
 
-  it("commits an accepted user turn before appending its run activity", async () => {
+  it("shows model preparation before run admission completes", async () => {
     const order: string[] = [];
     const api = vi.fn(async (path: string) => path === "/api/v1/agent/runs"
       ? { data: { id: "run-ordered" } }
@@ -137,7 +177,24 @@ describe("AgentRunController", () => {
 
     await controller.start(request(), () => { order.push("user"); });
 
-    expect(order).toEqual(["user", "activity"]);
+    expect(order).toEqual(["activity", "user"]);
+  });
+
+  it("shows preparation while the host is still starting a cold model", async () => {
+    let acceptRun!: (response: Record<string, unknown>) => void;
+    const admission = new Promise<Record<string, unknown>>((resolve) => { acceptRun = resolve; });
+    const api = vi.fn(async (path: string) => path === "/api/v1/agent/runs"
+      ? admission
+      : { events: [{ sequence: 1, type: "run.completed", data: {} }] });
+    const { controller, activity } = setup(api);
+    const onAccepted = vi.fn();
+
+    const pending = controller.start(request(), onAccepted);
+    expect(activity.timeline.appendRun).toHaveBeenCalledWith("Preparing model");
+    expect(onAccepted).not.toHaveBeenCalled();
+    acceptRun({ data: { id: "run-cold" } });
+    await pending;
+    expect(onAccepted).toHaveBeenCalledOnce();
   });
 
   it("owns submission, streaming, status transitions, and completion", async () => {
@@ -205,7 +262,7 @@ describe("AgentRunController", () => {
     let replays = 0;
     const api = vi.fn(async (path: string) => {
       if (path === "/api/v1/agent/runs") return { data: { id: "run-loading" } };
-      if (path === "/api/v1/management/status") return { engine: { state: "LOADING" } };
+      if (path === "/health") return { engine: { state: "LOADING" } };
       replays += 1;
       return replays === 1
         ? { events: [{ sequence: 1, type: "run.started", data: {} }] }

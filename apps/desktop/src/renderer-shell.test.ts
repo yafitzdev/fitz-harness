@@ -85,15 +85,18 @@ describe("desktop renderer shell", () => {
   it("boots only the compiled renderer under the locked-down document policy", () => {
     const policy = shell.querySelector<HTMLMetaElement>('meta[http-equiv="Content-Security-Policy"]')?.content ?? "";
     expect(policy).toContain("default-src 'self'");
-    expect(policy).toContain("connect-src 'none'");
+    expect(policy).toContain("connect-src 'self'");
     expect(policy).toContain("object-src 'none'");
     expect(policy).toContain("img-src 'self' data: blob:");
     expect(policy).toContain("media-src data: blob:");
     expect(shell.querySelector<HTMLLinkElement>('link[rel="stylesheet"]')?.dataset.shellHref).toBe("styles.css");
     const scripts = [...shell.querySelectorAll<HTMLScriptElement>("script")];
-    expect(scripts).toHaveLength(1);
-    expect(scripts[0]?.type).toBe("module");
-    expect(scripts[0]?.getAttribute("src")).toBe("../renderer.js");
+    expect(scripts).toHaveLength(2);
+    expect(scripts[0]?.getAttribute("src")).toBe("web-bridge.js");
+    expect(scripts[0]?.type).toBe("");
     expect(scripts[0]?.textContent?.trim()).toBe("");
+    expect(scripts[1]?.type).toBe("module");
+    expect(scripts[1]?.getAttribute("src")).toBe("../renderer.js");
+    expect(scripts[1]?.textContent?.trim()).toBe("");
   });
 });

@@ -10,7 +10,7 @@ function setup(overrides: Partial<PromptSubmissionOptions> = {}) {
     settings: () => ({ routeId: "smart", effort: "high", maxTokens: 8192, temperature: 0.4, accessMode: "full" }),
     ensureSession: vi.fn(async () => "session-1"), openNewChat: vi.fn(), clearDraft: vi.fn(), setDraft: vi.fn(), resetWarmup: vi.fn(),
     uploadAttachment: vi.fn(async () => ({ id: "artifact-1" })), discardUploadedAttachment: vi.fn(async () => undefined), clearLanding: vi.fn(), appendUser: vi.fn(),
-    persistUserMessage: vi.fn(async () => undefined), appendSteer: vi.fn(() => row),
+    persistUserMessage: vi.fn(async () => "saved-message-1"), appendSteer: vi.fn(() => row),
     pushHistory: vi.fn(), addTokenEstimate: vi.fn(), refreshContext: vi.fn(), refreshControls: vi.fn(), runId: () => "run-1",
     startRun: vi.fn(async (_request, onAccepted) => { onAccepted(); }), submitMedia: vi.fn(async () => ({ id: "job-1" })), onMediaJobSubmitted: vi.fn(),
     showMediaCreation: vi.fn(),
@@ -38,12 +38,11 @@ describe("PromptSubmissionController", () => {
       sessionId: "session-1",
       effort: "high",
       max_tokens: 8192,
-      attachments: [{ artifactId: "artifact-1" }],
+      persistedMessageId: "saved-message-1",
       messages: [{ role: "user", content: "Build a dashboard\nwith charts" }],
     }), expect.any(Function));
-    expect(options.appendUser).toHaveBeenCalledWith("Build a dashboard\nwith charts", [expect.objectContaining({
-      id: "artifact-1", name: "shot.png", mimeType: "image/png", kind: "image", dataUrl: "data:image/png;base64,AAAA",
-    })]);
+    expect(options.persistUserMessage).toHaveBeenCalledWith("session-1", "Build a dashboard\nwith charts", expect.any(String), ["artifact-1"], true);
+    expect(options.appendUser).toHaveBeenCalledWith("Build a dashboard\nwith charts");
     expect(options.consumeAttachments).toHaveBeenCalledWith([attachment]);
   });
 
@@ -90,6 +89,102 @@ describe("PromptSubmissionController", () => {
     expect([...messages.children].map((node) => node.textContent)).toEqual(["reason about this", "Thinking…"]);
   });
 
+  it("moves the prompt into the transcript while a model intent is still preparing", async () => {
+    const messages = document.createElement("main");
+    document.body.append(messages);
+    let releaseIntent!: () => void;
+    const waiting = new Promise<void>((resolve) => { releaseIntent = resolve; });
+    const { controller, options } = setup({
+      activeIntentId: () => "intent-1",
+      waitForIntent: vi.fn(() => waiting),
+      appendUser: vi.fn((content) => {
+        const article = document.createElement("article");
+        article.className = "message user";
+        article.textContent = content;
+        messages.append(article);
+        return article;
+      }),
+    });
+
+    const pending = controller.submit("load the local model");
+    await vi.waitFor(() => expect(messages.querySelector("article.user")?.textContent).toBe("load the local model"));
+    expect(controller.admitting).toBe(true);
+    expect(options.clearDraft).toHaveBeenCalledWith({ preserveIntent: true });
+    expect(options.startRun).not.toHaveBeenCalled();
+    expect(messages.querySelectorAll("article.user")).toHaveLength(1);
+
+    releaseIntent();
+    await pending;
+    expect(messages.querySelectorAll("article.user")).toHaveLength(1);
+    expect(messages.querySelector("article.user")?.dataset.submissionState).toBeUndefined();
+    expect(controller.admitting).toBe(false);
+  });
+
+  it("clears and displays a prompt before an attachment upload finishes", async () => {
+    const attachment = { kind: "file" as const, dataUrl: "data:text/plain;base64,QQ==", mimeType: "text/plain", name: "draft.txt" };
+    let finishUpload!: (value: { id: string }) => void;
+    const uploadAttachment = vi.fn(() => new Promise<{ id: string }>((resolve) => { finishUpload = resolve; }));
+    const article = document.createElement("article");
+    article.className = "message user";
+    document.body.append(article);
+    const { controller, options } = setup({
+      peekAttachments: () => [attachment], uploadAttachment,
+      appendUser: vi.fn((content) => { article.textContent = content; return article; }),
+      replaceUserAttachments: vi.fn(),
+    });
+
+    const pending = controller.submit("read this");
+    expect(options.clearDraft).toHaveBeenCalledOnce();
+    expect(article.textContent).toBe("read this");
+    expect(options.startRun).not.toHaveBeenCalled();
+    finishUpload({ id: "uploaded-file" });
+    await pending;
+    expect(options.replaceUserAttachments).toHaveBeenCalledWith(article, [expect.objectContaining({ id: "uploaded-file", name: "draft.txt" })]);
+  });
+
+  it("keeps a saved prompt in the chat if model preparation fails", async () => {
+    const messages = document.createElement("main");
+    document.body.append(messages);
+    const { controller, options } = setup({
+      draft: () => ({ content: "" }),
+      appendUser: vi.fn((content) => {
+        const article = document.createElement("article");
+        article.className = "message user";
+        article.textContent = content;
+        messages.append(article);
+        return article;
+      }),
+      startRun: vi.fn(async () => { throw new Error("admission failed"); }),
+    });
+
+    await controller.submit("try once");
+    expect(messages.querySelector("article.user")?.textContent).toBe("try once");
+    expect(messages.querySelector("article.user")?.dataset.transcriptId).toBe("saved-message-1");
+    expect(options.setDraft).not.toHaveBeenCalled();
+    expect(options.showError).toHaveBeenCalledWith("Error: admission failed");
+  });
+
+  it("restores the draft only if saving the user turn fails", async () => {
+    const messages = document.createElement("main");
+    document.body.append(messages);
+    const { controller, options } = setup({
+      draft: () => ({ content: "" }),
+      appendUser: vi.fn((content) => {
+        const article = document.createElement("article");
+        article.className = "message user";
+        article.textContent = content;
+        messages.append(article);
+        return article;
+      }),
+      persistUserMessage: vi.fn(async () => { throw new Error("storage unavailable"); }),
+    });
+
+    await controller.submit("keep my draft");
+    expect(messages.querySelector("article.user")).toBeNull();
+    expect(options.setDraft).toHaveBeenCalledWith("keep my draft");
+    expect(options.startRun).not.toHaveBeenCalled();
+  });
+
   it("reuses a durable edited turn without consuming unrelated composer attachments", async () => {
     const peekAttachments = vi.fn(() => [{ kind: "file" as const, dataUrl: "data:text/plain;base64,QQ==", mimeType: "text/plain", name: "draft.txt" }]);
     const { controller, options, row } = setup({ peekAttachments });
@@ -103,6 +198,28 @@ describe("PromptSubmissionController", () => {
       persistedMessageId: "message-edited",
       messages: [{ role: "user", content: "Edited prompt" }],
     }), expect.any(Function));
+  });
+
+  it("keeps an edited turn normal while the model prepares", async () => {
+    const row = document.createElement("article");
+    row.className = "message user";
+    document.body.append(row);
+    let releaseIntent!: () => void;
+    const waiting = new Promise<void>((resolve) => { releaseIntent = resolve; });
+    const { controller, options } = setup({
+      activeIntentId: () => "intent-edit",
+      waitForIntent: vi.fn(() => waiting),
+    });
+
+    const pending = controller.submit("revised prompt", row, "message-edited");
+    await vi.waitFor(() => expect(options.waitForIntent).toHaveBeenCalled());
+    expect(options.clearDraft).not.toHaveBeenCalled();
+    expect(options.appendUser).not.toHaveBeenCalled();
+    expect(options.startRun).not.toHaveBeenCalled();
+
+    releaseIntent();
+    await pending;
+    expect(row.dataset.submissionState).toBeUndefined();
   });
 
   it("resends an attachment-only edited turn with empty text", async () => {
@@ -185,7 +302,7 @@ describe("PromptSubmissionController", () => {
     const { controller, options } = setup({ startRun });
 
     const activeRun = controller.submit("Build it");
-    expect(startRun).toHaveBeenCalledOnce();
+    await vi.waitFor(() => expect(startRun).toHaveBeenCalledOnce());
     await controller.submit({ content: "a slow orbit", mediaCommand: "video" });
 
     expect(options.showMediaCreation).toHaveBeenCalledOnce();
@@ -247,7 +364,7 @@ describe("PromptSubmissionController", () => {
     await controller.submit("analyse this");
     expect(options.showError).toHaveBeenCalledWith("Error: upload failed");
     expect(options.startRun).not.toHaveBeenCalled();
-    expect(options.clearDraft).not.toHaveBeenCalled();
+    expect(options.clearDraft).toHaveBeenCalledOnce();
     expect(options.consumeAttachments).not.toHaveBeenCalled();
   });
 
@@ -282,7 +399,7 @@ describe("PromptSubmissionController", () => {
     resolveUpload({ id: "artifact-old-chat" });
     await pending;
 
-    expect(options.appendUser).not.toHaveBeenCalled();
+    expect(options.appendUser).toHaveBeenCalledOnce();
     expect(options.startRun).not.toHaveBeenCalled();
     expect(options.consumeAttachments).not.toHaveBeenCalled();
     expect(options.discardUploadedAttachment).toHaveBeenCalledWith("session-1", "artifact-old-chat");
@@ -360,7 +477,7 @@ describe("PromptSubmissionController", () => {
     expect(options.uploadAttachment).not.toHaveBeenCalled();
   });
 
-  it("restores a regular prompt and retains attachments when run admission fails", async () => {
+  it("keeps a saved regular prompt and its attachments when model start fails", async () => {
     const attachment = { kind: "file" as const, dataUrl: "data:text/plain;base64,QQ==", mimeType: "text/plain", name: "draft.txt" };
     const { controller, options } = setup({
       draft: () => ({ content: "" }),
@@ -371,13 +488,13 @@ describe("PromptSubmissionController", () => {
     await controller.submit("analyse this");
 
     expect(options.clearDraft).toHaveBeenCalledOnce();
-    expect(options.setDraft).toHaveBeenCalledWith("analyse this");
-    expect(options.consumeAttachments).not.toHaveBeenCalled();
-    expect(options.appendUser).not.toHaveBeenCalled();
-    expect(options.pushHistory).not.toHaveBeenCalled();
+    expect(options.setDraft).not.toHaveBeenCalled();
+    expect(options.consumeAttachments).toHaveBeenCalledWith([attachment]);
+    expect(options.appendUser).toHaveBeenCalledOnce();
+    expect(options.pushHistory).toHaveBeenCalledWith("analyse this");
   });
 
-  it("reuses the request identity and uploaded attachments when the restored prompt is retried", async () => {
+  it("treats a second send after model failure as a new saved turn", async () => {
     const attachment = { kind: "file" as const, dataUrl: "data:text/plain;base64,QQ==", mimeType: "text/plain", name: "draft.txt" };
     let attempts = 0;
     const startRun: PromptSubmissionOptions["startRun"] = vi.fn(async (_request, onAccepted) => {
@@ -393,14 +510,13 @@ describe("PromptSubmissionController", () => {
     await controller.submit("analyse this");
     await controller.submit("analyse this");
 
-    const requests = (startRun as ReturnType<typeof vi.fn>).mock.calls.map(([request]) => request as { clientRequestId: string; attachments: Array<{ artifactId: string }> });
+    const requests = (startRun as ReturnType<typeof vi.fn>).mock.calls.map(([request]) => request as { clientRequestId: string; persistedMessageId: string });
     expect(requests).toHaveLength(2);
-    expect(requests[0]?.clientRequestId).toBe(requests[1]?.clientRequestId);
-    expect(requests[0]?.attachments).toEqual([{ artifactId: "artifact-1" }]);
-    expect(requests[1]?.attachments).toEqual([{ artifactId: "artifact-1" }]);
-    expect(options.uploadAttachment).toHaveBeenCalledOnce();
-    expect(options.consumeAttachments).toHaveBeenCalledOnce();
-    expect(options.appendUser).toHaveBeenCalledOnce();
+    expect(requests[0]?.clientRequestId).not.toBe(requests[1]?.clientRequestId);
+    expect(requests[0]?.persistedMessageId).toBe("saved-message-1");
+    expect(options.uploadAttachment).toHaveBeenCalledTimes(2);
+    expect(options.consumeAttachments).toHaveBeenCalledTimes(2);
+    expect(options.appendUser).toHaveBeenCalledTimes(2);
   });
 
   it("uses a new request identity when retry settings change", async () => {
@@ -420,7 +536,7 @@ describe("PromptSubmissionController", () => {
     expect(requests[0]?.clientRequestId).not.toBe(requests[1]?.clientRequestId);
   });
 
-  it("preserves text typed while an earlier prompt is awaiting admission", async () => {
+  it("does not copy an already saved prompt back over a newer draft on model failure", async () => {
     const { controller, options } = setup({
       draft: () => ({ content: "new thought", mediaCommand: "video" }),
       startRun: vi.fn(async () => undefined),
@@ -428,10 +544,10 @@ describe("PromptSubmissionController", () => {
 
     await controller.submit("original prompt");
 
-    expect(options.setDraft).toHaveBeenCalledWith("original prompt\n\n/video new thought");
+    expect(options.setDraft).not.toHaveBeenCalled();
   });
 
-  it("restores a prompt when the run adapter rejects unexpectedly", async () => {
+  it("retains a saved prompt when the run adapter rejects unexpectedly", async () => {
     const { controller, options } = setup({
       draft: () => ({ content: "" }),
       startRun: vi.fn(async () => { throw new Error("adapter stopped"); }),
@@ -439,7 +555,7 @@ describe("PromptSubmissionController", () => {
 
     await controller.submit("keep this");
 
-    expect(options.setDraft).toHaveBeenCalledWith("keep this");
+    expect(options.setDraft).not.toHaveBeenCalled();
     expect(options.showError).toHaveBeenCalledWith("Error: adapter stopped");
   });
 
@@ -454,7 +570,7 @@ describe("PromptSubmissionController", () => {
     expect(options.setDraft).not.toHaveBeenCalled();
   });
 
-  it("commits captured attachments without drawing into a conversation selected during admission", async () => {
+  it("commits captured attachments without drawing into a conversation selected after submission", async () => {
     let current = true;
     const attachment = { kind: "file" as const, dataUrl: "data:text/plain;base64,QQ==", mimeType: "text/plain", name: "draft.txt" };
     const startRun: PromptSubmissionOptions["startRun"] = vi.fn(async (_request, onAccepted) => {
@@ -470,8 +586,8 @@ describe("PromptSubmissionController", () => {
     await controller.submit("old chat prompt");
 
     expect(options.consumeAttachments).toHaveBeenCalledWith([attachment]);
-    expect(options.appendUser).not.toHaveBeenCalled();
-    expect(options.clearLanding).not.toHaveBeenCalled();
+    expect(options.appendUser).toHaveBeenCalledOnce();
+    expect(options.clearLanding).toHaveBeenCalledOnce();
     expect(options.setDraft).not.toHaveBeenCalled();
   });
 
@@ -517,7 +633,9 @@ describe("PromptSubmissionController", () => {
     const request = mediaCreationRequest(options);
     expect(options.uploadAttachment).toHaveBeenCalledWith("session-1", attachment);
     expect(options.consumeAttachments).toHaveBeenCalledWith([attachment]);
+    expect(options.persistUserMessage).toHaveBeenCalledWith("session-1", "/image make it match", expect.any(String), ["artifact-1"]);
     expect(request.refs).toEqual([{ artifactId: "artifact-1", modality: "image" }]);
+    expect(request.referenceNames).toEqual(["ref.png"]);
 
     await request.submit({ prompt: "make it match" });
     expect(options.submitMedia).toHaveBeenCalledWith(expect.objectContaining({ operation: "edit", refs: [{ artifactId: "artifact-1", modality: "image" }] }));

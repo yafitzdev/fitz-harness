@@ -51,7 +51,7 @@ describe("MediaCreationForm", () => {
     const { form, messages } = setup();
     show(form, { modality: "image" });
     const card = cardOf(messages);
-    expect(card.querySelector("[data-creation-field='size']")).not.toBeNull();
+    expect(card.querySelector<HTMLInputElement>("[data-creation-field='size']")?.placeholder).toBe("1000x1000");
     expect(card.querySelector("[data-creation-field='seed']")).not.toBeNull();
     expect(card.querySelector("[data-creation-field='negativePrompt']")).not.toBeNull();
     expect(card.querySelector("[data-creation-field='durationSeconds']")).toBeNull();
@@ -71,6 +71,53 @@ describe("MediaCreationForm", () => {
     const { form, messages } = setup();
     show(form, { refs: [{ artifactId: "a" }, { artifactId: "b" }] });
     expect(cardOf(messages).querySelector(".media-approval-references")!.textContent).toBe("2 references attached · 2 images");
+  });
+
+  it("uses the uploaded filenames in the canvas reference picker", () => {
+    const { form, messages } = setup();
+    show(form, {
+      modality: "image",
+      operation: "edit",
+      refs: [{ artifactId: "artifact-1" }, { artifactId: "artifact-2" }],
+      referenceNames: ["portrait.png", "landscape.jpg"],
+    });
+    const options = [...formOf(messages).querySelectorAll<HTMLSelectElement>("[data-creation-field='sourceReferenceIndex'] option")];
+    expect(options.map((option) => option.textContent)).toEqual([
+      "Reference 1 · portrait.png",
+      "Reference 2 · landscape.jpg",
+    ]);
+  });
+
+  it("keeps the prompt suggestion box visible when the rewriter has no result", async () => {
+    vi.useFakeTimers();
+    try {
+      const { form, messages } = setup();
+      const requestProposal = vi.fn(async () => undefined);
+      show(form, { modality: "image", prompt: "portrait", requestProposal });
+      const panel = cardOf(messages).querySelector<HTMLElement>(".media-creation-proposal")!;
+      expect(panel.hidden).toBe(false);
+      await vi.advanceTimersByTimeAsync(350);
+      expect(requestProposal).toHaveBeenCalledOnce();
+      expect(panel.hidden).toBe(false);
+      expect(panel.textContent).toContain("No prompt suggestion available");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("lets an edit choose which reference supplies the output canvas", async () => {
+    const { form, messages } = setup();
+    const { onCreate } = show(form, {
+      modality: "image",
+      operation: "edit",
+      refs: [{ artifactId: "portrait" }, { artifactId: "landscape" }],
+    });
+    const selector = formOf(messages).querySelector<HTMLSelectElement>("[data-creation-field='sourceReferenceIndex']")!;
+    expect(selector).not.toBeNull();
+    selector.value = "1";
+    submitForm(messages);
+    await vi.waitFor(() => expect(onCreate).toHaveBeenCalledTimes(1));
+    expect(onCreate).toHaveBeenCalledWith(expect.objectContaining({ prompt: "a cat", sourceReferenceIndex: 1 }));
   });
 
   it("explains Ref2VA prompt tags for mixed video references", () => {

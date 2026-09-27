@@ -222,7 +222,7 @@ export class AdministrationPageController {
       this.revealUserId = typeof response.data?.user?.id === "string" ? response.data.user.id : undefined;
       this.elements.createUserName.value = "";
       await this.loadUsers();
-      this.options.showStatus("User added. Add API keys from their user row.", "success");
+      this.options.showStatus("User added. Create a web invite or issue an API key from their row.", "success");
     } catch (error) { this.options.showStatus(this.options.errorMessage(error), "error"); }
     finally { setFormBusy(this.elements.createUserForm, false); }
   }
@@ -354,6 +354,16 @@ export class AdministrationPageController {
     save.textContent = "Save access";
     save.addEventListener("click", () => void this.saveAdminAccess(user.id, details, save));
     actions.append(save);
+    const inviteResult = document.createElement("div");
+    inviteResult.className = "admin-api-key-result";
+    inviteResult.hidden = true;
+    if (user.role === "consumer" && user.status === "active") {
+      const invite = document.createElement("button");
+      invite.type = "button";
+      invite.textContent = "Create web invite";
+      invite.addEventListener("click", () => void this.createWebInvite(user.id, invite, inviteResult));
+      actions.append(invite);
+    }
     if (user.id !== this.options.currentUserId()) {
       const toggle = document.createElement("button");
       toggle.type = "button";
@@ -362,7 +372,7 @@ export class AdministrationPageController {
       toggle.addEventListener("click", () => user.status === "active" ? void this.removeAdminUser(user.id) : void this.updateAdminUser(user.id, { status: "active" }));
       actions.append(toggle);
     }
-    body.append(mediaHeading, mediaRoutes, quotaHeading, quota, devicesHeading, devices, issueKey, keyResult, actions);
+    body.append(mediaHeading, mediaRoutes, quotaHeading, quota, devicesHeading, devices, issueKey, keyResult, actions, inviteResult);
     details.append(summary, body);
     return details;
   }
@@ -487,6 +497,28 @@ export class AdministrationPageController {
       if (input) input.value = "";
     } catch (error) { this.options.showStatus(this.options.errorMessage(error), "error"); }
     finally { setFormBusy(form, false); }
+  }
+
+  private async createWebInvite(userId: string, button: HTMLButtonElement, result: HTMLElement): Promise<void> {
+    button.disabled = true;
+    try {
+      const response = await this.options.api(`/api/v1/management/users/${encodeURIComponent(userId)}/web-invites`, "POST", {});
+      const url = String(response.data?.url ?? "");
+      if (!url.startsWith("https://")) throw new Error("The host did not return an HTTPS invite link");
+      const copy = document.createElement("button");
+      copy.type = "button";
+      copy.textContent = "Copy link";
+      copy.addEventListener("click", () => void this.options.bridge.copyText(url));
+      const expiresAt = new Date(String(response.data?.expiresAt ?? ""));
+      result.replaceChildren(
+        Object.assign(document.createElement("span"), { textContent: `Single-use link, expires ${Number.isNaN(expiresAt.getTime()) ? "soon" : expiresAt.toLocaleTimeString()}.` }),
+        Object.assign(document.createElement("code"), { textContent: url }),
+        copy,
+      );
+      result.hidden = false;
+      this.options.showStatus("Web invite created", "success");
+    } catch (error) { this.options.showStatus(this.options.errorMessage(error), "error"); }
+    finally { button.disabled = false; }
   }
 
   private async saveAdminAccess(userId: string, card: HTMLElement, button: HTMLButtonElement): Promise<void> {

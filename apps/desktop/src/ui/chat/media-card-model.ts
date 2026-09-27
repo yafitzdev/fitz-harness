@@ -42,6 +42,15 @@ export function mediaExecutionSettings(job: MediaCardJob): Array<[string, string
   if (Object.keys(execution).length === 0) settings.push(["Execution details", "Not recorded for this earlier job"]);
   if (typeof job.routeId === "string") settings.push(["Route", job.routeId]);
   settings.push(["Operation", params.operation === "edit" ? "Edit" : params.operation === "animate" ? "Animate" : "Generate"]);
+  const resolution = job.resolution && typeof job.resolution === "object" ? job.resolution as Record<string, unknown> : undefined;
+  if (resolution) {
+    const mode = resolution.mode === "source" ? "Source image" : resolution.mode === "explicit" ? "Custom" : "Route default";
+    const requested = typeof resolution.requestedSize === "string" ? resolution.requestedSize : "";
+    const effective = typeof resolution.effectiveSize === "string" ? ` → ${resolution.effectiveSize}` : "";
+    settings.push(["Canvas policy", `${mode}${requested ? ` · requested ${requested}` : ""}${effective}`]);
+    const actual = resolution.actual && typeof resolution.actual === "object" ? resolution.actual as Record<string, unknown> : undefined;
+    if (typeof actual?.width === "number" && typeof actual.height === "number") settings.push(["Output size", `${actual.width}x${actual.height}`]);
+  }
   const labels: Record<string, string> = {
     size: "Resolution", seed: "Seed", sampler: "Sampler", steps: "Steps", guidance: "Guidance",
     negativePrompt: "Negative prompt",

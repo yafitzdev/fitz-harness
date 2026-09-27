@@ -5,7 +5,7 @@ import { ConversationMessageFeed } from "./conversation-message-feed.js";
 function setup(active = false) {
   const messages = document.createElement("main");
   const activity = { finishWork: vi.fn(), appendCommentary: vi.fn((node: HTMLElement) => messages.append(node)) };
-  const actions = { attach: vi.fn() };
+  const actions = { attach: vi.fn(), setAttachments: vi.fn() };
   const openAttachment = vi.fn();
   const loadAttachmentPreview = vi.fn(async () => "data:image/png;base64,AAAA");
   const feed = new ConversationMessageFeed({ messages, activity, actions, runActive: () => active, projectRoot: () => "C:\\work", openAttachment, loadAttachmentPreview });
@@ -27,6 +27,15 @@ describe("ConversationMessageFeed", () => {
     expect(activity.finishWork).toHaveBeenCalledWith("now", "next-message");
   });
 
+  it("shows a submitted user turn without a sending state", () => {
+    const { feed, messages } = setup();
+    const body = feed.append("user", "start the engine");
+    const article = body.closest<HTMLElement>("article.message.user")!;
+    expect(article.textContent).toContain("start the engine");
+    expect(article.dataset.submissionState).toBeUndefined();
+    expect(messages.querySelector('[role="status"]')).toBeNull();
+  });
+
   it("renders sent attachments as clickable image and file tiles", async () => {
     const { feed, messages, openAttachment, loadAttachmentPreview } = setup();
     const image = { id: "image-1", name: "shot.png", mimeType: "image/png", kind: "image" };
@@ -39,6 +48,51 @@ describe("ConversationMessageFeed", () => {
     expect(loadAttachmentPreview).toHaveBeenCalledWith(image);
     (messages.querySelector(".message-attachment") as HTMLButtonElement).click();
     expect(openAttachment).toHaveBeenCalledWith(image);
+  });
+
+  it("restores legacy reference thumbnails on the nearest earlier media prompt", async () => {
+    const { feed, messages, actions, loadAttachmentPreview } = setup();
+    const earlier = feed.append("user", "/image first", "2026-09-26T10:00:00.000Z", [], { id: "first" }).closest("article")!;
+    const current = feed.append("user", "/image edit this", "2026-09-26T10:05:00.000Z", [], { id: "current" }).closest("article")!;
+    for (const article of [earlier, current]) {
+      const time = document.createElement("time");
+      time.className = "message-time";
+      time.dateTime = article === earlier ? "2026-09-26T10:00:00.000Z" : "2026-09-26T10:05:00.000Z";
+      const actionsRow = document.createElement("div");
+      actionsRow.className = "message-actions";
+      actionsRow.append(time);
+      article.append(actionsRow);
+    }
+    const references = [
+      { id: "ref-1", name: "one.png", mimeType: "image/png", kind: "image" },
+      { id: "ref-2", name: "two.png", mimeType: "image/png", kind: "image" },
+    ];
+
+    expect(feed.restoreLegacyMediaReferences("image", "2026-09-26T10:06:00.000Z", references)).toBe(true);
+    await vi.waitFor(() => expect(current.querySelectorAll(".message-attachment img")).toHaveLength(2));
+    expect(earlier.querySelector(".message-attachments")).toBeNull();
+    expect(actions.setAttachments).toHaveBeenCalledWith(current, references);
+    expect(loadAttachmentPreview).toHaveBeenCalledTimes(2);
+    expect(messages.querySelectorAll(".message-attachment")).toHaveLength(2);
+    expect(feed.restoreLegacyMediaReferences("image", "2026-09-26T10:07:00.000Z", references)).toBe(false);
+  });
+
+  it("does not attach old job references to a different or already-complete prompt", () => {
+    const { feed } = setup();
+    const refs = [{ id: "ref", name: "photo.png", mimeType: "image/png", kind: "image" }];
+    const article = feed.append("user", "/image existing", "2026-09-26T10:00:00.000Z", refs, { id: "existing" }).closest("article")!;
+    const time = document.createElement("time");
+    time.className = "message-time";
+    time.dateTime = "2026-09-26T10:00:00.000Z";
+    const actions = document.createElement("div");
+    actions.className = "message-actions";
+    actions.append(time);
+    article.append(actions);
+
+    expect(feed.restoreLegacyMediaReferences("image", "2026-09-26T10:01:00.000Z", refs)).toBe(false);
+    expect(feed.restoreLegacyMediaReferences("video", "2026-09-26T10:01:00.000Z", refs)).toBe(false);
+    expect(feed.restoreLegacyMediaReferences("image", "2026-09-26T11:01:00.000Z", refs)).toBe(false);
+    expect(article.querySelectorAll(".message-attachment")).toHaveLength(1);
   });
 
   it("does not count the idle gap before a later user message as agent work", () => {

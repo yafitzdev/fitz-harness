@@ -1,4 +1,4 @@
-import { isTerminalMediaJobStatus } from "@fitz/protocol";
+import { isTerminalMediaJobStatus, type MediaGenerationReference, type MediaModality, type MediaPromptProposal, type MediaPromptProvenance } from "@fitz/protocol";
 import { svgIcon } from "../primitives/dom.js";
 import type { ActionFeedback } from "../primitives/action-status.js";
 import type { MediaJobSummary } from "./media-job-tracker.js";
@@ -12,29 +12,29 @@ const MEDIA_PREPARATION_PERCENT = 25;
 
 export interface MediaJobFeedOptions {
   messages: HTMLElement;
-  appendWork: (element: HTMLElement, createdAt?: string) => void;
   finishWork: (completedAt?: string) => void;
   appendAssistant: (text: string, createdAt?: string) => HTMLElement;
   openArtifact: (artifact: Json) => void | Promise<void>;
+  downloadArtifact?: (artifact: Json) => Promise<string | undefined>;
   retry: (job: MediaJobSummary) => Promise<MediaJobSummary>;
-  editImage: (job: MediaJobSummary, prompt: string) => Promise<MediaJobSummary>;
-  animateImage: (job: MediaJobSummary, prompt: string) => Promise<MediaJobSummary>;
+  editImage: (job: MediaJobSummary, prompt: string, provenance?: MediaPromptProvenance) => Promise<MediaJobSummary>;
+  animateImage: (job: MediaJobSummary, prompt: string, provenance?: MediaPromptProvenance) => Promise<MediaJobSummary>;
   watch: (jobId: string) => void;
   showStatus: ActionFeedback;
   errorMessage: (error: unknown) => string;
+  requestProposal?: (request: { modality: MediaModality; operation: "edit" | "animate"; prompt: string; refs: MediaGenerationReference[] }, signal?: AbortSignal) => Promise<MediaPromptProposal | undefined>;
 }
 
 /** Owns the durable media-job cards that bridge agent work and final answers. */
 export class MediaJobFeed {
   readonly #options: MediaJobFeedOptions;
   readonly #rows = new Map<string, HTMLElement>();
-  readonly #anchors = new Map<string, HTMLElement>();
   readonly #jobsById = new Map<string, MediaJobSummary>();
   readonly #jobsByArtifactId = new Map<string, MediaJobSummary>();
 
   constructor(options: MediaJobFeedOptions) { this.#options = options; }
 
-  reset(): void { this.#rows.clear(); this.#anchors.clear(); this.#jobsById.clear(); this.#jobsByArtifactId.clear(); }
+  reset(): void { this.#rows.clear(); this.#jobsById.clear(); this.#jobsByArtifactId.clear(); }
 
   /** Regenerates a durable media result from the message-level regenerate
    * action. Media answers are jobs, not agent runs, so they must use the media
@@ -74,11 +74,10 @@ export class MediaJobFeed {
         this.#toggleDetails(row!);
       });
       this.#rows.set(job.id, row);
-      if (!this.#terminal(job.status)) {
-        this.#options.appendWork(row, job.startedAt ?? job.enqueuedAt);
-        const anchor = row.closest<HTMLElement>(".work-summary");
-        if (anchor) this.#anchors.set(job.id, anchor);
-      }
+      // Media jobs are durable chat messages, not agent-work details. Keep
+      // the creation card visible in the normal conversation while the model
+      // and media queue run in the background.
+      insertMediaCard(messages, row, job.enqueuedAt);
     }
     const wasOpen = row.classList.contains("open");
     row.className = `message media-card media-job-notice ${job.status}${wasOpen ? " open" : ""}`;
@@ -115,7 +114,10 @@ export class MediaJobFeed {
 
     const actions = document.createElement("span");
     actions.className = "media-job-actions";
-    if (artifact) actions.append(this.#action("Open", () => this.#options.openArtifact(artifact)));
+    if (artifact) {
+      actions.append(this.#action("Open", () => this.#options.openArtifact(artifact)));
+      if (artifact.id && this.#options.downloadArtifact) actions.append(this.#action("Download", (button) => this.#download(artifact, button), `Download ${job.modality}`));
+    }
     else if (["failed", "cancelled", "interrupted"].includes(job.status)) actions.append(this.#action("Retry", (button) => this.#retry(job, button)));
     row.append(actions);
 
@@ -141,15 +143,20 @@ export class MediaJobFeed {
     row.append(specification);
 
     if (this.#terminal(job.status) && !row.closest(".media-result-message")) {
-      const anchor = this.#anchors.get(job.id) ?? this.#originatingWork(job.id);
+      const parent = row.parentElement;
       const content = this.#options.appendAssistant(this.#terminalMessage(job), job.completedAt ?? job.cancelledAt);
       const answer = content.closest<HTMLElement>(".message.assistant");
       if (answer) {
         answer.classList.add("media-result-message");
         answer.dataset.mediaRegenerateJobId = job.id;
+        if (job.enqueuedAt) answer.dataset.mediaEnqueuedAt = job.enqueuedAt;
         const actions = answer.querySelector<HTMLElement>(":scope > .message-actions");
+        // appendAssistant creates the final response at the bottom. Replace
+        // the in-place creation card instead, so completion does not make the
+        // result jump to a second location in the conversation.
+        answer.remove();
+        if (parent?.isConnected && row.parentElement === parent) parent.replaceChild(answer, row);
         answer.insertBefore(row, actions);
-        if (anchor?.isConnected) anchor.after(answer);
       }
     }
     // Only a job that was previously rendered as active may own unfinished
@@ -158,13 +165,29 @@ export class MediaJobFeed {
     scrollToLatestIfFollowing(messages);
   }
 
-  #action(label: string, action: (button: HTMLButtonElement) => void | Promise<void>): HTMLButtonElement {
+  #action(label: string, action: (button: HTMLButtonElement) => void | Promise<void>, accessibleLabel = label): HTMLButtonElement {
     const button = document.createElement("button");
     button.type = "button";
     button.className = "media-job-open";
     button.textContent = label;
+    button.title = accessibleLabel;
+    button.setAttribute("aria-label", accessibleLabel);
     button.addEventListener("click", (event) => { event.stopPropagation(); void action(button); });
     return button;
+  }
+
+  async #download(artifact: Json, button: HTMLButtonElement): Promise<void> {
+    const downloadArtifact = this.#options.downloadArtifact;
+    if (!downloadArtifact) return;
+    button.disabled = true;
+    try {
+      const path = await downloadArtifact(artifact);
+      if (path) this.#options.showStatus(`Saved ${String(artifact.name ?? "image")}`, "success");
+    } catch (error) {
+      this.#options.showStatus(this.#options.errorMessage(error), "error");
+    } finally {
+      button.disabled = false;
+    }
   }
 
   #terminal(status: string): boolean {
@@ -188,15 +211,6 @@ export class MediaJobFeed {
   }
 
   #capitalized(value: string): string { return `${value[0]?.toUpperCase() ?? ""}${value.slice(1)}`; }
-
-  #originatingWork(jobId: string): HTMLElement | undefined {
-    for (const tool of this.#options.messages.querySelectorAll<HTMLElement>("[data-media-job-id]")) {
-      if (tool.dataset.mediaJobId !== jobId) continue;
-      const work = tool.closest<HTMLElement>(".work-summary");
-      if (work) { this.#anchors.set(jobId, work); return work; }
-    }
-    return undefined;
-  }
 
   #toggleDetails(row: HTMLElement): void {
     const details = row.querySelector<HTMLElement>(":scope > .media-job-specification");
@@ -244,11 +258,11 @@ export class MediaJobFeed {
     if (imageActions) details.append(
       this.#promptActionForm(job, {
         kind: "edit", name: "editPrompt", placeholder: "Describe what should change", ariaLabel: "Edit prompt",
-        buttonLabel: "Edit", submit: (source, prompt) => this.#options.editImage(source, prompt),
+        buttonLabel: "Edit", operation: "edit", submit: (source, prompt, provenance) => provenance ? this.#options.editImage(source, prompt, provenance) : this.#options.editImage(source, prompt),
       }),
       this.#promptActionForm(job, {
         kind: "animate", name: "animationPrompt", placeholder: "Describe movement or camera motion", ariaLabel: "Animation prompt",
-        buttonLabel: "Animate", submit: (source, prompt) => this.#options.animateImage(source, prompt),
+        buttonLabel: "Animate", operation: "animate", submit: (source, prompt, provenance) => provenance ? this.#options.animateImage(source, prompt, provenance) : this.#options.animateImage(source, prompt),
       }),
     );
     const chain = document.createElement("ol");
@@ -305,7 +319,8 @@ export class MediaJobFeed {
     placeholder: string;
     ariaLabel: string;
     buttonLabel: string;
-    submit: (job: MediaJobSummary, prompt: string) => Promise<MediaJobSummary>;
+    operation: "edit" | "animate";
+    submit: (job: MediaJobSummary, prompt: string, provenance?: MediaPromptProvenance) => Promise<MediaJobSummary>;
   }): HTMLFormElement {
     const form = createMediaCardSection(`media-job-prompt-action media-job-${options.kind}`, options.buttonLabel, "form") as HTMLFormElement;
     const label = document.createElement("label");
@@ -323,6 +338,9 @@ export class MediaJobFeed {
       prompt.style.height = `${Math.min(96, Math.max(29, prompt.scrollHeight))}px`;
     };
     prompt.addEventListener("input", resizePrompt);
+    const proposalPanel = document.createElement("section");
+    proposalPanel.className = "media-job-prompt-proposal media-creation-proposal";
+    proposalPanel.hidden = true;
     const submit = document.createElement("button");
     submit.type = "submit";
     submit.className = `media-job-open media-job-${options.kind}-submit`;
@@ -332,12 +350,13 @@ export class MediaJobFeed {
     const error = document.createElement("small");
     error.className = "media-job-action-error";
     error.hidden = true;
-    form.append(label, error);
+    form.append(label, proposalPanel, error);
+    this.#wirePromptProposal(job, options.operation, prompt, proposalPanel);
     form.addEventListener("click", (event) => event.stopPropagation());
     form.addEventListener("submit", (event) => {
       event.preventDefault();
       event.stopPropagation();
-      void this.#submitPromptAction(job, prompt, submit, error, options.submit);
+      void this.#submitPromptAction(job, prompt, submit, error, options.submit, proposalPanel);
     });
     prompt.addEventListener("keydown", (event) => {
       if (event.key !== "Enter" || event.shiftKey || event.isComposing) return;
@@ -352,7 +371,8 @@ export class MediaJobFeed {
     prompt: HTMLTextAreaElement,
     submit: HTMLButtonElement,
     error: HTMLElement,
-    action: (job: MediaJobSummary, prompt: string) => Promise<MediaJobSummary>,
+    action: (job: MediaJobSummary, prompt: string, provenance?: MediaPromptProvenance) => Promise<MediaJobSummary>,
+    proposalPanel: HTMLElement,
   ): Promise<void> {
     const instruction = prompt.value.trim();
     if (!instruction) {
@@ -365,9 +385,21 @@ export class MediaJobFeed {
     submit.disabled = true;
     error.hidden = true;
     try {
-      const created = await action(job, instruction);
+      const proposalId = proposalPanel.dataset.proposalId;
+      const provenance = proposalId ? {
+        originalPrompt: proposalPanel.dataset.originalPrompt ?? instruction,
+        selectedPrompt: instruction,
+        selection: proposalPanel.dataset.selection === "proposal" ? "proposal" : proposalPanel.dataset.selection === "original" ? "original" : "edited-proposal",
+        proposalId,
+        ...(proposalPanel.dataset.rewriterRouteId ? { rewriterRouteId: proposalPanel.dataset.rewriterRouteId } : {}),
+      } satisfies MediaPromptProvenance : undefined;
+      const created = await action(job, instruction, provenance);
       prompt.value = "";
       prompt.style.height = "29px";
+      // The source remains available in the prompt lineage, but its editing
+      // controls should not stay expanded once a new media job is accepted.
+      const source = this.#rows.get(job.id);
+      if (source) this.#setDetailsOpen(source, false, false);
       this.render(created);
       this.#options.watch(created.id);
     } catch (caught) {
@@ -377,6 +409,66 @@ export class MediaJobFeed {
       prompt.disabled = false;
       submit.disabled = false;
     }
+  }
+
+  #wirePromptProposal(job: MediaJobSummary, operation: "edit" | "animate", prompt: HTMLTextAreaElement, panel: HTMLElement): void {
+    const requestProposal = this.#options.requestProposal;
+    if (!requestProposal) return;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let abort: AbortController | undefined;
+    let sequence = 0;
+    const sourceRef: MediaGenerationReference = { artifactId: job.artifactId!, modality: "image", role: "source" };
+    const schedule = (): void => {
+      const value = prompt.value.trim();
+      abort?.abort();
+      if (timer !== undefined) clearTimeout(timer);
+      panel.hidden = true;
+      if (panel.dataset.selection !== "proposal" && panel.dataset.selection !== "edited-proposal") {
+        delete panel.dataset.proposalId;
+        delete panel.dataset.originalPrompt;
+        delete panel.dataset.rewriterRouteId;
+      }
+      if (value.length < 2) return;
+      const current = ++sequence;
+      panel.hidden = false;
+      const status = document.createElement("span");
+      status.className = "media-creation-proposal-status";
+      status.setAttribute("role", "status");
+      const label = document.createElement("span");
+      label.textContent = "Preparing a prompt suggestion…";
+      const spinner = document.createElement("span");
+      spinner.className = "media-creation-proposal-spinner";
+      spinner.setAttribute("aria-hidden", "true");
+      status.append(label, spinner);
+      panel.replaceChildren(status);
+      timer = setTimeout(() => {
+        const controller = new AbortController();
+        abort = controller;
+        void requestProposal({ modality: operation === "edit" ? "image" : "video", operation, prompt: value, refs: [sourceRef] }, controller.signal).then((proposal) => {
+          if (current !== sequence || controller.signal.aborted) return;
+          if (!proposal) {
+            renderProposalUnavailable(panel);
+            return;
+          }
+          panel.dataset.proposalId = proposal.id;
+          panel.dataset.originalPrompt = proposal.originalPrompt;
+          panel.dataset.rewriterRouteId = proposal.rewriterRouteId;
+          panel.dataset.selection = "original";
+          panel.replaceChildren();
+          panel.append(Object.assign(document.createElement("div"), { className: "media-creation-proposal-heading", textContent: "Prompt suggestion" }), Object.assign(document.createElement("p"), { className: "media-creation-proposal-text", textContent: proposal.proposedPrompt }));
+          const actions = document.createElement("div"); actions.className = "media-creation-proposal-actions";
+          const use = document.createElement("button"); use.type = "button"; use.textContent = "Use suggestion"; use.className = "media-creation-proposal-use";
+          use.addEventListener("click", (event) => { event.stopPropagation(); prompt.value = proposal.proposedPrompt; panel.dataset.selection = "proposal"; panel.hidden = true; });
+          const keep = document.createElement("button"); keep.type = "button"; keep.textContent = "Keep original";
+          keep.addEventListener("click", (event) => { event.stopPropagation(); panel.hidden = true; });
+          actions.append(use, keep); panel.append(actions);
+        }).catch(() => { if (current === sequence) renderProposalUnavailable(panel); });
+      }, 350);
+    };
+    prompt.addEventListener("input", () => {
+      if (panel.dataset.selection === "proposal" && prompt.value.trim() !== panel.querySelector<HTMLElement>(".media-creation-proposal-text")?.textContent) panel.dataset.selection = "edited-proposal";
+      schedule();
+    });
   }
 
   async #retry(job: MediaJobSummary, button?: HTMLButtonElement): Promise<void> {
@@ -390,4 +482,33 @@ export class MediaJobFeed {
       this.#options.showStatus(this.#options.errorMessage(error), "error");
     }
   }
+}
+
+/** Transcript messages are restored before media jobs; place each job back at
+ * its submission time instead of collecting every card below the prompts. */
+function insertMediaCard(messages: HTMLElement, row: HTMLElement, enqueuedAt?: string): void {
+  const timestamp = Date.parse(enqueuedAt ?? "");
+  if (!Number.isFinite(timestamp)) { messages.append(row); return; }
+  row.dataset.mediaEnqueuedAt = enqueuedAt;
+  for (const child of messages.children) {
+    if (!(child instanceof HTMLElement)) continue;
+    const nextTimestamp = Date.parse(child.dataset.mediaEnqueuedAt
+      ?? child.querySelector<HTMLTimeElement>(":scope > .message-actions > time.message-time")?.dateTime
+      ?? "");
+    if (Number.isFinite(nextTimestamp) && nextTimestamp > timestamp) {
+      messages.insertBefore(row, child);
+      return;
+    }
+  }
+  messages.append(row);
+}
+
+function renderProposalUnavailable(panel: HTMLElement): void {
+  panel.hidden = false;
+  const status = Object.assign(document.createElement("span"), {
+    className: "media-creation-proposal-status",
+    textContent: "No prompt suggestion available",
+  });
+  status.setAttribute("role", "status");
+  panel.replaceChildren(status);
 }

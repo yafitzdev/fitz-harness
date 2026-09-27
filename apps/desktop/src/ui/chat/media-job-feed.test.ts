@@ -6,7 +6,6 @@ function setup() {
   const messages = document.createElement("main");
   document.body.append(messages);
   const calls = {
-    appendWork: vi.fn((row: HTMLElement) => messages.append(row)),
     finishWork: vi.fn(),
     appendAssistant: vi.fn((text: string) => {
       const article = document.createElement("article");
@@ -21,6 +20,7 @@ function setup() {
       return content;
     }),
     openArtifact: vi.fn(),
+    downloadArtifact: vi.fn(async () => "C:\\Users\\test\\Downloads\\dog.png"),
     retry: vi.fn(async () => ({ id: "job-2", modality: "video" as const, status: "queued" })),
     editImage: vi.fn(async (_job: any, prompt: string) => ({
       id: "job-edit", routeId: "image", sessionId: "session-1", modality: "image" as const,
@@ -40,16 +40,44 @@ function setup() {
 beforeEach(() => document.body.replaceChildren());
 
 describe("MediaJobFeed", () => {
-  it("keeps progress in agent work and promotes completed media to a final answer", () => {
+  it("restores media results beside their prompts rather than below every prompt", () => {
+    const { feed, messages } = setup();
+    const prompt = (id: string, createdAt: string) => {
+      const article = document.createElement("article");
+      article.id = id;
+      article.className = "message user";
+      const actions = document.createElement("div");
+      actions.className = "message-actions";
+      const time = document.createElement("time");
+      time.className = "message-time";
+      time.dateTime = createdAt;
+      actions.append(time);
+      article.append(actions);
+      messages.append(article);
+    };
+    prompt("first-prompt", "2026-09-26T10:00:00.000Z");
+    prompt("second-prompt", "2026-09-26T10:10:00.000Z");
+
+    feed.render({ id: "first-job", modality: "image", status: "completed", enqueuedAt: "2026-09-26T10:01:00.000Z", completedAt: "2026-09-26T10:02:00.000Z" });
+    feed.render({ id: "second-job", modality: "image", status: "completed", enqueuedAt: "2026-09-26T10:11:00.000Z", completedAt: "2026-09-26T10:12:00.000Z" });
+
+    expect([...messages.children].map((child) => (child as HTMLElement).id || (child as HTMLElement).dataset.mediaRegenerateJobId)).toEqual([
+      "first-prompt", "first-job", "second-prompt", "second-job",
+    ]);
+  });
+
+  it("keeps progress in the normal chat and promotes completion in place", () => {
     const { feed, messages, calls } = setup();
     feed.render({ id: "job-1", modality: "video", status: "queued" });
-    expect(calls.appendWork).toHaveBeenCalledWith(expect.any(HTMLElement), undefined);
+    const creation = messages.querySelector<HTMLElement>(".media-job-notice")!;
+    expect(creation.parentElement).toBe(messages);
     expect(messages.textContent).toContain("Video generation in progress");
 
     feed.render({ id: "job-1", modality: "video", status: "completed", completedAt: "now" }, undefined, { id: "artifact-1", name: "clip.mp4" });
     expect(calls.appendAssistant).toHaveBeenCalledWith("Here is your video!", "now");
     expect(messages.querySelector(".media-result-message .media-job-notice.completed")).not.toBeNull();
     expect(messages.querySelector<HTMLElement>(".media-result-message")?.dataset.mediaRegenerateJobId).toBe("job-1");
+    expect(messages.querySelector<HTMLElement>(".media-result-message .media-job-notice")).toBe(creation);
     expect(messages.textContent).toContain("Video ready");
     expect(messages.textContent).toContain("clip.mp4");
     expect(calls.finishWork).toHaveBeenCalledWith("now");
@@ -75,7 +103,6 @@ describe("MediaJobFeed", () => {
       enqueuedAt: "2026-08-09T06:35:57.783Z",
       completedAt: "2026-08-09T06:36:07.922Z",
     }, "GPU unavailable");
-    expect(calls.appendWork).not.toHaveBeenCalled();
     expect(calls.finishWork).not.toHaveBeenCalled();
     expect(calls.appendAssistant).toHaveBeenCalledWith("I couldn't generate your image.", "2026-08-09T06:36:07.922Z");
     const row = messages.querySelector<HTMLElement>(".media-result-message .media-job-notice.failed")!;
@@ -94,7 +121,7 @@ describe("MediaJobFeed", () => {
     expect(row.textContent).toContain("42");
   });
 
-  it("anchors restored terminal media after its originating work summary", () => {
+  it("restores terminal media as a normal conversation card", () => {
     const { feed, messages } = setup();
     const work = document.createElement("section");
     work.className = "work-summary";
@@ -104,7 +131,7 @@ describe("MediaJobFeed", () => {
     tool.dataset.mediaJobId = "job-1";
     details.append(tool); work.append(details); messages.append(work, document.createElement("hr"));
     feed.render({ id: "job-1", modality: "video", status: "failed", params: { prompt: "dog" } }, "GPU unavailable");
-    expect(work.nextElementSibling?.classList.contains("media-result-message")).toBe(true);
+    expect(messages.querySelector<HTMLElement>(".media-result-message")?.parentElement).toBe(messages);
   });
 
   it("retries terminal failures through the injected lifecycle", async () => {
@@ -123,6 +150,28 @@ describe("MediaJobFeed", () => {
     messages.querySelector<HTMLButtonElement>(".media-job-open")!.click();
     expect(calls.openArtifact).toHaveBeenCalledOnce();
     expect(messages.querySelector(".media-job-notice")?.getAttribute("aria-expanded")).toBe("false");
+  });
+
+  it("offers a download action on every completed media card", async () => {
+    const { feed, messages, calls } = setup();
+    const media = [
+      ["image", "artifact-image", "dog.png"],
+      ["video", "artifact-video", "dog.mp4"],
+      ["audio", "artifact-audio", "dog.mp3"],
+    ] as const;
+    for (const [modality, artifactId, name] of media) {
+      feed.render({ id: `job-${modality}`, modality, status: "completed" }, undefined, { id: artifactId, name });
+      const card = messages.querySelector<HTMLElement>(`[data-media-job-id='job-${modality}']`)!;
+      const download = [...card.querySelectorAll<HTMLButtonElement>(".media-job-actions .media-job-open")]
+        .find((button) => button.textContent === "Download")!;
+      expect(download).not.toBeNull();
+      expect(download.getAttribute("aria-label")).toBe(`Download ${modality}`);
+      download.click();
+      await vi.waitFor(() => expect(calls.downloadArtifact).toHaveBeenCalledWith({ id: artifactId, name }));
+    }
+    expect(calls.showStatus).toHaveBeenCalledWith("Saved dog.png", "success");
+    expect(calls.showStatus).toHaveBeenCalledWith("Saved dog.mp4", "success");
+    expect(calls.showStatus).toHaveBeenCalledWith("Saved dog.mp3", "success");
   });
 
   it("edits a completed image inline and starts a chained media job", async () => {
@@ -155,7 +204,7 @@ describe("MediaJobFeed", () => {
     ));
     expect(calls.watch).toHaveBeenCalledWith("job-edit");
     expect(messages.textContent).toContain("Image edit in progress");
-    expect(sourceCard.getAttribute("aria-expanded")).toBe("true");
+    expect(sourceCard.getAttribute("aria-expanded")).toBe("false");
   });
 
   it("animates a completed image inline and starts a video job", async () => {
@@ -164,7 +213,8 @@ describe("MediaJobFeed", () => {
       id: "job-source", routeId: "image", sessionId: "session-1", modality: "image", status: "completed",
       params: { prompt: "a dog swimming" },
     }, undefined, { id: "artifact-source", name: "dog.png" });
-    messages.querySelector<HTMLElement>("[data-media-job-id='job-source']")!.click();
+    const sourceCard = messages.querySelector<HTMLElement>("[data-media-job-id='job-source']")!;
+    sourceCard.click();
     const prompt = messages.querySelector<HTMLTextAreaElement>("[name='animationPrompt']")!;
     const button = messages.querySelector<HTMLButtonElement>(".media-job-animate-submit")!;
     expect(prompt.placeholder).toBe("Describe movement or camera motion");
@@ -177,14 +227,15 @@ describe("MediaJobFeed", () => {
     ));
     expect(calls.watch).toHaveBeenCalledWith("job-animate");
     expect(messages.textContent).toContain("Video animation in progress");
+    expect(sourceCard.getAttribute("aria-expanded")).toBe("false");
   });
 
   it("places settings above the edit control inside expanded card details", () => {
     const { feed, messages } = setup();
     feed.render({
       id: "job-image", routeId: "image", modality: "image", status: "completed",
-      execution: { recipeId: "qwen-image", recipeDisplayName: "Qwen Image 2512 + Edit 2511", modelId: "qwen-image-2512-edit-2511", adapter: "comfyui" },
-      params: { prompt: "a dog", size: "1024x1024", seed: 42, sampler: "euler", steps: 40, guidance: 4, negativePrompt: "" },
+      execution: { recipeId: "qwen-image", recipeDisplayName: "Qwen Image 2.1", modelId: "qwen-image-2.1-int8", adapter: "comfyui" },
+      params: { prompt: "a dog", size: "1024x1024", seed: 42, sampler: "euler", steps: 25, guidance: 1, negativePrompt: "" },
     }, undefined, { id: "artifact-image", name: "dog.png" });
     const card = messages.querySelector<HTMLElement>("[data-media-job-id='job-image']")!;
     expect(card.querySelector<HTMLElement>(".media-job-specification")?.hidden).toBe(true);
@@ -205,12 +256,12 @@ describe("MediaJobFeed", () => {
     expect(details.querySelector(".media-job-animate")?.getAttribute("aria-label")).toBe("Animate");
     expect(details.querySelector(".media-job-prompts")?.getAttribute("aria-label")).toBe("Prompt chain");
     expect(details.querySelector(".media-job-section > strong")).toBeNull();
-    expect(content).toContain("Qwen Image 2512 + Edit 2511");
-    expect(content).toContain("qwen-image-2512-edit-2511");
+    expect(content).toContain("Qwen Image 2.1");
+    expect(content).toContain("qwen-image-2.1-int8");
     expect(content).toContain("1024x1024");
     expect(content).toContain("42");
     expect(content).toContain("euler");
-    expect(content).toContain("40");
+    expect(content).toContain("25");
     expect(content).toContain("None");
     expect(content).not.toContain("Route defaults");
   });

@@ -45,6 +45,8 @@ svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width:
 .window-controls button { width: 46px; }
 .window-controls .window-close:hover { background: var(--status-danger-strong); color: var(--text); }
 .window-controls svg, .titlebar-icon svg { width: 15px; height: 15px; }
+.web-app .window-controls, .web-app .inspector-browser-tab { display: none; }
+.web-app .drag-region { -webkit-app-region: no-drag; }
 .app-shell { --sidebar-width: 275px; min-height: 0; height: 100%; display: grid; grid-template-columns: var(--sidebar-width) minmax(0, 1fr); background: var(--sidebar); }
 .app-shell.sidebar-collapsed { grid-template-columns: 0 minmax(0, 1fr); }
 .app-shell.context-open { grid-template-columns: var(--sidebar-width) minmax(0, 1fr); }
@@ -181,7 +183,7 @@ svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width:
 .markdown-table table { width: 100%; min-width: max-content; border-collapse: collapse; font-size: 14px; line-height: 24px; }
 .markdown-table th,
 .markdown-table td { padding: 10px 16px; border-right: 1px solid var(--border-soft); border-bottom: 1px solid var(--border-soft); text-align: left; vertical-align: top; }
-.markdown-table th { background: var(--tint-1); color: var(--text); font-weight: 600; }
+.markdown-table th { background: var(--chat-panel-surface); color: var(--text); font-weight: 600; }
 .markdown-table tr:last-child td { border-bottom: 0; }
 .markdown-table th:last-child,
 .markdown-table td:last-child { border-right: 0; }
@@ -214,7 +216,7 @@ svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width:
 .media-job-settings-empty { grid-column: 1 / -1; color: var(--subtle); }
 .media-job-open { min-height: 28px; padding: 4px 10px; border: 1px solid var(--border); border-radius: var(--radius-md); color: var(--text); cursor: pointer; }
 .media-job-open:hover { background: var(--tint-5); }
-.media-job-actions { min-width: 0; display: flex; justify-content: flex-end; }
+.media-job-actions { min-width: 0; display: flex; justify-content: flex-end; gap: 6px; }
 .media-job-prompt-action { display: grid; gap: 5px; cursor: default; }
 .media-job-action-field { min-width: 0; display: block; }
 .media-job-action-controls { min-width: 0; display: flex; align-items: flex-start; gap: 7px; }

@@ -9,6 +9,7 @@ export interface ManagementNavigationTarget {
 
 export interface AppNavigationOptions {
   blocked: () => boolean;
+  canOpenView?: (view: ManagementView) => boolean;
   closePopovers: () => void;
   closeInspector: () => void;
   closeEditors: () => void;
@@ -51,12 +52,12 @@ export class AppNavigationController {
   applyAvailability(): void {
     const visibility = managementNavigationVisibility();
     for (const [view, element] of Object.entries(this.#options.navigation) as Array<[ManagementView, HTMLElement]>) {
-      element.hidden = !visibility[view];
+      element.hidden = !visibility[view] || this.#options.canOpenView?.(view) === false;
     }
   }
 
   async openManagement(view: ManagementView): Promise<boolean> {
-    if (!canOpenManagementView(view)) return false;
+    if (!canOpenManagementView(view) || this.#options.canOpenView?.(view) === false) return false;
     this.#prepareNonConversation();
     this.#options.pages.show(view);
     await this.#options.management[view].load();

@@ -15,6 +15,7 @@ import { readThemeColor } from "./theme-token.js";
 import { InAppBrowserController } from "./in-app-browser-main.js";
 import { BrowserAgentBridge } from "./browser-agent-bridge.js";
 import { parseAgentEventStream } from "./agent-event-stream.js";
+import { TailscaleDesktopLifecycle } from "./tailscale-desktop-lifecycle.js";
 
 const { autoUpdater } = electronUpdater;
 const execFileAsync = promisify(execFile);
@@ -40,7 +41,9 @@ interface StoredConsumerConnection { id: string; displayName: string; baseUrl: s
 const inAppBrowsers = new WeakMap<BrowserWindow, InAppBrowserController>();
 const browserAgentTokens = new WeakMap<BrowserWindow, string>();
 const browserAgentBridge = new BrowserAgentBridge();
+const tailscaleLifecycle = new TailscaleDesktopLifecycle();
 const agentEventStreams = new Map<string, AbortController>();
+let tailscaleStartup: Promise<void> | undefined;
 
 ipcMain.handle("fitz:request", async (event, input: unknown) => {
   if (!isRecord(input)) throw new TypeError("Request must be an object");
@@ -246,6 +249,21 @@ ipcMain.handle("fitz:list-workspace-references", async (_event, input: unknown) 
 });
 ipcMain.handle("fitz:copy-text", (_event, value: unknown) => { if (typeof value !== "string") throw new Error("Clipboard text must be a string"); clipboard.writeText(value); });
 ipcMain.handle("fitz:save-diagnostics", async (event, content: unknown) => { if (typeof content !== "string" || content.length > 10_000_000) throw new Error("Diagnostic export must be a bounded JSON string"); const window = BrowserWindow.fromWebContents(event.sender); const stamp = new Date().toISOString().replaceAll(":", "-").replace(".000Z", "Z"); const options = { title: "Export Fitz diagnostics", defaultPath: `fitz-diagnostics-${stamp}.json`, filters: [{ name: "JSON", extensions: ["json"] }] }; const result = window ? await dialog.showSaveDialog(window, options) : await dialog.showSaveDialog(options); if (result.canceled || !result.filePath) return undefined; writeFileSync(result.filePath, content, { encoding: "utf8", flag: "w" }); return result.filePath; });
+ipcMain.handle("fitz:save-artifact", async (event, input: unknown) => {
+  if (!isRecord(input)) throw new TypeError("Artifact save request must be an object");
+  const artifactId = requireBoundedText(input.artifactId, "Artifact ID", 200);
+  const name = basename(requireBoundedText(input.name ?? "media", "Artifact name", 255)) || "media";
+  const window = BrowserWindow.fromWebContents(event.sender);
+  const options = { title: "Save media", defaultPath: name };
+  const result = window ? await dialog.showSaveDialog(window, options) : await dialog.showSaveDialog(options);
+  if (result.canceled || !result.filePath) return undefined;
+  if (!await ensureLocalHost()) throw new Error("The local Fitz service is unavailable");
+  if (!await ensureLocalDevice()) throw new Error("The desktop could not initialize its local Fitz service");
+  const response = await hostClient.request(`/api/v1/artifacts/${encodeURIComponent(artifactId)}/content`, { responseType: "base64", timeoutMs: HOST_REQUEST_DEADLINES.artifact });
+  if (response.status < 200 || response.status >= 300) throw new Error("The artifact could not be downloaded");
+  writeFileSync(result.filePath, Buffer.from(response.body, "base64"), { flag: "w" });
+  return result.filePath;
+});
 ipcMain.handle("fitz:git-branches", async (_event, path: unknown) => gitBranchState(requireLocalPath(path)));
 ipcMain.handle("fitz:git-checkout-branch", async (_event, path: unknown, branch: unknown) => { const root = requireLocalPath(path); const name = requireBranchName(branch); const state = await gitBranchState(root); if (!state.branches.includes(name)) throw new Error("Branch does not exist"); await runGit(root, ["switch", name]); return gitBranchState(root); });
 ipcMain.handle("fitz:git-create-branch", async (_event, path: unknown, branch: unknown) => { const root = requireLocalPath(path); const name = requireBranchName(branch); await runGit(root, ["check-ref-format", "--branch", name]); await runGit(root, ["switch", "-c", name]); return gitBranchState(root); });
@@ -287,14 +305,21 @@ app.on("before-quit", createModelUnloadOnQuitHandler({
   app,
   shouldUnload: () => !desktopSmoke,
   unload: async () => {
-    const response = await hostClient.fetch("/api/v1/management/instances/stop", {
-      method: "POST",
-      body: { mode: "force", reason: "desktop-quit" },
-      timeoutMs: 45_000,
-    });
-    if (!response.ok) throw new Error(hostError(await response.text()));
+    const results = await Promise.allSettled([
+      (async () => {
+        const response = await hostClient.fetch("/api/v1/management/instances/stop", {
+          method: "POST",
+          body: { mode: "force", reason: "desktop-quit" },
+          timeoutMs: 45_000,
+        });
+        if (!response.ok) throw new Error(hostError(await response.text()));
+      })(),
+      tailscaleLifecycle.stop(),
+    ]);
+    if (results[0]?.status === "rejected") console.warn("Could not unload the local model before quit", results[0].reason);
+    if (results[1]?.status === "rejected") console.warn("Could not stop Tailscale before quit", results[1].reason);
   },
-  onError: (error) => console.warn("Could not unload the local model before quit", error),
+  onError: (error) => console.warn("Could not finish desktop shutdown", error),
 }));
 const primaryInstance = desktopSmoke || app.requestSingleInstanceLock();
 if (!primaryInstance) {
@@ -309,6 +334,7 @@ if (!primaryInstance) {
     app.quit();
   } else {
     await browserAgentBridge.start();
+    tailscaleStartup = tailscaleLifecycle.start().catch((error) => console.warn("Could not start Tailscale with Fitz Desktop", error));
     createWindow();
     void ensureLocalServicesReady();
     if (app.isPackaged) void autoUpdater.checkForUpdates().catch(() => undefined);
@@ -317,23 +343,12 @@ if (!primaryInstance) {
   }
 }
 app.on("will-quit", () => browserAgentBridge.close());
-async function warmLocalDefault(): Promise<void> {
-  try {
-    const response = await hostClient.fetch("/api/v1/inference/warm", {
-      method: "POST",
-      body: { model: "default" },
-      timeoutMs: 15_000,
-    });
-    if (!response.ok && response.status !== 401) console.warn("Could not preload the local Default model", hostError(await response.text()));
-  } catch (error) {
-    console.warn("Could not preload the local Default model", error);
-  }
-}
 function ensureLocalHost(): Promise<boolean> {
   if (localHostReady) return Promise.resolve(true);
   if (localHostStartup) return localHostStartup;
   const attempt = (async () => {
     try {
+      await tailscaleStartup;
       const supervisor = new HostSupervisor({
         origin: hostUrl,
         packaged: app.isPackaged,
@@ -361,7 +376,6 @@ function ensureLocalServicesReady(): Promise<boolean> {
     if (!await ensureLocalHost()) return false;
     if (!await ensureLocalDevice().catch(() => false)) return false;
     for (const window of BrowserWindow.getAllWindows()) window.webContents.send("fitz:host-ready");
-    void warmLocalDefault();
     return true;
   })();
   localServicesStartup = attempt;

@@ -56,6 +56,17 @@ function setup(overrides: Partial<AgentEventProjectorOptions> = {}) {
 }
 
 describe("AgentEventProjector", () => {
+  it("applies completed final usage from the terminal event", async () => {
+    const onFinalUsage = vi.fn();
+    const { projector } = setup({ onFinalUsage });
+    const usage = { id: "request-1", runId: "run-1", kind: "chat", status: "completed", routeId: "default", executionLane: "gpu", enqueuedAt: "now", completedAt: "now" };
+
+    await projector.apply({ sequence: 1, type: "run.completed", data: { usage } });
+
+    expect(onFinalUsage).toHaveBeenCalledWith("run-1", usage);
+    expect(projector.hasInlineUsage).toBe(true);
+  });
+
   it("reuses a restored pending approval when its request is replayed", async () => {
     const { projector, calls, activity, messages } = setup();
     const restored = document.createElement("section");
@@ -122,6 +133,24 @@ describe("AgentEventProjector", () => {
     expect(calls.appendAssistantDelta).toHaveBeenCalledWith(assistant, "Durable answer");
     expect(calls.clearPlan).toHaveBeenCalledOnce();
     expect(calls.appendAssistantDelta).toHaveBeenCalledTimes(1);
+  });
+
+  it("finishes the run before durable answer reconciliation resolves", async () => {
+    let resolveFinal!: (value: { text: string }) => void;
+    const loadFinalAssistant = vi.fn(() => new Promise<{ text: string }>((resolve) => { resolveFinal = resolve; }));
+    const { projector, calls, activity, assistant } = setup({ loadFinalAssistant });
+
+    await projector.apply({ sequence: 1, timestamp: "run-end", type: "run.completed", data: {} });
+
+    expect(projector.done).toBe(true);
+    expect(calls.setStatus).toHaveBeenLastCalledWith("Ready", "idle");
+    expect(activity.finishWork).toHaveBeenCalledWith("run-end");
+    expect(calls.clearPlan).toHaveBeenCalledOnce();
+    expect(calls.appendAssistant).not.toHaveBeenCalled();
+
+    resolveFinal({ text: "Recovered later" });
+    await vi.waitFor(() => expect(calls.appendAssistant).toHaveBeenCalledWith("run-1", undefined, undefined));
+    expect(calls.appendAssistantDelta).toHaveBeenCalledWith(assistant, "Recovered later");
   });
 
   it("resolves restored approvals and tools, and hands media jobs to their lifecycle", async () => {

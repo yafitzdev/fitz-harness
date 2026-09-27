@@ -29,8 +29,9 @@
 .workspace-header .inspector-tabs { z-index: 2; }
 .workspace-header .header-actions { position: relative; z-index: 3; }
 .workspace-header .inspector-tabs[hidden] { display: none; }
-.workspace-header .inspector-tab, .workspace-header .inspector-peer-tab { position: relative; height: 26px; max-width: 180px; padding: 0 8px 0 12px; border-radius: 8px; border: 0; background: var(--grey-200); color: var(--subtle); font-size: 12px; }
-.workspace-header .inspector-tab span, .workspace-header .inspector-peer-tab span { transition: opacity 120ms ease; }
+.workspace-header .inspector-tab, .workspace-header .inspector-peer-tab { position: relative; flex: 0 1 156px; min-width: 104px; height: 26px; max-width: 180px; padding: 0 8px 0 12px; border-radius: 8px; border: 0; background: var(--grey-200); color: var(--subtle); font-size: 12px; }
+.workspace-header .inspector-peer-tab { flex-basis: 92px; min-width: 78px; }
+.workspace-header .inspector-tab > span, .workspace-header .inspector-peer-tab > span { flex: 1 1 auto; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: clip; transition: opacity 120ms ease; -webkit-mask-image: linear-gradient(90deg, #000 0, #000 calc(100% - 16px), transparent 100%); mask-image: linear-gradient(90deg, #000 0, #000 calc(100% - 16px), transparent 100%); }
 .workspace-header .inspector-tab:has(.inspector-tab-close:hover) span { opacity: .4; }
 .workspace-header .inspector-tab + .inspector-tab, .workspace-header .inspector-peer-tab + .inspector-peer-tab, .workspace-header .inspector-peer-tab + .inspector-tab { margin-left: 6px; }
 .workspace-header .inspector-tab:hover, .workspace-header .inspector-peer-tab:hover { background: var(--tint-7); color: var(--muted); }

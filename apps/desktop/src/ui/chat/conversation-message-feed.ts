@@ -125,6 +125,29 @@ export class ConversationMessageFeed {
     if (article.classList.contains("editing")) strip.hidden = true;
   }
 
+  /** Older media-command messages predate durable attachment metadata. Recover
+   * their visible references from the corresponding job only when the nearest
+   * preceding command is unambiguous and still has no attachments. */
+  restoreLegacyMediaReferences(modality: "image" | "audio" | "video", enqueuedAt: string, attachments: readonly MessageAttachment[]): boolean {
+    const jobTime = Date.parse(enqueuedAt);
+    if (!attachments.length || !Number.isFinite(jobTime)) return false;
+    const command = `/${modality}`;
+    let nearest: HTMLElement | undefined;
+    let nearestTime = -Infinity;
+    for (const article of this.#options.messages.querySelectorAll<HTMLElement>(":scope > article.message.user[data-transcript-id]")) {
+      const text = article.querySelector<HTMLElement>(":scope > .message-body")?.textContent ?? "";
+      if (!text.startsWith(command) || (text.length > command.length && !/\s/.test(text[command.length]!))) continue;
+      const createdAt = article.querySelector<HTMLTimeElement>(":scope > .message-actions > time.message-time")?.dateTime;
+      const messageTime = createdAt ? Date.parse(createdAt) : NaN;
+      if (!Number.isFinite(messageTime) || messageTime > jobTime || jobTime - messageTime > 30 * 60_000) continue;
+      if (messageTime >= nearestTime) { nearest = article; nearestTime = messageTime; }
+    }
+    if (!nearest || nearest.querySelector(":scope > .message-attachments") || nearest.dataset.legacyMediaRefsRestored) return false;
+    nearest.dataset.legacyMediaRefsRestored = "true";
+    this.replaceUserAttachments(nearest, attachments);
+    return true;
+  }
+
   appendCommentary(text: string, createdAt?: string): HTMLElement {
     this.clearLanding();
     const article = document.createElement("article");

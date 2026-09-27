@@ -34,6 +34,7 @@ function apiMock() {
     if (path === "/api/v1/management/users") return { data: [ada, grace] };
     if (path.endsWith("/access")) { const user = path.includes("user-2") ? grace : ada; return { data: { user, devices: user === grace ? [{ id: "key-1", name: "Laptop" }] : [], routeIds: ["audio"], quota, currentDeviceId: "admin-key" } }; }
     if (path === "/api/v1/management/hosting/users" && method === "POST") return { data: { user: { id: "user-3", displayName: "Linus" } } };
+    if (path === "/api/v1/management/users/user-2/web-invites" && method === "POST") return { data: { url: "https://fitz.example.test/renderer/index.html#invite=secret", expiresAt: new Date(Date.now() + 60_000).toISOString() } };
     if (path === "/api/v1/management/devices/key-1/rotate" && method === "POST") return { data: { token: "fitz_rotated_456" } };
     if (path === "/api/v1/management/tool-policies") return { data: [] };
     if (path === "/api/v1/management/audit-events?limit=50") return { data: [] };
@@ -72,7 +73,19 @@ describe("AdministrationPageController", () => {
     page.createUserName.value = "Linus";
     page.createUserForm.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
     await vi.waitFor(() => expect(api).toHaveBeenCalledWith("/api/v1/management/hosting/users", "POST", { displayName: "Linus" }));
-    await vi.waitFor(() => expect(showStatus).toHaveBeenCalledWith("User added. Add API keys from their user row.", "success"));
+    await vi.waitFor(() => expect(showStatus).toHaveBeenCalledWith("User added. Create a web invite or issue an API key from their row.", "success"));
+  });
+
+  it("creates a shareable invite only for an active consumer", async () => {
+    const { controller, page, api, bridge } = setup(); await controller.load();
+    const people = page.adminUsers.querySelectorAll<HTMLDetailsElement>(".admin-user");
+    expect(people[0]!.textContent).not.toContain("Create web invite");
+    const invite = [...people[1]!.querySelectorAll("button")].find((button) => button.textContent === "Create web invite")!;
+    invite.click();
+    await vi.waitFor(() => expect(api).toHaveBeenCalledWith("/api/v1/management/users/user-2/web-invites", "POST", {}));
+    const copy = [...people[1]!.querySelectorAll("button")].find((button) => button.textContent === "Copy link")!;
+    copy.click();
+    expect(bridge.copyText).toHaveBeenCalledWith("https://fitz.example.test/renderer/index.html#invite=secret");
   });
 
   it("does not load usage or render a time-of-day chart when a person is expanded", async () => {

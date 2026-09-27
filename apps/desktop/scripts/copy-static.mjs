@@ -1,6 +1,7 @@
 import { cpSync, existsSync, mkdirSync, readFileSync } from "node:fs";
 import { build } from "esbuild";
 import { fileURLToPath } from "node:url";
+import { Script } from "node:vm";
 await build({ entryPoints: [fileURLToPath(new URL("../src/preload.ts", import.meta.url))], outfile: fileURLToPath(new URL("../dist/preload.cjs", import.meta.url)), bundle: true, platform: "node", format: "cjs", external: ["electron"], sourcemap: true });
 await build({ entryPoints: [fileURLToPath(new URL("../src/renderer.ts", import.meta.url))], outfile: fileURLToPath(new URL("../dist/renderer.js", import.meta.url)), bundle: true, platform: "browser", format: "esm", sourcemap: true });
 mkdirSync(new URL("../dist/renderer/", import.meta.url), { recursive: true });
@@ -20,10 +21,13 @@ mkdirSync(new URL("../dist/ui/layout/", import.meta.url), { recursive: true });
 mkdirSync(new URL("../dist/ui/catalog/", import.meta.url), { recursive: true });
 cpSync(new URL("../src/renderer/index.html", import.meta.url), new URL("../dist/renderer/index.html", import.meta.url));
 cpSync(new URL("../src/renderer/styles.css", import.meta.url), new URL("../dist/renderer/styles.css", import.meta.url));
+new Script(readFileSync(new URL("../src/renderer/web-bridge.js", import.meta.url), "utf8"), { filename: "web-bridge.js" });
+cpSync(new URL("../src/renderer/web-bridge.js", import.meta.url), new URL("../dist/renderer/web-bridge.js", import.meta.url));
 cpSync(new URL("../src/ui/theme/tokens.css", import.meta.url), new URL("../dist/ui/theme/tokens.css", import.meta.url));
 cpSync(new URL("../src/ui/primitives/scroll-surface.css", import.meta.url), new URL("../dist/ui/primitives/scroll-surface.css", import.meta.url));
 cpSync(new URL("../src/ui/primitives/overlay-host.css", import.meta.url), new URL("../dist/ui/primitives/overlay-host.css", import.meta.url));
 cpSync(new URL("../src/ui/primitives/action-menu.css", import.meta.url), new URL("../dist/ui/primitives/action-menu.css", import.meta.url));
+cpSync(new URL("../src/ui/primitives/action-status.css", import.meta.url), new URL("../dist/ui/primitives/action-status.css", import.meta.url));
 cpSync(new URL("../src/ui/chat/message-actions.css", import.meta.url), new URL("../dist/ui/chat/message-actions.css", import.meta.url));
 cpSync(new URL("../src/ui/chat/activity-timeline.css", import.meta.url), new URL("../dist/ui/chat/activity-timeline.css", import.meta.url));
 cpSync(new URL("../src/ui/chat/agent-plan-panel.css", import.meta.url), new URL("../dist/ui/chat/agent-plan-panel.css", import.meta.url));
@@ -53,4 +57,8 @@ const shellStyles = readFileSync(new URL("../dist/renderer/styles.css", import.m
 for (const match of shellStyles.matchAll(/@import\s+"([^"]+)"/g)) {
   const target = new URL(match[1], new URL("../dist/renderer/styles.css", import.meta.url));
   if (!existsSync(target)) throw new Error(`styles.css imports ${match[1]}, but ${fileURLToPath(target)} was not copied into dist`);
+  const source = new URL(match[1], new URL("../src/renderer/styles.css", import.meta.url));
+  if (readFileSync(source, "utf8") !== readFileSync(target, "utf8")) {
+    throw new Error(`styles.css imports ${match[1]}, but ${fileURLToPath(target)} is stale`);
+  }
 }

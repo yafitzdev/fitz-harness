@@ -34,6 +34,7 @@
 .sidebar-hosting button.is-copied { background: var(--status-success-tint); color: var(--status-success); }
 .sidebar-hosting button.is-copied:hover { background: var(--status-success-tint); }
 .sidebar-hosting button.is-copied:disabled { opacity: 1; }
+.sidebar-hosting button.is-copy-error, .hosting-config-path button.is-copy-error { background: var(--status-danger-tint); color: var(--status-danger-soft); }
 .sidebar-hosting-confirmation { display: grid; gap: 8px; margin: 0 7px 6px; padding: 11px; border: 1px solid var(--border); border-radius: var(--radius-lg); background: var(--grey-200); color: var(--sidebar-text); box-shadow: var(--elevation-stroke), var(--shadow-popover); }
 .sidebar-hosting-confirmation[hidden] { display: none; }
 .sidebar-hosting-confirmation strong { font-size: 12px; }

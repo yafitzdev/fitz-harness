@@ -102,6 +102,7 @@ export class InspectorPanel {
     });
     const artifactsTab = peerTabButton("Artifacts");
     const browserTab = peerTabButton("Browser");
+    browserTab.classList.add("inspector-browser-tab");
     tabBar.append(artifactsTab, browserTab);
     // Mount into the workspace header; CSS anchors the bar to the inspector
     // panel's left edge, so it stays out of the header's flex flow.
@@ -507,6 +508,9 @@ function peerTabButton(label: string): HTMLButtonElement {
   button.className = "inspector-peer-tab";
   button.setAttribute("role", "tab");
   button.setAttribute("aria-label", label);
-  button.append(document.createTextNode(label));
+  button.title = label;
+  const name = document.createElement("span");
+  name.textContent = label;
+  button.append(name);
   return button;
 }

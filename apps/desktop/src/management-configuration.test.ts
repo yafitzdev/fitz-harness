@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { parseManagementConfiguration, parseManagementRoute } from "./management-configuration.js";
+import { parseManagementConfiguration, parseManagementRoute, parsePublicConfiguration } from "./management-configuration.js";
 
 function snapshot(overrides: Record<string, unknown> = {}): Record<string, unknown> {
   return {
@@ -46,5 +46,17 @@ describe("parseManagementConfiguration", () => {
     expect(parseManagementRoute({ id: "default", displayName: "Local", recipeId: "local-model", enabled: true })).toMatchObject({ id: "default" });
     expect(() => parseManagementRoute({ id: "default", displayName: "Local", recipeId: "local-model", enabled: "yes" })).toThrow("route is invalid");
     expect(() => parseManagementRoute({ id: "default", displayName: "Local", recipeId: "local-model", enabled: true, kind: "unknown" })).toThrow("route kind is invalid");
+  });
+
+  it("adapts the consumer configuration without requiring admin-only host state", () => {
+    const publicValue = {
+      hostName: "Fitz", isAdministrator: false,
+      chatDefaults: { route: "default", effort: "normal" },
+      agentTopologies: {}, routes: [], recipes: [], cloudRoutes: {},
+    };
+    const parsed = parsePublicConfiguration(publicValue);
+    expect(parsed.isAdministrator).toBe(false);
+    expect(parsed.engineRoot).toBe("");
+    expect(parsed.routes).toEqual([]);
   });
 });

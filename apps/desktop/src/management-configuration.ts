@@ -80,6 +80,23 @@ export function parseManagementConfiguration(value: unknown): ManagementConfigur
   };
 }
 
+/** The consumer endpoint deliberately omits host-internal engine and filesystem
+ * state. Adapt only its public fields for the shared chat/connection UI. */
+export function parsePublicConfiguration(value: unknown): ManagementConfiguration {
+  if (!isRecord(value)) throw invalidConfiguration("public response is not an object");
+  return parseManagementConfiguration({
+    ...value,
+    engine: { state: "UNLOADED", activeLeases: 0 },
+    residency: {},
+    queueDepth: 0,
+    resources: {},
+    engines: [],
+    engineRoot: "",
+    engineFolders: [],
+    speculativeDrafters: [],
+  });
+}
+
 export function parseManagementRoute(value: unknown): Route {
   if (!isRecord(value) || typeof value.id !== "string" || typeof value.displayName !== "string"
     || typeof value.recipeId !== "string" || typeof value.enabled !== "boolean") {

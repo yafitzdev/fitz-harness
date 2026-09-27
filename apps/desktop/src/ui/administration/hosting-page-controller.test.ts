@@ -75,10 +75,12 @@ describe("HostingPageController", () => {
       const online = { ...status, enabled: true, online: true, publicUrl: "https://yan.example.ts.net", tailscale: { ...status.tailscale, enabled: true } };
       const api = vi.fn(async (path: string) => path.endsWith("/hosting") ? { data: online } : { data: configuration });
       const copyText = vi.fn(async () => undefined);
-      const controller = new HostingPageController(view, { api: createHostingPageClient(api), copyText, showStatus: vi.fn(), errorMessage: String });
+      const showStatus = vi.fn();
+      const controller = new HostingPageController(view, { api: createHostingPageClient(api), copyText, showStatus, errorMessage: String });
       await controller.load();
       view.copyUrl.click();
       await vi.waitFor(() => expect(copyText).toHaveBeenCalledWith("https://yan.example.ts.net"));
+      expect(showStatus).not.toHaveBeenCalled();
       expect(view.copyUrl.textContent).toBe("✓ Copied");
       expect(view.copyUrl.classList.contains("is-copied")).toBe(true);
       expect(view.copyUrl.disabled).toBe(true);
@@ -89,5 +91,63 @@ describe("HostingPageController", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it("refreshes stale hosting status and copies the live Tailscale URL", async () => {
+    const view = elements();
+    const online = { ...status, enabled: true, online: true, tailscale: { ...status.tailscale, enabled: true, publicUrl: "https://yan.example.ts.net" } };
+    let statusCalls = 0;
+    const api = vi.fn(async (path: string) => {
+      if (path.endsWith("/hosting")) return { data: statusCalls++ === 0 ? status : online };
+      return { data: configuration };
+    });
+    const copyText = vi.fn(async () => undefined);
+    const controller = new HostingPageController(view, { api: createHostingPageClient(api), copyText, showStatus: vi.fn(), errorMessage: String });
+    await controller.load();
+
+    expect(view.copyUrl.disabled).toBe(false);
+    view.copyUrl.click();
+
+    await vi.waitFor(() => expect(copyText).toHaveBeenCalledWith("https://yan.example.ts.net"));
+  });
+
+  it("shows a local button error when the hosting URL is unavailable", async () => {
+    vi.useFakeTimers();
+    try {
+    const view = elements();
+    const unavailable = { ...status, message: "Tailscale is not running" };
+    const api = vi.fn(async (path: string) => path.endsWith("/hosting") ? { data: unavailable } : { data: configuration });
+    const showStatus = vi.fn();
+    const controller = new HostingPageController(view, { api: createHostingPageClient(api), copyText: vi.fn(async () => undefined), showStatus, errorMessage: String });
+    await controller.load();
+
+    view.copyUrl.click();
+
+    await vi.waitFor(() => expect(view.copyUrl.textContent).toBe("Unavailable"));
+    expect(view.copyUrl.title).toBe("Tailscale is not running");
+    expect(view.copyUrl.classList.contains("is-copy-error")).toBe(true);
+    expect(showStatus).not.toHaveBeenCalled();
+    expect(view.copyUrl.disabled).toBe(false);
+    } finally { vi.useRealTimers(); }
+  });
+
+  it("shows clipboard failures on the copy button without a global toast", async () => {
+    vi.useFakeTimers();
+    try {
+    const view = elements();
+    const online = { ...status, enabled: true, online: true, publicUrl: "https://yan.example.ts.net", tailscale: { ...status.tailscale, enabled: true } };
+    const api = vi.fn(async (path: string) => path.endsWith("/hosting") ? { data: online } : { data: configuration });
+    const showStatus = vi.fn();
+    const controller = new HostingPageController(view, { api: createHostingPageClient(api), copyText: vi.fn(async () => { throw new Error("clipboard unavailable"); }), showStatus, errorMessage: (error) => error instanceof Error ? error.message : String(error) });
+    await controller.load();
+
+    view.copyUrl.click();
+
+    await vi.waitFor(() => expect(view.copyUrl.textContent).toBe("Copy failed"));
+    expect(view.copyUrl.title).toBe("clipboard unavailable");
+    expect(view.copyUrl.classList.contains("is-copy-error")).toBe(true);
+    expect(showStatus).not.toHaveBeenCalled();
+    expect(view.copyUrl.disabled).toBe(false);
+    } finally { vi.useRealTimers(); }
   });
 });

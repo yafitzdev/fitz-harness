@@ -78,7 +78,8 @@ export class HostingPageController {
   #status: HostingStatus | undefined;
   #configuration: Json | undefined;
   #configDirty = false;
-  #copiedFlash: ReturnType<typeof setTimeout> | undefined;
+  #copyFlash: ReturnType<typeof setTimeout> | undefined;
+  #copyingUrl = false;
 
   constructor(elements: HostingPageElements, options: HostingPageOptions) {
     this.#elements = elements;
@@ -88,8 +89,8 @@ export class HostingPageController {
     elements.confirmEnable.addEventListener("click", () => void this.#confirmEnable());
     elements.startAtLogin.addEventListener("change", () => void this.#toggleStartup());
     elements.repair.addEventListener("click", () => void this.#repair());
-    elements.copyUrl.addEventListener("click", () => void this.#copy(this.#status?.publicUrl, "Hosting URL copied", elements.copyUrl));
-    elements.copyConfigPath.addEventListener("click", () => void this.#copy(this.#status?.configPath, "Configuration path copied"));
+    elements.copyUrl.addEventListener("click", () => void this.#copyHostingUrl());
+    elements.copyConfigPath.addEventListener("click", () => void this.#copy(this.#status?.configPath, elements.copyConfigPath));
     elements.reloadConfig.addEventListener("click", () => void this.load(true));
     elements.validateConfig.addEventListener("click", () => void this.#validate());
     elements.saveConfig.addEventListener("click", () => void this.#save());
@@ -123,7 +124,7 @@ export class HostingPageController {
     if (this.#elements.stateLabel) this.#elements.stateLabel.textContent = status.online ? "Online" : status.enabled ? "Needs attention" : "Off";
     if (this.#elements.stateMessage) this.#elements.stateMessage.textContent = status.online ? "Friends can connect with the URL and their API key." : status.message ?? (status.enabled ? "The public endpoint is not reachable." : "Remote connections are disabled.");
     if (this.#elements.publicUrl) this.#elements.publicUrl.textContent = status.publicUrl ?? "Not available yet";
-    this.#elements.copyUrl.disabled = !status.publicUrl;
+    this.#elements.copyUrl.disabled = this.#copyingUrl || this.#elements.copyUrl.classList.contains("is-copied");
     this.#elements.repair.disabled = !status.enabled || status.restartRequired === true;
     this.#elements.startAtLogin.checked = status.startup?.configured === true || this.#configuration?.hosting?.startAtLogin === true;
     this.#elements.startAtLogin.disabled = status.startup?.available !== true;
@@ -229,22 +230,75 @@ export class HostingPageController {
 
   #parseEditor(): Json { const value = JSON.parse(this.#elements.configJson.value) as unknown; if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("Configuration must be a JSON object"); return value as Json; }
   async #statusFromApi(): Promise<HostingStatus> { return this.#options.api.status(); }
-  async #copy(value: unknown, message: string, button?: HTMLButtonElement): Promise<void> { if (typeof value !== "string" || !value) return; await this.#options.copyText(value); this.#options.showStatus(message, "success"); if (button) this.#flashCopied(button); }
+  async #copyHostingUrl(): Promise<void> {
+    if (this.#copyingUrl) return;
+    this.#copyingUrl = true;
+    this.#elements.copyUrl.disabled = true;
+    try {
+      let status = this.#status;
+      let publicUrl = hostingPublicUrl(status);
+      if (!publicUrl) {
+        status = await this.#options.api.status();
+        this.render(status);
+        publicUrl = hostingPublicUrl(status);
+      }
+      if (!publicUrl) {
+        this.#flashCopyError(this.#elements.copyUrl, "Unavailable", status?.message ?? "No public hosting URL is available. Enable hosting and make sure Tailscale is running.");
+        return;
+      }
+      await this.#copy(publicUrl, this.#elements.copyUrl);
+    } catch (error) {
+      this.#flashCopyError(this.#elements.copyUrl, "Unavailable", this.#options.errorMessage(error));
+    } finally {
+      this.#copyingUrl = false;
+      if (!this.#elements.copyUrl.classList.contains("is-copied")) this.#elements.copyUrl.disabled = false;
+    }
+  }
+  async #copy(value: unknown, button: HTMLButtonElement): Promise<void> {
+    if (typeof value !== "string" || !value.trim()) return;
+    try {
+      await this.#options.copyText(value);
+      this.#flashCopied(button);
+    } catch (error) {
+      this.#flashCopyError(button, "Copy failed", this.#options.errorMessage(error));
+    }
+  }
   /** Brief in-button checkmark so the user can confirm the copy succeeded. */
   #flashCopied(button: HTMLButtonElement): void {
-    if (this.#copiedFlash !== undefined) clearTimeout(this.#copiedFlash);
+    if (this.#copyFlash !== undefined) clearTimeout(this.#copyFlash);
     const original = button.textContent ?? "Copy URL";
     button.textContent = "✓ Copied";
+    button.title = "Copied";
     button.classList.add("is-copied");
+    button.classList.remove("is-copy-error");
     button.disabled = true;
-    this.#copiedFlash = setTimeout(() => {
-      this.#copiedFlash = undefined;
+    this.#scheduleCopyRestore(button, original, 1400);
+  }
+  #flashCopyError(button: HTMLButtonElement, label: string, detail: string): void {
+    if (this.#copyFlash !== undefined) clearTimeout(this.#copyFlash);
+    const original = button.textContent ?? "Copy URL";
+    button.textContent = label;
+    button.title = detail;
+    button.classList.remove("is-copied");
+    button.classList.add("is-copy-error");
+    button.disabled = false;
+    this.#scheduleCopyRestore(button, original, 2200);
+  }
+  #scheduleCopyRestore(button: HTMLButtonElement, original: string, milliseconds: number): void {
+    this.#copyFlash = setTimeout(() => {
+      this.#copyFlash = undefined;
       button.textContent = original;
-      button.classList.remove("is-copied");
-      button.disabled = !this.#status?.publicUrl;
-    }, 1400);
+      button.title = button === this.#elements.copyUrl ? "Copy public server URL" : "";
+      button.classList.remove("is-copied", "is-copy-error");
+      button.disabled = button === this.#elements.copyConfigPath ? !this.#status?.configPath : false;
+    }, milliseconds);
   }
   #renderCards(target: HTMLElement, values: Array<[string, string]>): void { target.replaceChildren(...values.map(([label, value]) => { const card = document.createElement("div"); card.append(Object.assign(document.createElement("small"), { textContent: label }), Object.assign(document.createElement("strong"), { textContent: value })); return card; })); }
+}
+
+function hostingPublicUrl(status: HostingStatus | undefined): string | undefined {
+  const value = status?.publicUrl ?? status?.tailscale.publicUrl;
+  return typeof value === "string" && value.trim() ? value.trim() : undefined;
 }
 
 function parseEnvelope<T>(value: unknown, parse: (value: unknown) => T): T {

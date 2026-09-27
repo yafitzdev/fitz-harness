@@ -17,6 +17,7 @@ import { ConversationContextController } from "./ui/chat/conversation-context.js
 import { ConversationSessionController } from "./ui/chat/conversation-session.js";
 import { querySessionTranscript } from "./ui/chat/session-query-client.js";
 import { PromptSubmissionController } from "./ui/chat/prompt-submission.js";
+import { ExecutionIntentClient } from "./ui/chat/execution-intent-client.js";
 import { SessionMessageQueue } from "./ui/chat/session-message-queue.js";
 import { serializeComposerReferences } from "./ui/chat/composer-references.js";
 import { MediaCreationForm } from "./ui/chat/media-creation-form.js";
@@ -50,8 +51,9 @@ import { WorkQueueController } from "./ui/queue/work-queue.js";
 import { ArtifactController } from "./ui/artifacts/artifact-controller.js";
 import { assertHostContract, HostRequestError } from "./client-error.js";
 import { HostApiClient } from "./host-api-client.js";
-import { parseManagementConfiguration, parseManagementRoute, type ChatDefaults, type ManagementConfiguration } from "./management-configuration.js";
-import type { ChatContentDocument, EditedUserTurn, EditUserTurnRequest, RegenerateAssistantTurnRequest, RegeneratedAssistantTurn } from "@fitz/protocol";
+import { parseManagementConfiguration, parseManagementRoute, parsePublicConfiguration, type ChatDefaults, type ManagementConfiguration } from "./management-configuration.js";
+import type { ChatContentDocument, EditedUserTurn, EditUserTurnRequest, RegenerateAssistantTurnRequest, RegeneratedAssistantTurn, MediaPromptProposal } from "@fitz/protocol";
+import { DEFAULT_EXECUTION_RESIDENCY_POLICY } from "@fitz/protocol";
 
 type Json = Record<string, any>;
 type ApiData<T> = { data: T };
@@ -61,6 +63,7 @@ suppressNativeTooltips();
 let queueRefreshTimer: ReturnType<typeof setTimeout> | undefined;
 let sidebarActivity: SidebarActivityController | undefined;
 let currentUserId: string | undefined;
+let currentIsAdministrator = false;
 let managementConfiguration: ManagementConfiguration | undefined;
 let initialNavigationPending = true;
 let workspaceBootstrap: LocalHostBootstrapController;
@@ -157,6 +160,10 @@ let adaptiveWorkspace: AdaptiveWorkspace | undefined;
 let inAppBrowser!: InAppBrowser;
 let closeBrowserPreview = (): void => {};
 let syncBrowserPreview = (): void => {};
+const executionIntents = new ExecutionIntentClient({
+  api,
+  sessionId: () => projects.currentSessionId,
+});
 let sessionMessageQueue: SessionMessageQueue | undefined;
 const sidebarPane = new ResizablePane({
   divider: sidebarResizer, storageKey: "fitz-sidebar-width", defaultValue: 254, minimum: 240, maximum: 520,
@@ -198,10 +205,23 @@ const composer = new Composer({
       void mediaJobs.cancelActive().catch((error) => showStatus(errorMessage(error), "error"));
     } else return sendPrompt(submission);
   },
+  onIntentChange: (intent) => {
+    executionIntents.setForeground(intent ? {
+      type: DEFAULT_EXECUTION_RESIDENCY_POLICY.mediaCommand.intentType,
+      payload: { modality: intent.modality, routeId: intent.modality },
+      priority: DEFAULT_EXECUTION_RESIDENCY_POLICY.mediaCommand.priority,
+      ttlMs: DEFAULT_EXECUTION_RESIDENCY_POLICY.intents.mediaTtlMs,
+    } : undefined);
+  },
   onInput: (text) => {
     conversationContext.refresh();
     refreshComposerState();
-    agentRuns.scheduleWarmup(text, composer.controls.routeId);
+    if (composer.submission.mediaCommand) {
+      executionIntents.cancelPendingPreparation();
+      agentRuns.resetWarmup();
+    } else {
+      executionIntents.scheduleChat(text, composer.controls.routeId);
+    }
   },
   onValueChange: () => { conversationContext.refresh(); refreshComposerState(); },
   onAttach: () => artifactController.choose(),
@@ -386,18 +406,25 @@ configureChatContentRuntime({
 });
 const mediaJobFeed = new MediaJobFeed({
   messages,
-  appendWork: (row, createdAt) => activityTimeline.appendWork(row, createdAt),
   finishWork: (completedAt) => activityTimeline.finishWork(completedAt),
   appendAssistant: (text, createdAt) => conversationMessages.appendDetached("assistant", text, createdAt),
   openArtifact: (artifact) => inspectorPanel.previewArtifact(artifact),
+  downloadArtifact: async (artifact) => window.fitz.saveArtifact({ artifactId: String(artifact.id ?? ""), name: String(artifact.name ?? "media") }),
   retry: async (job) => (await api(`/api/v1/media/jobs/${encodeURIComponent(job.id)}/retry`, "POST")).data as MediaJobSummary,
-  editImage: async (job, prompt) => {
-    const response = await api(`/api/v1/media/jobs/${encodeURIComponent(job.id)}/edits`, "POST", { prompt });
+  editImage: async (job, prompt, promptProvenance) => {
+    const response = await api(`/api/v1/media/jobs/${encodeURIComponent(job.id)}/edits`, "POST", { prompt, ...(promptProvenance ? { promptProvenance } : {}) });
     return response.data as MediaJobSummary;
   },
-  animateImage: async (job, prompt) => {
-    const response = await api(`/api/v1/media/jobs/${encodeURIComponent(job.id)}/animations`, "POST", { prompt });
+  animateImage: async (job, prompt, promptProvenance) => {
+    const response = await api(`/api/v1/media/jobs/${encodeURIComponent(job.id)}/animations`, "POST", { prompt, ...(promptProvenance ? { promptProvenance } : {}) });
     return response.data as MediaJobSummary;
+  },
+  requestProposal: async ({ modality, operation, prompt, refs }, signal) => {
+    if (signal?.aborted) return undefined;
+    try {
+      const response = await api("/api/v1/media/prompt-proposals", "POST", { modality, operation, prompt, refs });
+      return signal?.aborted ? undefined : (response.data as MediaPromptProposal | undefined);
+    } catch { return undefined; }
   },
   watch: (jobId) => mediaJobs.watch(jobId),
   showStatus,
@@ -455,6 +482,8 @@ const agentRuns = new AgentRunController({
   onRunSettled: async () => { await loadManagementConfiguration(false); },
   onIdle: () => sessionMessageQueue?.dispatchNext(),
   refreshAssistantPerformance: (runId) => assistantPerformance.refresh(runId),
+  applyAssistantPerformance: (runId, usage) => assistantPerformance.recordFromEvent(runId, usage),
+  isSessionCurrent: (sessionId) => projects.currentSessionId === sessionId,
   showRecovery: (run) => { runRecovery.show(run); },
   onMediaJobSubmitted: (jobId, toolName) => {
     const modality = toolName === "generate_image" ? "image" : toolName === "generate_audio" ? "audio" : "video";
@@ -482,15 +511,26 @@ const promptSubmission = new PromptSubmissionController({
   }),
   ensureSession: (title, routeId) => conversationSessions.ensurePromptSession(title, routeId),
   openNewChat,
-  clearDraft: () => composer.clearDraft(),
+  clearDraft: (options) => composer.clearDraft(options),
   setDraft: (value) => composer.setDraft(value),
   resetWarmup: () => agentRuns.resetWarmup(),
+  activeIntentId: () => executionIntents.activeId,
+  waitForIntent: (intentId) => executionIntents.waitForDeclaration(intentId),
+  retireIntent: (intentId) => executionIntents.retire(intentId),
+  releaseIntent: (intentId) => executionIntents.release(intentId),
   uploadAttachment: uploadChatAttachment,
   discardUploadedAttachment: (sessionId, artifactId) => artifactController.discardUpload(sessionId, artifactId),
   clearLanding: () => { if (messages.querySelector(".landing, .new-chat-landing")) messages.replaceChildren(); },
-  appendUser: (content, attachments) => { appendMessage("user", content, undefined, undefined, attachments); },
-  persistUserMessage: async (sessionId, content, clientMessageId) => {
-    await api(`/api/v1/sessions/${sessionId}/messages`, "POST", { text: content, clientMessageId });
+  appendUser: (content, attachments) => appendMessage("user", content, undefined, undefined, attachments),
+  replaceUserAttachments: (message, attachments) => {
+    const article = message.closest<HTMLElement>("article.message.user") ?? message;
+    conversationMessages.replaceUserAttachments(article, attachments);
+  },
+  persistUserMessage: async (sessionId, content, clientMessageId, attachmentIds, includeRecentImageResult) => {
+    const response = await api(`/api/v1/sessions/${sessionId}/messages`, "POST", { text: content, clientMessageId, ...(attachmentIds?.length ? { attachmentIds } : {}), ...(includeRecentImageResult ? { includeRecentImageResult: true } : {}) });
+    const messageId = response.data?.id;
+    if (typeof messageId !== "string" || !messageId) throw new Error("The host did not return a saved message id");
+    return messageId;
   },
   appendSteer: (content) => activityTimeline.appendSteer(content),
   pushHistory: (content) => composer.pushHistory(content),
@@ -498,7 +538,7 @@ const promptSubmission = new PromptSubmissionController({
   refreshContext: () => conversationContext.refresh(),
   refreshControls: refreshComposerState,
   runId: () => agentRuns.runId,
-  submitMedia: async ({ routeId, clientRequestId, modality, operation, prompt, sessionId, size, seed, negativePrompt, lyrics, durationSeconds, fps, refs }) => {
+  submitMedia: async ({ routeId, clientRequestId, modality, operation, prompt, sessionId, size, seed, negativePrompt, lyrics, durationSeconds, fps, refs, executionIntentId, promptProvenance }) => {
     const response = await api("/api/v1/media/jobs", "POST", {
       routeId,
       clientRequestId,
@@ -515,15 +555,25 @@ const promptSubmission = new PromptSubmissionController({
         ...(refs && refs.length > 0 ? { refs } : {}),
       },
       sessionId,
+      ...(executionIntentId ? { executionIntentId } : {}),
+      ...(promptProvenance ? { promptProvenance } : {}),
     });
     return response.data as { id: string };
+  },
+  requestMediaPromptProposal: async ({ modality, operation, prompt, refs }, signal) => {
+    try {
+      if (signal?.aborted) return undefined;
+      const response = await api("/api/v1/media/prompt-proposals", "POST", { modality, ...(operation ? { operation } : {}), prompt, ...(refs.length ? { refs } : {}) });
+      if (signal?.aborted) return undefined;
+      return (response.data ?? undefined) as MediaPromptProposal | undefined;
+    } catch { return undefined; }
   },
   onMediaJobSubmitted: (jobId, modality) => {
     mediaJobFeed.render({ id: jobId, modality, status: "queued" });
     mediaJobs.watch(jobId);
   },
-  showMediaCreation: ({ modality, prompt, refs, submit }) => {
-    mediaCreationForm.show({ modality, prompt, refs, onCreate: submit });
+  showMediaCreation: ({ modality, operation, prompt, refs, referenceNames, requestProposal, submit, onCancel }) => {
+    mediaCreationForm.show({ modality, ...(operation ? { operation } : {}), prompt, refs, ...(referenceNames ? { referenceNames } : {}), ...(requestProposal ? { requestProposal } : {}), onCreate: submit, ...(onCancel ? { onCancel } : {}) });
   },
   startRun: (request, onAccepted) => agentRuns.start(request, () => { if (projects.currentSessionId === request.sessionId) runRecovery.clear(); onAccepted(); }),
   steerRun: (content) => agentRuns.steer(content),
@@ -631,7 +681,7 @@ const modelsPageController = new ModelsPageController({
   errorMessage,
 });
 const messageActions = new MessageActions({
-  canEdit: () => !agentRuns.active,
+  canEdit: () => !agentRuns.active && !promptSubmission.admitting,
   onEditBlocked: () => showStatus("Wait for the current response before editing a message.", "error"),
   copyText: (text) => window.fitz.copyText(text),
   resend: (submission, article, originalText) => editUserMessage(submission, article, originalText),
@@ -704,7 +754,7 @@ const administrationPageController = new AdministrationPageController({
 }, {
   api,
   bridge: window.fitz,
-  isAdministrator: () => true,
+  isAdministrator: () => currentIsAdministrator,
   currentUserId: () => currentUserId,
   showStatus,
   errorMessage,
@@ -814,6 +864,9 @@ const conversationSessions = new ConversationSessionController({
     failureMessage: (jobId, fallback) => mediaJobs.failureMessage(jobId, fallback),
   },
   mediaFeed: { reset: () => mediaJobFeed.reset(), render: (job, failure, artifact) => mediaJobFeed.render(job, failure, artifact) },
+  restoreMediaPromptReferences: (modality, enqueuedAt, attachments) => {
+    conversationMessages.restoreLegacyMediaReferences(modality, enqueuedAt, attachments);
+  },
   activity: {
     appendApproval: (approval) => activityTimeline.appendApproval(approval),
     finishWork: (completedAt, placement) => activityTimeline.finishWork(completedAt, placement),
@@ -828,6 +881,7 @@ const conversationSessions = new ConversationSessionController({
   prepareNewChat: () => connectionWorkspace.setConfiguration(managementConfiguration),
   refreshControls: refreshComposerState,
   resetWarmup: () => agentRuns.resetWarmup(),
+  resetIntent: () => executionIntents.reset(),
   remember: (location) => appNavigation.remember(location),
   loadingMessage,
   appendSystem: appendSystemOrReconnect,
@@ -835,6 +889,7 @@ const conversationSessions = new ConversationSessionController({
 });
 const appNavigation = new AppNavigationController({
   blocked: () => agentRuns.active,
+  canOpenView: (view) => currentIsAdministrator || view === "connections",
   closePopovers,
   closeInspector: () => { inAppBrowser.close(); inspectorPanel.close(); },
   closeEditors: () => {
@@ -918,7 +973,10 @@ inspectorArtifacts.addEventListener("click", () => inspectorPanel.toggle());
 window.addEventListener("fitz:open-resource", (event) => {
   const reference = (event as CustomEvent<{ reference?: string }>).detail?.reference;
   if (!reference) return;
-  if (/^https?:\/\//i.test(reference)) { inspectorPanel.showBrowser(); void inAppBrowser.open(reference); }
+  if (/^https?:\/\//i.test(reference)) {
+    if (document.documentElement.classList.contains("web-app")) void window.fitz.openExternal(reference);
+    else { inspectorPanel.showBrowser(); void inAppBrowser.open(reference); }
+  }
   else void inspectorPanel.inspect(reference);
 });
 element("context-add").addEventListener("click", () => artifactController.choose());
@@ -932,6 +990,9 @@ async function loadLocalWorkspace(): Promise<void> {
   const health = await api("/health");
   assertHostContract(health);
   const identity = await api("/api/v1/me");
+  currentIsAdministrator = identity.data?.authMode === "disabled" || identity.data?.user?.role === "administrator";
+  appNavigation.applyAvailability();
+  element("new-project").hidden = !currentIsAdministrator;
   await connectionWorkspace.sync(false);
   currentUserId = identity.data?.user?.id;
   engineState.textContent = health.engine?.state ?? "UNLOADED";
@@ -945,7 +1006,7 @@ async function loadLocalWorkspace(): Promise<void> {
   }
   await loadManagementConfiguration(false);
   // The hosting switch now lives in the sidebar, so refresh its state on boot.
-  void hostingPageController.load();
+  if (currentIsAdministrator) void hostingPageController.load();
 }
 
 function reflectLocalHostState(snapshot: LocalHostBootstrapSnapshot): void {
@@ -1005,6 +1066,8 @@ function openNewChat(): void { conversationSessions.beginNewChat(false); }
 function openNewChatForProject(id: string): void { conversationSessions.openNewChatForProject(id); }
 
 function showNewChatLanding(): void {
+  executionIntents.reset();
+  mediaCreationForm.dismiss();
   conversationLanding.showNewChat();
 }
 
@@ -1030,7 +1093,9 @@ function setConversationInert(inert: boolean): void {
 async function loadManagementConfiguration(renderPage: boolean): Promise<ManagementConfiguration | undefined> {
   try {
     const firstConfiguration = !managementConfiguration;
-    managementConfiguration = parseManagementConfiguration(await hostApi.request<unknown>("/api/v1/management/status"));
+    managementConfiguration = currentIsAdministrator
+      ? parseManagementConfiguration(await hostApi.request<unknown>("/api/v1/management/status"))
+      : parsePublicConfiguration(await hostApi.request<unknown>("/api/v1/configuration"));
     applyChatDefaults(managementConfiguration.chatDefaults);
     conversationContext.refresh();
     connectionWorkspace.setConfiguration(managementConfiguration);
@@ -1084,6 +1149,10 @@ function handleRouteChange(): void {
   routeState.textContent = composer.controls.routeLabel;
   refreshAgentTopology();
   agentRuns.resetWarmup();
+  // Route selection is part of the semantic intent fingerprint. Re-point a
+  // pending preparation immediately even when the draft text itself did not
+  // change.
+  if (!composer.submission.mediaCommand) executionIntents.scheduleChat(composer.value, composer.controls.routeId);
   if (projects.currentSessionId) void updateSessionBinding();
   conversationContext.refresh();
 }
@@ -1113,7 +1182,7 @@ function appendMessage(role: string, text: string, createdAt?: string, runId?: s
   if (role === "assistant" && runId) {
     const article = content.closest<HTMLElement>("article.message");
     if (article) article.dataset.runId = runId;
-    assistantPerformance.track(content, runId, createdAt, metadata?.requestId);
+    assistantPerformance.track(content, runId, createdAt, metadata?.requestId, Boolean(metadata?.id));
   }
   return content;
 }
@@ -1159,7 +1228,7 @@ function chatFileSearchRoots(): string[] {
 }
 
 async function regenerateAssistantResponse(article: HTMLElement): Promise<void> {
-  if (agentRuns.active) { showStatus("Wait for the current response before regenerating.", "error"); return; }
+  if (agentRuns.active || promptSubmission.admitting) { showStatus("Wait for the current response before regenerating.", "error"); return; }
   const mediaJobId = article.dataset.mediaRegenerateJobId;
   if (mediaJobId) { await mediaJobFeed.regenerate(mediaJobId); return; }
   const sessionId = projects.currentSessionId;
@@ -1200,7 +1269,7 @@ async function editUserMessage(submission: EditMessageSubmission, article: HTMLE
   let replacementCommitted = false;
   const sessionId = projects.currentSessionId;
   try {
-    if (agentRuns.active) throw new Error("Wait for the current response before editing a message.");
+    if (agentRuns.active || promptSubmission.admitting) throw new Error("Wait for the current response before editing a message.");
     if (!sessionId) throw new Error("This message is not attached to a session.");
     for (const attachment of submission.newAttachments) {
       uploaded.push(await uploadChatAttachment(sessionId, attachment));
@@ -1229,7 +1298,11 @@ async function editUserMessage(submission: EditMessageSubmission, article: HTMLE
     activityTimeline.clear();
     agentPlanPanel.reset();
     conversationContext.recalibrate(retainedContextTokens);
-    await sendPrompt(submission.text, article, response.data.messageId);
+    // The replacement user turn is durable now. Close its editor while the
+    // engine prepares; the run follows in the background.
+    void sendPrompt(submission.text, article, response.data.messageId).catch((error) => {
+      showStatus(errorMessage(error), "error");
+    });
     if (submission.text) composer.pushHistory(submission.text);
   } catch (error) {
     if (!replacementCommitted && sessionId) await Promise.allSettled(uploaded.map((attachment) => artifactController.discardUpload(sessionId, attachment.id)));

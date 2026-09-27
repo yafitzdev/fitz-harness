@@ -174,6 +174,34 @@ describe("ConversationSessionController", () => {
     expect(options.remember).toHaveBeenCalledWith({ view: "conversation", path: ["session", "session-2"], context: { projectId: "project-1" } });
   });
 
+  it("recovers old prompt references from root media jobs and same-session artifacts", async () => {
+    const { controller, options, setSessionId } = harness();
+    setSessionId("session-refs");
+    const refs = [
+      { id: "photo-1", name: "front.png", kind: "image", mimeType: "image/png", byteSize: 100 },
+      { id: "photo-2", name: "back.png", kind: "image", mimeType: "image/png", byteSize: 200 },
+    ];
+    vi.mocked(options.artifacts.load).mockResolvedValue(refs);
+    const restore = vi.fn();
+    options.restoreMediaPromptReferences = restore;
+    const jobs = [
+      { id: "derived", modality: "image", status: "completed", sourceJobId: "root", enqueuedAt: "2026-09-26T10:02:00.000Z", params: { refs: [{ artifactId: "photo-1" }] } },
+      { id: "missing", modality: "image", status: "completed", enqueuedAt: "2026-09-26T10:01:30.000Z", params: { refs: [{ artifactId: "absent" }] } },
+      { id: "root", modality: "image", status: "completed", enqueuedAt: "2026-09-26T10:01:00.000Z", params: { refs: [{ artifactId: "photo-1" }, { artifactId: "photo-2" }] } },
+    ];
+    vi.mocked(options.api).mockImplementation(async (path) => {
+      if (path.includes("/query?")) return { data: { transcript: [], page: {} } };
+      if (path.endsWith("/agent-run-state")) return { data: { status: "completed" } };
+      if (path.startsWith("/api/v1/media/jobs?")) return { data: jobs };
+      return { data: [] };
+    });
+
+    await controller.selectSession("session-refs");
+
+    expect(restore).toHaveBeenCalledOnce();
+    expect(restore).toHaveBeenCalledWith("image", "2026-09-26T10:01:00.000Z", refs);
+  });
+
   it("removes a restored plan when the session has no active run", async () => {
     const { controller, options, setSessionId } = harness();
     setSessionId("session-done");

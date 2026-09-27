@@ -123,6 +123,9 @@ export class HostSupervisor {
             } : {}),
             FITZ_HOST: "127.0.0.1",
             FITZ_PORT: String(this.#options.origin.port || 8787),
+            ...(embedded && existsSync(join(this.#options.resourcesPath, "app.asar", "dist", "renderer", "index.html"))
+              ? { FITZ_WEB_UI_ROOT: join(this.#options.resourcesPath, "app.asar", "dist") }
+              : {}),
           },
         });
       } finally {

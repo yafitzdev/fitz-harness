@@ -42,6 +42,13 @@ describe("ActivityTimeline", () => {
     }));
   });
 
+  it("shows an example width-by-height format for image size", () => {
+    const { timeline } = setup();
+    const row = timeline.appendApproval({ id: "approval-image", toolName: "generate_image", request: { prompt: "a mountain" }, status: "pending" });
+
+    expect(row.querySelector<HTMLInputElement>('[data-approval-field="size"]')?.placeholder).toBe("1000x1000");
+  });
+
   it("removes hover metadata when a streamed assistant message becomes reasoning", () => {
     const { messages, timeline } = setup();
     const article = document.createElement("article");

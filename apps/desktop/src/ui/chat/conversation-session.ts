@@ -1,5 +1,6 @@
 import { isActiveMediaJobStatus } from "@fitz/protocol";
 import type { MediaJobSummary } from "./media-job-tracker.js";
+import type { MessageAttachment } from "./conversation-message-feed.js";
 import type { AppLocation } from "../navigation/navigation-history.js";
 import { querySessionTranscript } from "./session-query-client.js";
 
@@ -43,6 +44,7 @@ export interface ConversationSessionOptions {
     failureMessage(jobId: string, fallback: string): Promise<string>;
   };
   mediaFeed: { reset(): void; render(job: MediaJobSummary, failure?: string, artifact?: Json): void };
+  restoreMediaPromptReferences?: (modality: MediaJobSummary["modality"], enqueuedAt: string, attachments: readonly MessageAttachment[]) => void;
   activity: { appendApproval(approval: Json): void; finishWork(completedAt?: string, placement?: "next-message"): void };
   artifacts: { load(): Promise<Json[]> };
   showConversation(): void;
@@ -54,6 +56,8 @@ export interface ConversationSessionOptions {
   prepareNewChat(): void;
   refreshControls(): void;
   resetWarmup(): void;
+  /** Cancels any composer intent that belongs to the conversation being left. */
+  resetIntent?: () => void;
   remember(location: AppLocation): void;
   loadingMessage(text: string): HTMLElement;
   appendSystem(message: string): void;
@@ -75,6 +79,7 @@ export class ConversationSessionController {
 
   leaveNewChat(): void {
     if (this.#newChat) this.#newChatGeneration += 1;
+    this.#options.resetIntent?.();
     this.#newChat = false;
     this.#options.workspace.classList.remove("new-chat-open");
     this.#options.composer.exitNewChat();
@@ -88,6 +93,7 @@ export class ConversationSessionController {
     this.#options.showConversation();
     this.#selectionGeneration += 1;
     this.#newChatGeneration += 1;
+    this.#options.resetIntent?.();
     this.#scopeInspector(undefined, true);
     const { projects, sidebar } = this.#options;
     if (projectBound) {
@@ -164,6 +170,7 @@ export class ConversationSessionController {
     const generation = ++this.#selectionGeneration;
     const isCurrent = () => this.#selectionGeneration === generation && this.#options.projects.currentSessionId === sessionId;
     const { runs, assistantPerformance, recovery, mediaJobs, mediaFeed, composer, context, messages } = this.#options;
+    this.#options.resetIntent?.();
     runs.detach();
     assistantPerformance.reset();
     recovery.clear();
@@ -290,6 +297,8 @@ export class ConversationSessionController {
     let hasActiveJob = false;
     for (const job of jobs) {
       if (!isCurrent()) return;
+      const references = legacyMediaJobReferences(job, sessionArtifacts);
+      if (references) this.#options.restoreMediaPromptReferences?.(job.modality, job.enqueuedAt, references);
       const artifact = job.artifactId ? sessionArtifacts.find((item) => item.id === job.artifactId) : undefined;
       if (isActiveMediaJobStatus(job.status)) {
         hasActiveJob = true;
@@ -314,4 +323,24 @@ export class ConversationSessionController {
 
 function staleConversationError(): Error {
   return Object.assign(new Error("Conversation changed while the chat was being created"), { name: "AbortError" });
+}
+
+function legacyMediaJobReferences(job: MediaJobSummary, sessionArtifacts: Json[]): MessageAttachment[] | undefined {
+  if (job.sourceJobId || typeof job.enqueuedAt !== "string" || !Array.isArray(job.params?.refs) || !job.params.refs.length) return undefined;
+  const byId = new Map(sessionArtifacts.map((artifact) => [artifact.id, artifact]));
+  const attachments: MessageAttachment[] = [];
+  for (const reference of job.params.refs) {
+    if (typeof reference?.artifactId !== "string") return undefined;
+    const artifact = byId.get(reference.artifactId);
+    if (!artifact || typeof artifact.id !== "string" || typeof artifact.name !== "string"
+      || typeof artifact.mimeType !== "string" || typeof artifact.kind !== "string") return undefined;
+    attachments.push({
+      id: artifact.id,
+      name: artifact.name,
+      mimeType: artifact.mimeType,
+      kind: artifact.kind,
+      ...(typeof artifact.byteSize === "number" ? { byteSize: artifact.byteSize } : {}),
+    });
+  }
+  return attachments;
 }

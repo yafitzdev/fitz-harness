@@ -1,6 +1,6 @@
 import { reconnectDelay } from "@fitz/connectivity/reconnect";
 import type { ActionFeedback } from "../primitives/action-status.js";
-import type { AgentEffort } from "@fitz/protocol";
+import type { AgentEffort, RequestUsageRecord } from "@fitz/protocol";
 import { AgentEventProjector, type AgentRunActivity, type Json } from "./agent-event-projector.js";
 
 export type { AgentRunActivity } from "./agent-event-projector.js";
@@ -13,6 +13,7 @@ export interface AgentRunRequest {
   sessionId: string;
   accessMode: string;
   clientRequestId?: string;
+  executionIntentId?: string;
   persistedMessageId?: string;
   messages: Array<{ role: string; content: string | Array<{ type: string; text?: string; image_url?: { url: string } }> }>;
 }
@@ -57,6 +58,10 @@ export interface AgentRunControllerOptions {
   onRunSettled?: () => void | Promise<void>;
   onIdle?: () => void;
   refreshAssistantPerformance?: (runId: string) => void | Promise<void>;
+  applyAssistantPerformance?: (runId: string, usage: RequestUsageRecord) => void;
+  /** Whether the chat that owns a settled run is still displayed. This lets
+   * background reconciliation finish after the controller becomes idle. */
+  isSessionCurrent?: (sessionId: string | undefined) => boolean;
   /** Show the same durable continuation boundary used when reopening a chat. */
   showRecovery?: (run: Json) => void;
   /** Start following an asynchronous image/audio/video job submitted by an agent tool. */
@@ -181,6 +186,7 @@ export class AgentRunController {
     this.#options.setEngineState("QUEUED");
     this.#options.refreshControls();
     try {
+      activity = this.#options.activity.appendRun("Preparing model");
       const durableRequest = { ...request, clientRequestId: request.clientRequestId ?? crypto.randomUUID() };
       let response: Json | undefined;
       for (let attempt = 0; attempt < 4; attempt += 1) {
@@ -202,9 +208,7 @@ export class AgentRunController {
       try { onAccepted?.(); }
       catch (error) { this.#options.showStatus(this.#options.errorMessage(error), "error"); }
       if (this.#generation !== generation) return;
-      // Admission commits the user turn before its work group is rendered, so
-      // reasoning always follows the prompt it belongs to in the transcript.
-      activity = this.#options.activity.appendRun("Working");
+      this.#options.activity.setRun(activity, "Working", startedAt);
       this.#runId = acceptedRunId;
       this.#sessionId = request.sessionId;
       this.#starting = false;
@@ -265,6 +269,7 @@ export class AgentRunController {
   }
 
   async #follow(runId: string, activity: HTMLElement, startedAt: number, generation: number): Promise<void> {
+    const sessionId = this.#sessionId;
     let reconnectAttempt = 0;
     let recoverableTermination = false;
     let nextEnginePoll = 0;
@@ -294,8 +299,9 @@ export class AgentRunController {
         return row ? { row, toolName: row.dataset.toolName ?? "tool", input: undefined } : undefined;
       },
       ...(this.#options.onMediaJobSubmitted ? { onMediaJobSubmitted: this.#options.onMediaJobSubmitted } : {}),
+      ...(this.#options.applyAssistantPerformance ? { onFinalUsage: this.#options.applyAssistantPerformance } : {}),
       yieldToPaint: () => this.#yieldToPaint(),
-      isCurrent: () => this.#runId === runId && this.#generation === generation,
+      isCurrent: () => this.#options.isSessionCurrent?.(sessionId) ?? this.#generation === generation,
     });
     const connectEventStream = () => {
       if (!this.#options.subscribeAgentEvents) return;
@@ -354,7 +360,7 @@ export class AgentRunController {
         if (!projector.done && !projector.queued && !projector.hasOpenOutput && (!eventStream || (replay.events?.length ?? 0) === 0) && Date.now() >= nextEnginePoll) {
           nextEnginePoll = Date.now() + 1_000;
           try {
-            const management = await this.#options.api("/api/v1/management/status");
+            const management = await this.#options.api("/health");
             if (this.#runId !== runId || this.#generation !== generation) break;
             const state = String(management.engine?.state ?? "");
             this.#options.setEngineState(state || "WORKING");
@@ -387,11 +393,13 @@ export class AgentRunController {
         }
       }
       if (this.#runId !== runId || this.#generation !== generation) return;
-      // Capability and telemetry refreshes are auxiliary reads. Their failure
-      // must never overwrite a durable completed/interrupted run with "Failed".
-      try { await this.#options.onRunSettled?.(); } catch { /* Refreshed on the next management update. */ }
-      if (this.#runId !== runId || this.#generation !== generation) return;
-      try { await this.#options.refreshAssistantPerformance?.(runId); } catch { /* Keep the streamed answer. */ }
+      // Capability and telemetry refreshes are auxiliary reads. Start them
+      // together and release the run immediately; neither may keep terminal
+      // UI in its running state or suppress the other when it is slow.
+      void Promise.allSettled([
+        Promise.resolve().then(() => this.#options.onRunSettled?.()),
+        Promise.resolve().then(() => !projector.hasInlineUsage ? this.#options.refreshAssistantPerformance?.(runId) : undefined),
+      ]);
     }
   }
 

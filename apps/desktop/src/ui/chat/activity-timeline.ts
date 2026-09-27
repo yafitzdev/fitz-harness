@@ -418,7 +418,7 @@ export class ActivityTimeline {
     parameters.className = "media-approval-parameters";
     if (toolName === "generate_image") {
       parameters.append(
-        this.#approvalField("Size", "size", request.size, { placeholder: "Route default" }),
+        this.#approvalField("Size", "size", request.size, { placeholder: "1000x1000" }),
         this.#approvalField("Seed", "seed", request.seed, { type: "number", placeholder: "Random" }),
       );
       form.append(parameters, this.#approvalField("Negative prompt", "negative_prompt", request.negative_prompt, { multiline: true, placeholder: "Optional" }));

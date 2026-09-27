@@ -57,8 +57,9 @@
 .media-approval-field { min-width: 0; display: grid; gap: 5px; color: var(--muted); font-size: 11px; }
 .media-approval-control { min-width: 0; display: flex; align-items: center; gap: 7px; border: 1px solid var(--border); border-radius: var(--radius-md); background: var(--surface); }
 .media-approval-control:focus-within { border-color: var(--subtle); }
-.media-approval-control input, .media-approval-control textarea { width: 100%; min-width: 0; border: 0; outline: 0; background: transparent; color: var(--text); font: 12px/1.45 var(--font-ui); }
+.media-approval-control input, .media-approval-control textarea, .media-approval-control select { width: 100%; min-width: 0; border: 0; outline: 0; background: transparent; color: var(--text); font: 12px/1.45 var(--font-ui); }
 .media-approval-control input { height: 31px; padding: 0 9px; }
+.media-approval-control select { height: 31px; padding: 0 9px; }
 .media-approval-control textarea { min-height: 92px; resize: vertical; padding: 8px 9px; }
 .media-approval-suffix { flex: none; padding-right: 9px; color: var(--subtle); font-size: 11px; }
 .media-approval-parameters { display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); gap: 8px; }

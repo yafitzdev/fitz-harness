@@ -3,6 +3,42 @@ import { describe, expect, it, vi } from "vitest";
 import { AssistantPerformance } from "./assistant-performance.js";
 
 describe("AssistantPerformance", () => {
+  it("applies inline usage to live and late-reconciled messages without an endpoint read", () => {
+    const first = document.createElement("div");
+    const late = document.createElement("div");
+    document.body.append(first, late);
+    const api = vi.fn();
+    const apply = vi.fn();
+    const performance = new AssistantPerformance({ api, apply });
+    const usage = { id: "request-final", runId: "run-1", kind: "chat", status: "completed", routeId: "default", executionLane: "gpu", enqueuedAt: "now", completedAt: "now" } as const;
+
+    performance.track(first, "run-1", "now", "request-final", false);
+    performance.recordFromEvent("run-1", usage);
+    performance.track(late, "run-1", "now", "request-final", false);
+
+    expect(first.dataset.usageId).toBe("request-final");
+    expect(late.dataset.usageId).toBe("request-final");
+    expect(apply).toHaveBeenCalledWith(first, usage);
+    expect(apply).toHaveBeenCalledWith(late, usage);
+    expect(api).not.toHaveBeenCalled();
+  });
+
+  it("applies fetched fallback usage to a final bubble reconciled after the fetch", async () => {
+    const target = document.createElement("div");
+    document.body.append(target);
+    const usage = { id: "request-final", runId: "run-1", kind: "chat", status: "completed", routeId: "default", executionLane: "gpu", enqueuedAt: "now", completedAt: "now" } as const;
+    const api = vi.fn(async () => ({ data: [usage] }));
+    const apply = vi.fn();
+    const performance = new AssistantPerformance({ api, apply });
+
+    await performance.refresh("run-1");
+    performance.track(target, "run-1", "now", "request-final", false);
+
+    expect(target.dataset.usageId).toBe("request-final");
+    expect(apply).toHaveBeenCalledWith(target, usage);
+    expect(api).toHaveBeenCalledOnce();
+  });
+
   it("reserves explicit request correlations before matching legacy messages by time", async () => {
     const legacy = document.createElement("div"); const target = document.createElement("div");
     document.body.append(legacy, target);

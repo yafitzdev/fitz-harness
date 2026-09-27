@@ -62,6 +62,14 @@ function pasteFiles(composer: Composer, files: Array<{ bytes: BlobPart[]; name: 
   promptOf(composer).dispatchEvent(new ClipboardEvent("paste", { clipboardData: transfer, bubbles: true, cancelable: true }));
 }
 
+function dropFiles(composer: Composer, files: File[]): void {
+  const drop = new Event("drop", { bubbles: true, cancelable: true }) as DragEvent;
+  Object.defineProperty(drop, "dataTransfer", {
+    value: { files, types: ["Files"], dropEffect: "none" },
+  });
+  composer.root.querySelector<HTMLFormElement>("#composer")!.dispatchEvent(drop);
+}
+
 beforeEach(() => document.body.replaceChildren());
 
 describe("Composer", () => {
@@ -86,11 +94,7 @@ describe("Composer", () => {
     expect(composer.root.querySelector("#model-menu")).toBeNull();
     expect(overlayHost.root.querySelector("#model-menu")).toBeTruthy();
     expect(composer.root.querySelector<HTMLElement>(".new-chat-heading")!.textContent).toBe("What should we build?");
-    expect(composer.root.querySelector(":scope > .composer-halo")).toBeTruthy();
-    expect(composer.root.querySelector("#composer > .composer-halo")).toBeNull();
-    expect(composer.root.querySelector(".composer-shell > .composer-outline-shine")).toBeTruthy();
     expect(composer.root.querySelector(".composer-shell > #composer")).toBeTruthy();
-    expect(composer.root.querySelector("#composer > .composer-outline-shine")).toBeNull();
     expect(composer.root.querySelector<HTMLElement>("#new-chat-context")!.hidden).toBe(true);
   });
 
@@ -111,7 +115,7 @@ describe("Composer", () => {
     expect(calls.onSubmit).toHaveBeenCalledWith({ content: "  do the thing  " });
   });
 
-  it("implodes the new-chat halo while an initial submission materializes", async () => {
+  it("transitions the new-chat composer while an initial submission materializes", async () => {
     let finish = () => undefined;
     const pending = new Promise<void>((resolve) => { finish = resolve; });
     const { composer, mount } = setup({ onSubmit: vi.fn(() => pending) });
@@ -321,12 +325,12 @@ describe("Composer", () => {
     expect(composer.root.querySelector<HTMLElement>("#composer-attachments")!.hidden).toBe(false);
 
     chip.querySelector(".attachment-preview")!.dispatchEvent(new MouseEvent("click", { bubbles: true }));
-    expect(calls.onPreviewPasted).toHaveBeenCalledWith("image", expect.any(String), "image/png", expect.stringMatching(/^screenshot-\d+\.png$/));
+    expect(calls.onPreviewPasted).toHaveBeenCalledWith("image", expect.any(String), "image/png", "shot.png");
 
     const attachments = composer.consumePastedAttachments();
     expect(attachments).toHaveLength(1);
     expect(attachments[0]!.kind).toBe("image");
-    expect(attachments[0]!.name).toMatch(/^screenshot-\d+\.png$/);
+    expect(attachments[0]!.name).toBe("shot.png");
     expect(composer.root.querySelectorAll(".attachment-chip").length).toBe(0);
     expect(composer.root.querySelector<HTMLElement>("#composer-attachments")!.hidden).toBe(true);
   });
@@ -367,6 +371,15 @@ describe("Composer", () => {
     expect(attachments[0]!.name).toBe("notes.txt");
     expect(attachments[1]!.name).toBe("doc.pdf");
     expect(composer.root.querySelectorAll(".attachment-chip").length).toBe(0);
+  });
+
+  it("stages files dropped on the composer through the attachment path", async () => {
+    const { composer } = setup();
+    dropFiles(composer, [new File(["code"], "dropped.txt", { type: "text/plain" })]);
+
+    await vi.waitFor(() => expect(composer.peekPastedAttachments()).toHaveLength(1));
+    expect(composer.peekPastedAttachments()[0]!.name).toBe("dropped.txt");
+    expect(composer.root.querySelector<HTMLElement>("#composer")!.classList.contains("drag-over")).toBe(false);
   });
 
   it("rejects attach-button files over 5 MB and ignores attach while running", () => {

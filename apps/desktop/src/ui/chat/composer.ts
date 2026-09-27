@@ -28,6 +28,8 @@ export interface ComposerOptions {
   onCompact: () => void | Promise<void>;
   onSubmit: (submission: ComposerSubmission) => void | Promise<void>;
   onInput: (text: string) => void;
+  /** Semantic command changes used by the host execution-intent client. */
+  onIntentChange?: (intent: { type: "media.generate"; modality: MediaModality } | undefined) => void;
   onValueChange: (text: string) => void;
   onAttach: () => void;
   onDismissProject: () => void;
@@ -45,9 +47,7 @@ const COMPOSER_TEMPLATE = `
   <button id="scroll-to-bottom" class="scroll-to-bottom" type="button" aria-label="Go to latest message" title="Go to latest message" hidden>
     <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v15M5.5 12.5 12 19l6.5-6.5"></path></svg>
   </button>
-  <div class="composer-halo" aria-hidden="true"></div>
   <div class="composer-shell">
-    <div class="composer-outline-shine" aria-hidden="true"></div>
     <form id="composer" class="composer-card">
     <div id="composer-attachments" class="composer-attachments" hidden></div>
     <div id="new-chat-context" class="new-chat-context" hidden>
@@ -188,6 +188,7 @@ export class Composer {
   private referenceResults: ComposerReference[] = [];
   private referenceIndex = 0;
   private referenceSearchGeneration = 0;
+  private dragDepth = 0;
 
   constructor(options: ComposerOptions) {
     this.options = options;
@@ -258,10 +259,10 @@ export class Composer {
     this.options.onInput(this.value);
   }
 
-  clearDraft(): void {
+  clearDraft(options: { preserveIntent?: boolean } = {}): void {
     this.prompt.value = "";
     this.clearReferences();
-    this.setMediaCommand(undefined);
+    this.setMediaCommand(undefined, !options.preserveIntent);
     this.resize();
   }
 
@@ -507,6 +508,33 @@ export class Composer {
         if (this.root.parentElement?.classList.contains("new-chat-open")) this.root.classList.remove("new-chat-launching");
       });
     });
+    this.form.addEventListener("dragenter", (event) => {
+      if (!this.hasDraggedFiles(event)) return;
+      event.preventDefault();
+      this.dragDepth += 1;
+      this.form.classList.add("drag-over");
+    });
+    this.form.addEventListener("dragover", (event) => {
+      if (!this.hasDraggedFiles(event)) return;
+      event.preventDefault();
+      if (event.dataTransfer) event.dataTransfer.dropEffect = "copy";
+    });
+    this.form.addEventListener("dragleave", (event) => {
+      // Some browsers clear DataTransfer.types on the final leave event. If a
+      // file drag is already active, still clear the visual state in that case.
+      if (!this.hasDraggedFiles(event) && this.dragDepth === 0) return;
+      event.preventDefault();
+      this.dragDepth = Math.max(0, this.dragDepth - 1);
+      if (this.dragDepth === 0) this.form.classList.remove("drag-over");
+    });
+    this.form.addEventListener("drop", (event) => {
+      if (!this.hasDraggedFiles(event)) return;
+      event.preventDefault();
+      this.dragDepth = 0;
+      this.form.classList.remove("drag-over");
+      if (this.options.isRunning()) return;
+      for (const file of Array.from(event.dataTransfer?.files ?? [])) this.attachFile(file);
+    });
     this.prompt.addEventListener("input", () => {
       if (this.promptHistoryIndex !== -1) { this.promptHistoryIndex = -1; this.promptDraft = ""; }
       this.captureMediaCommand();
@@ -605,16 +633,24 @@ export class Composer {
     this.prompt.value = this.prompt.value.slice(match[0].length).replace(/^\s/, "");
   }
 
-  private setMediaCommand(command: MediaModality | undefined): void {
+  private setMediaCommand(command: MediaModality | undefined, notify = true): void {
+    const changed = this.mediaCommand !== command;
     this.mediaCommand = command;
     this.mediaCommandTag.hidden = !command;
     this.mediaCommandTag.textContent = command ?? "";
     this.mediaCommandTag.title = command ? `Remove /${command}` : "";
     this.mediaCommandTag.setAttribute("aria-label", command ? `Remove ${command} command` : "Media command");
+    if (notify && changed) this.options.onIntentChange?.(command ? { type: "media.generate", modality: command } : undefined);
   }
 
   private refreshAttachments(): void {
     this.composerAttachments.hidden = this.composerAttachments.childElementCount === 0;
+  }
+
+  private hasDraggedFiles(event: DragEvent): boolean {
+    const transfer = event.dataTransfer;
+    if (!transfer) return false;
+    return transfer.files.length > 0 || Array.from(transfer.types).includes("Files");
   }
 
   private handlePaste(event: ClipboardEvent): void {
@@ -641,9 +677,10 @@ export class Composer {
     const reader = new FileReader();
     reader.onload = () => {
       const dataUrl = reader.result as string;
-      const name = kind === "pdf"
-        ? (file.name && /\.pdf$/i.test(file.name) ? file.name : `document-${Date.now()}.pdf`)
-        : `screenshot-${Date.now()}.png`;
+      const suppliedName = file.name?.trim();
+      const name = suppliedName || (kind === "pdf"
+        ? `document-${Date.now()}.pdf`
+        : `screenshot-${Date.now()}.png`);
       const chip = this.createPastedFileChip(dataUrl, file.type || (kind === "pdf" ? "application/pdf" : "application/octet-stream"), name, kind, () => this.removePastedFile(chip));
       this.composerAttachments.append(chip);
       this.pastedFiles.push({ dataUrl, mimeType: file.type || (kind === "pdf" ? "application/pdf" : "application/octet-stream"), name, kind, chip });

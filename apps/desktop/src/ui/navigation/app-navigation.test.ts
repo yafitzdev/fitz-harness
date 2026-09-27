@@ -66,6 +66,15 @@ describe("AppNavigationController", () => {
     expect(management.connections.load).toHaveBeenCalledOnce();
   });
 
+  it("hides and blocks administration for a shared consumer browser", async () => {
+    const { controller, navigation, management } = harness({ canOpenView: (view) => view === "connections" });
+    controller.applyAvailability();
+    expect(navigation.connections.hidden).toBe(false);
+    expect(navigation.administration.hidden).toBe(true);
+    expect(await controller.openManagement("administration")).toBe(false);
+    expect(management.administration.load).not.toHaveBeenCalled();
+  });
+
   it("owns conversation workspace transitions", () => {
     const { controller, options } = harness();
 

@@ -155,7 +155,7 @@ export class PlaybookWorkspaceController {
     this.elements.recipeModelId.value = recipe?.modelId ?? "";
     this.elements.recipeContextTokens.value = String(recipe?.contextTokens ?? 131_072);
     const defaultConfiguration = playbook?.connectionMode === "managed"
-      ? { enginePath: playbook.runtime === "linux-managed" ? `/opt/fitz/llm/engines/${playbook.folderName}` : playbook.rootPath, runtime: playbook.runtime, command: playbook.launchCommand, args: playbook.launchArguments, workingDirectory: playbook.workingDirectory ?? ".", healthPath: playbook.healthPath, readinessTimeoutMs: 120_000, ...(playbook.runtimeId ? { runtimeId: playbook.runtimeId } : {}) }
+      ? { enginePath: playbook.runtime === "linux-managed" ? `/llm/engines/${playbook.folderName}` : playbook.rootPath, runtime: playbook.runtime, command: playbook.launchCommand, args: playbook.launchArguments, workingDirectory: playbook.workingDirectory ?? ".", healthPath: playbook.healthPath, readinessTimeoutMs: 120_000, ...(playbook.runtimeId ? { runtimeId: playbook.runtimeId } : {}) }
       : playbook ? { baseUrl: playbook.baseUrl, healthPath: playbook.healthPath, allowInsecureRemote: false } : {};
     this.configurationEditor.load(adapter, recipe?.configuration ?? defaultConfiguration, recipe ?? {
       playbookId,

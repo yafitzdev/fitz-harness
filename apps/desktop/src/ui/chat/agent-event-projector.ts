@@ -1,5 +1,6 @@
 import { mediaJobIdFromToolResult } from "./media-job-tracker.js";
 import { scrollToLatestIfFollowing } from "./conversation-scroll.js";
+import type { RequestUsageRecord } from "@fitz/protocol";
 
 export type Json = Record<string, any>;
 
@@ -39,6 +40,7 @@ export interface AgentEventProjectorOptions {
   findApproval: (approvalId: string) => HTMLElement | undefined;
   findTool: (toolCallId: string) => { row: HTMLElement; toolName: string; input: unknown } | undefined;
   onMediaJobSubmitted?: (jobId: string, toolName: string) => void;
+  onFinalUsage?: (runId: string, usage: RequestUsageRecord) => void;
   yieldToPaint: () => Promise<void>;
   /** False after the user leaves the conversation or another run replaces this projection. */
   isCurrent?: () => boolean;
@@ -65,6 +67,7 @@ export class AgentEventProjector {
   #done = false;
   #queued = true;
   #mediaHandedOff = false;
+  #inlineUsageHandled = false;
 
   constructor(options: AgentEventProjectorOptions) { this.#options = options; }
 
@@ -72,6 +75,7 @@ export class AgentEventProjector {
   get queued(): boolean { return this.#queued; }
   get hasOpenOutput(): boolean { return Boolean(this.#assistant || this.#reasoning); }
   get mediaHandedOff(): boolean { return this.#mediaHandedOff; }
+  get hasInlineUsage(): boolean { return this.#inlineUsageHandled; }
 
   async apply(event: Json): Promise<void> {
     if (this.#done || this.#options.isCurrent?.() === false) return;
@@ -87,7 +91,7 @@ export class AgentEventProjector {
     if (event.type === "tool.approval.resolved") this.#approvalResolved(data);
     if (event.type === "tool.started") this.#toolStarted(event, data);
     if (event.type === "tool.completed") await this.#toolCompleted(event, data);
-    if (isTerminalEvent(event.type)) await this.#runFinished(event, data);
+    if (isTerminalEvent(event.type)) this.#runFinished(event, data);
   }
 
   #queueUpdated(data: Json | undefined): void {
@@ -239,10 +243,16 @@ export class AgentEventProjector {
     this.#options.setEngineState("WORKING");
   }
 
-  async #runFinished(event: Json, data: Json | undefined): Promise<void> {
+  #runFinished(event: Json, data: Json | undefined): void {
     this.#done = true;
     this.#completeReasoning();
     const success = event.type === "run.completed";
+    if (success && this.#options.onFinalUsage && isCompletedUsage(data?.usage, this.#options.runId)) {
+      try {
+        this.#options.onFinalUsage(this.#options.runId, data.usage);
+        this.#inlineUsageHandled = true;
+      } catch { /* Telemetry must not block terminal run state. */ }
+    }
     this.#options.setStatus(success ? "Ready" : event.type.slice(4), success ? "idle" : "error");
     this.#options.setEngineState(success || event.type === "run.cancelled" ? "READY" : event.type.slice(4).toUpperCase());
     this.#options.activityRoot.remove();
@@ -252,16 +262,26 @@ export class AgentEventProjector {
         ? "The host restarted before this reply finished."
         : error === "host_shutdown" ? "The host shut down before this reply finished." : error);
     }
-    if (success && !this.#mediaHandedOff && this.#options.loadFinalAssistant) await this.#reconcileFinalAssistant();
-    if (this.#options.isCurrent?.() === false) return;
     // A media tool ends Pi's turn after durable submission; its tracker owns
     // the eventual work disclosure and final answer.
-    if (success && !this.#assistant && !this.#mediaHandedOff) this.#options.appendSystem("The model completed without returning a response.");
     if (success && this.#changedFiles.size > 0) {
       this.#options.appendChangeSummary([...this.#changedFiles.entries()].map(([path, action]) => ({ path, action })));
     }
     if (!this.#mediaHandedOff) this.#options.activity.finishWork(typeof event.timestamp === "string" ? event.timestamp : undefined);
     this.#options.clearPlan();
+    if (!success || this.#mediaHandedOff) return;
+
+    // Durable transcript reconciliation is a repair path, not part of the
+    // terminal run boundary. A slow transcript read must not leave the
+    // composer, sidebar, or telemetry pipeline stuck in their running state.
+    if (this.#options.loadFinalAssistant) {
+      void this.#reconcileFinalAssistant().then(() => {
+        if (this.#options.isCurrent?.() === false || this.#assistant) return;
+        this.#options.appendSystem("The model completed without returning a response.");
+      });
+    } else if (!this.#assistant) {
+      this.#options.appendSystem("The model completed without returning a response.");
+    }
   }
 
   async #reconcileFinalAssistant(): Promise<void> {
@@ -285,6 +305,13 @@ export class AgentEventProjector {
 
 function isTerminalEvent(type: string): boolean {
   return type === "run.completed" || type === "run.failed" || type === "run.cancelled" || type === "run.interrupted";
+}
+
+function isCompletedUsage(value: unknown, runId: string): value is RequestUsageRecord {
+  if (!value || typeof value !== "object") return false;
+  const usage = value as Partial<RequestUsageRecord>;
+  return typeof usage.id === "string" && usage.id.length > 0
+    && usage.kind === "chat" && usage.status === "completed" && usage.runId === runId;
 }
 
 /** Text form of a tool input/result for context estimation; structured payloads become JSON. */

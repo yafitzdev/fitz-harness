@@ -3,6 +3,19 @@ import { describe, expect, it, vi } from "vitest";
 import { MessageActions } from "./message-actions.js";
 
 describe("MessageActions", () => {
+  it("allows editing a visible user turn after submission", () => {
+    const onEditBlocked = vi.fn();
+    const actions = new MessageActions({ canEdit: () => true, onEditBlocked, copyText: vi.fn(), resend: vi.fn(), regenerate: vi.fn() });
+    const article = document.createElement("article"); article.className = "message user";
+    const content = document.createElement("div"); content.className = "message-body"; content.textContent = "Waiting";
+    article.append(content); document.body.append(article);
+    actions.attach(article, content, "user", "Waiting");
+
+    article.querySelector<HTMLButtonElement>('[aria-label="Edit message"]')!.click();
+    expect(onEditBlocked).not.toHaveBeenCalled();
+    expect(article.querySelector(".message-inline-editor")).not.toBeNull();
+  });
+
   it("lets an edited message remove retained attachments", async () => {
     let actions!: MessageActions;
     const resend = vi.fn(async (_submission, target: HTMLElement) => { actions.setAttachments(target, []); });

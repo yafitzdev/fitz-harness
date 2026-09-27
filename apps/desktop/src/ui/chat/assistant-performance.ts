@@ -19,6 +19,8 @@ export class AssistantPerformance {
   readonly #options: AssistantPerformanceOptions;
   readonly #tracked = new Map<string, TrackedAssistant[]>();
   readonly #scheduled = new Set<string>();
+  readonly #inlineUsage = new Map<string, RequestUsageRecord>();
+  readonly #fetchedUsage = new Map<string, RequestUsageRecord[]>();
   #generation = 0;
 
   constructor(options: AssistantPerformanceOptions) { this.#options = options; }
@@ -27,9 +29,11 @@ export class AssistantPerformance {
     this.#generation += 1;
     this.#tracked.clear();
     this.#scheduled.clear();
+    this.#inlineUsage.clear();
+    this.#fetchedUsage.clear();
   }
 
-  track(target: HTMLElement, runId: string, observedAt?: string, requestId?: string): void {
+  track(target: HTMLElement, runId: string, observedAt?: string, requestId?: string, hydrate = true): void {
     const time = target.closest("article.message")?.querySelector<HTMLTimeElement>("time.message-time");
     const timestamp = observedAt ?? time?.dateTime ?? new Date().toISOString();
     const tracked = this.#tracked.get(runId) ?? [];
@@ -38,6 +42,11 @@ export class AssistantPerformance {
       if (requestId) existing.requestId = requestId;
     } else tracked.push({ target, observedAt: timestamp, ...(requestId ? { requestId } : {}) });
     this.#tracked.set(runId, tracked);
+    const fetched = this.#fetchedUsage.get(runId);
+    if (fetched) this.#apply(runId, fetched);
+    const inline = this.#inlineUsage.get(runId);
+    if (inline) this.#applyInline(runId, inline);
+    if (!hydrate) return;
     if (this.#scheduled.has(runId)) return;
     this.#scheduled.add(runId);
     queueMicrotask(() => {
@@ -46,13 +55,28 @@ export class AssistantPerformance {
     });
   }
 
+  recordFromEvent(runId: string, usage: RequestUsageRecord): void {
+    this.#inlineUsage.set(runId, usage);
+    this.#applyInline(runId, usage);
+  }
+
+  #applyInline(runId: string, usage: RequestUsageRecord): void {
+    for (const message of this.#tracked.get(runId) ?? []) {
+      if (!message.target.isConnected || message.requestId !== usage.id) continue;
+      message.target.dataset.usageId = usage.id;
+      this.#options.apply(message.target, usage);
+    }
+  }
+
   async refresh(runId: string): Promise<void> {
     const generation = this.#generation;
     try {
       const response = await this.#options.api(`/api/v1/agent/runs/${encodeURIComponent(runId)}/usage`);
       if (generation !== this.#generation) return;
       const usage = (Array.isArray(response.data) ? response.data : []) as RequestUsageRecord[];
-      this.#apply(runId, usage.filter((record) => record.kind === "chat" && record.status === "completed"));
+      const completed = usage.filter((record) => record.kind === "chat" && record.status === "completed");
+      this.#fetchedUsage.set(runId, completed);
+      this.#apply(runId, completed);
     } catch {
       // Telemetry is supplementary; never turn a successful response into a UI error.
     }
