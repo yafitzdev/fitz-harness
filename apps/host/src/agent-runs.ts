@@ -73,6 +73,14 @@ export class AgentRunCoordinator {
     try {
       const attachmentMessageIndex = canonicalMessages.findLastIndex((message) => message.role === "user");
       if (request.sessionId) for (const [index, message] of canonicalMessages.entries()) this.store.appendTranscriptEntry({ id: randomUUID(), sessionId: request.sessionId, kind: "message", role: message.role, content: { text: message.content, ...(message.name ? { name: message.name } : {}), ...(index === attachmentMessageIndex && transcriptAttachments.length ? { attachments: transcriptAttachments.map(transcriptAttachment) } : {}) }, createdAt: now });
+      if (request.sessionId) this.store.appendTranscriptEntry({
+        id: startupTranscriptId(id),
+        sessionId: request.sessionId,
+        kind: "startup",
+        role: "system",
+        content: { runId: id, eventSequence: 0, status: "running", phase: "engine", steps: [] },
+        createdAt: now,
+      });
       this.#emit(id, "run.created", { routeId: request.model, ...(resumeOfRunId ? { resumeOfRunId } : {}) });
       if (request.clientRetryCount) this.#emit(id, "run.retry", { attempt: request.clientRetryCount + 1, reason: "The desktop lost contact while submitting this message." });
     } catch (error) {
@@ -346,7 +354,54 @@ export class AgentRunCoordinator {
     void guarded.then(() => this.#completionTasks.delete(guarded));
   }
   #publishQueue(): void { const depth = this.#queue.length + this.#active.size; for (const job of this.#active.values()) this.#emit(job.id, "run.queue.updated", { status: "running", position: 0, depth }); this.#queue.values().forEach((job, index) => this.#emit(job.id, "run.queue.updated", { status: "queued", position: index + 1, depth })); }
-  #emit(runId: string, type: AgentEventType, data: Record<string, unknown>): AgentEventEnvelope { const run = this.store.getAgentRun(runId); if (!run) throw new Error(`Agent run ${runId} disappeared`); const event: AgentEventEnvelope = { protocolVersion: AGENT_PROTOCOL_VERSION, runId, sequence: run.lastSequence + 1, timestamp: new Date().toISOString(), type, data }; this.store.appendAgentEvent(event); if (type === "run.retry" || type === "run.failed") this.#appendRunNotice(runId, event); for (const listener of this.#listeners.get(runId) ?? []) listener(event); return event; }
+  #emit(runId: string, type: AgentEventType, data: Record<string, unknown>): AgentEventEnvelope {
+    const run = this.store.getAgentRun(runId);
+    if (!run) throw new Error(`Agent run ${runId} disappeared`);
+    const event: AgentEventEnvelope = { protocolVersion: AGENT_PROTOCOL_VERSION, runId, sequence: run.lastSequence + 1, timestamp: new Date().toISOString(), type, data };
+    this.store.appendAgentEvent(event);
+    if (type === "model.startup.updated") this.#persistStartup(runId, event, data);
+    if (type === "run.failed" || type === "run.cancelled" || type === "run.interrupted" || type === "run.completed") this.#finishPersistedStartup(runId, event);
+    if (type === "run.retry" || type === "run.failed") this.#appendRunNotice(runId, event);
+    for (const listener of this.#listeners.get(runId) ?? []) listener(event);
+    return event;
+  }
+  #persistStartup(runId: string, event: AgentEventEnvelope, data: Record<string, unknown>): void {
+    const run = this.store.getAgentRun(runId);
+    if (!run?.sessionId) return;
+    const id = startupTranscriptId(runId);
+    const existing = this.store.getTranscriptEntry(id);
+    if (existing?.content.status === "completed") return;
+    this.store.upsertTranscriptEntry({
+      id,
+      sessionId: run.sessionId,
+      kind: "startup",
+      role: "system",
+      content: { ...data, runId, eventSequence: event.sequence, status: data.phase === "first-token" ? "completed" : "running" },
+      createdAt: existing?.createdAt ?? run.createdAt,
+    });
+  }
+  #finishPersistedStartup(runId: string, event: AgentEventEnvelope): void {
+    const run = this.store.getAgentRun(runId);
+    if (!run?.sessionId) return;
+    const id = startupTranscriptId(runId);
+    const existing = this.store.getTranscriptEntry(id);
+    if (!existing || existing.content.status === "completed") return;
+    const cancelled = event.type === "run.cancelled";
+    this.store.upsertTranscriptEntry({
+      id,
+      sessionId: run.sessionId,
+      kind: "startup",
+      role: "system",
+      content: {
+        ...existing.content,
+        runId,
+        eventSequence: event.sequence,
+        status: cancelled ? "cancelled" : "failed",
+        detail: String(event.data.error ?? (event.type === "run.completed" ? "No token was returned" : "Response preparation failed")),
+      },
+      createdAt: existing.createdAt,
+    });
+  }
   #appendAssistantTranscript(runId: string, text: string, phase: "commentary" | "final", fromSequence: number, eventSequence: number, requestId?: string): void { const sessionId = this.store.getAgentRun(runId)?.sessionId; if (sessionId && text) this.store.appendTranscriptEntry({ id: `agent-event:${runId}:message:${fromSequence}-${eventSequence}`, sessionId, kind: "message", role: "assistant", content: { text, runId, phase, eventSequence, ...(requestId ? { requestId } : {}) }, createdAt: new Date().toISOString() }); }
   /** Reasoning is stored under its own transcript kind so it never round-trips into model context or renders as a chat message. */
   #appendReasoningTranscript(runId: string, text: string, fromSequence: number, eventSequence: number, requestId?: string): void { const sessionId = this.store.getAgentRun(runId)?.sessionId; if (sessionId && text) this.store.appendTranscriptEntry({ id: `agent-event:${runId}:reasoning:${fromSequence}-${eventSequence}`, sessionId, kind: "reasoning", role: "assistant", content: { text, runId, eventSequence, ...(requestId ? { requestId } : {}) }, createdAt: new Date().toISOString() }); }
@@ -363,6 +418,8 @@ function transcriptAttachment(artifact: ArtifactRecord) {
     byteSize: artifact.byteSize,
   };
 }
+
+function startupTranscriptId(runId: string): string { return `agent-run:${runId}:startup`; }
 
 function abortError(): Error {
   return Object.assign(new Error("Subagent run cancelled"), { name: "AbortError" });

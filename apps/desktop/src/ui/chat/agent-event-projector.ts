@@ -6,7 +6,7 @@ import type { StartupUpdate } from "./startup-timeline.js";
 export type Json = Record<string, any>;
 
 export interface AgentRunActivity {
-  appendRun(label: string): HTMLElement;
+  appendRun(label: string, runId?: string): HTMLElement;
   setRun(activity: HTMLElement, label: string, startedAt: number, progress?: EngineStartupProgress): void;
   setStartup?(activity: HTMLElement, update: StartupUpdate): void;
   finishStartup?(activity: HTMLElement, status: "completed" | "failed" | "cancelled", detail?: string): void;

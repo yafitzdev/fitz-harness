@@ -5,6 +5,26 @@ import { ConversationTranscript } from "./conversation-transcript.js";
 beforeEach(() => document.body.replaceChildren());
 
 describe("ConversationTranscript", () => {
+  it("restores the durable startup card and its terminal state", () => {
+    const card = document.createElement("div");
+    const activity = {
+      ...emptyActivity(),
+      appendRun: vi.fn(() => card),
+      setStartup: vi.fn(),
+      finishStartup: vi.fn(),
+    };
+    const view = new ConversationTranscript({ messages: documentNode(), activity, appendMessage: vi.fn(), appendCommentary: vi.fn(), rebuildHistory: vi.fn() });
+    view.restore([{ kind: "startup", createdAt: "2026-09-27T00:00:00.000Z", content: {
+      runId: "run-1", eventSequence: 8, status: "completed", phase: "first-token",
+      steps: [{ id: "ready", label: "Model ready", status: "completed" }],
+    } }]);
+
+    expect(activity.appendRun).toHaveBeenCalledWith("Preparing response", "run-1");
+    expect(activity.setStartup).toHaveBeenCalledWith(card, expect.objectContaining({ phase: "first-token", steps: [expect.objectContaining({ id: "ready" })] }));
+    expect(activity.finishStartup).toHaveBeenCalledWith(card, "completed", undefined);
+    expect(view.eventSequenceForRun("run-1")).toBe(8);
+  });
+
   it("passes a persisted typed document through when replaying an assistant message", () => {
     const appendMessage = vi.fn(() => globalThis.document.createElement("div"));
     const contentDocument = { version: 1 as const, blocks: [{ id: "markdown:0", type: "markdown" as const, start: 0, end: 5 }] };

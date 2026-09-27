@@ -1429,7 +1429,7 @@ describe("Fitz host", () => {
     expect(replay.json().events.find((event: { type: string }) => event.type === "tool.started").data.input).toEqual({ path: "README.md" });
     const transcript = runtime.store.transcriptAfter(session.json().data.id, 0);
     expect(transcript.map((entry) => [entry.kind, entry.content.phase ?? entry.content.toolName])).toEqual([
-      ["message", undefined], ["message", "commentary"], ["tool-call", "read"], ["tool-result", "read"], ["message", "final"],
+      ["message", undefined], ["startup", "engine"], ["message", "commentary"], ["tool-call", "read"], ["tool-result", "read"], ["message", "final"],
     ]);
     expect(transcript.find((entry) => entry.kind === "tool-call")?.content.input).toEqual({ path: "README.md" });
     expect(transcript.find((entry) => entry.kind === "tool-result")?.content.result).toBe("ok");
@@ -1626,7 +1626,7 @@ describe("Fitz host", () => {
     expect(replay.json().events.map((event: { type: string }) => event.type)).toEqual(["run.created", "run.queue.updated", "run.queue.updated", "run.started", "reasoning.delta", "reasoning.delta", "reasoning.completed", "assistant.delta", "tool.started", "tool.completed", "assistant.delta", "assistant.completed", "run.completed"]);
     const transcript = runtime.store.transcriptAfter(session.json().data.id, 0);
     expect(transcript.map((entry) => [entry.kind, entry.role])).toEqual([
-      ["message", "user"], ["reasoning", "assistant"], ["message", "assistant"], ["tool-call", "tool"], ["tool-result", "tool"], ["message", "assistant"],
+      ["message", "user"], ["startup", "system"], ["reasoning", "assistant"], ["message", "assistant"], ["tool-call", "tool"], ["tool-result", "tool"], ["message", "assistant"],
     ]);
     expect(transcript.find((entry) => entry.kind === "reasoning")?.content.text).toBe("Let me inspect it.");
     expect(transcript.filter((entry) => entry.kind === "message").some((entry) => entry.content.text?.includes("Let me inspect it."))).toBe(false);
@@ -1756,10 +1756,10 @@ describe("Fitz host", () => {
     const session = await runtime.app.inject({ method: "POST", url: `/api/v1/projects/${projectId}/sessions`, payload: { title: "Infrastructure" } }); const sessionId = session.json().data.id;
     const run = await runtime.app.inject({ method: "POST", url: "/api/v1/agent/runs", payload: { model: "default", sessionId, messages: [{ role: "user", content: "persist this turn" }] } }); const runId = run.json().data.id; for (let attempt = 0; attempt < 400 && runtime.agentRuns.get(runId)?.status !== "completed"; attempt += 1) await new Promise((resolve) => setTimeout(resolve, 5));
     expect(runtime.agentRuns.get(runId)?.status).toBe("completed");
-    const transcript = await runtime.app.inject({ method: "GET", url: `/api/v1/sessions/${sessionId}/transcript` }); expect(transcript.json().data).toEqual([expect.objectContaining({ sequence: 1, role: "user", content: expect.objectContaining({ text: "persist this turn" }) }), expect.objectContaining({ sequence: 2, role: "assistant", content: expect.objectContaining({ runId }) })]);
+    const transcript = await runtime.app.inject({ method: "GET", url: `/api/v1/sessions/${sessionId}/transcript` }); expect(transcript.json().data).toEqual([expect.objectContaining({ sequence: 1, role: "user", content: expect.objectContaining({ text: "persist this turn" }) }), expect.objectContaining({ sequence: 2, kind: "startup", content: expect.objectContaining({ runId }) }), expect.objectContaining({ sequence: 3, role: "assistant", content: expect.objectContaining({ runId }) })]);
     const regenerate = await runtime.app.inject({ method: "POST", url: `/api/v1/sessions/${sessionId}/regenerate`, payload: { runId } });
     expect(regenerate.statusCode, regenerate.body).toBe(200);
-    expect(regenerate.json().data).toEqual(expect.objectContaining({ prompt: "persist this turn", messageId: expect.any(String), sequence: 1, removedTranscriptEntries: 2, estimatedContextTokens: expect.any(Number) }));
+    expect(regenerate.json().data).toEqual(expect.objectContaining({ prompt: "persist this turn", messageId: expect.any(String), sequence: 1, removedTranscriptEntries: 3, estimatedContextTokens: expect.any(Number) }));
     expect(runtime.store.transcriptAfter(sessionId, 0)).toEqual([expect.objectContaining({ role: "user", content: expect.objectContaining({ text: "persist this turn" }) })]);
     const replacement = await runtime.app.inject({ method: "POST", url: "/api/v1/agent/runs", payload: { model: "default", sessionId, persistedMessageId: regenerate.json().data.messageId, messages: [{ role: "user", content: regenerate.json().data.prompt }] } });
     const replacementRunId = replacement.json().data.id;

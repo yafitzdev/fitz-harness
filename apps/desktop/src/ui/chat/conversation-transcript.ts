@@ -2,6 +2,7 @@ import { estimateTranscriptContext } from "../../context-estimate.js";
 import { TranscriptWindow } from "./transcript-window.js";
 import type { MessageAttachment, TranscriptMessageMetadata } from "./conversation-message-feed.js";
 import { chatContentDocument } from "@fitz/protocol";
+import type { StartupUpdate } from "./startup-timeline.js";
 
 type Json = Record<string, any>;
 
@@ -15,6 +16,9 @@ export interface TranscriptActivity {
   appendReasoningDelta(row: HTMLElement, text: string): void;
   completeReasoning(row: HTMLElement): void;
   appendContext(label?: string, createdAt?: string): HTMLElement;
+  appendRun?(label: string, runId?: string): HTMLElement;
+  setStartup?(activity: HTMLElement, update: StartupUpdate): void;
+  finishStartup?(activity: HTMLElement, status: "completed" | "failed" | "cancelled", detail?: string): void;
 }
 
 export interface ConversationTranscriptOptions {
@@ -203,6 +207,22 @@ export class ConversationTranscript {
       const row = this.#options.activity.appendReasoning(false, entry.createdAt);
       this.#options.activity.appendReasoningDelta(row, String(entry.content?.text ?? ""));
       this.#options.activity.completeReasoning(row);
+      return;
+    }
+    if (entry.kind === "startup") {
+      if (!this.#options.activity.appendRun) return;
+      const runId = typeof entry.content?.runId === "string" ? entry.content.runId : undefined;
+      const row = this.#options.activity.appendRun("Preparing response", runId);
+      const phase = entry.content?.phase === "prompt" || entry.content?.phase === "first-token" ? entry.content.phase : "engine";
+      this.#options.activity.setStartup?.(row, {
+        phase,
+        steps: Array.isArray(entry.content?.steps) ? entry.content.steps : [],
+        ...(entry.content?.progress && typeof entry.content.progress === "object" ? { progress: entry.content.progress } : {}),
+      });
+      const status = entry.content?.status;
+      if (status === "completed" || status === "failed" || status === "cancelled") {
+        this.#options.activity.finishStartup?.(row, status, typeof entry.content?.detail === "string" ? entry.content.detail : undefined);
+      }
       return;
     }
     if (entry.kind === "run-notice") {

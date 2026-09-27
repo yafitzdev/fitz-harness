@@ -30,6 +30,34 @@ class ControlledRuntime implements AgentRuntime {
 }
 
 describe("AgentRunCoordinator", () => {
+  it("persists one startup card per run through first token and completion", async () => {
+    const store = SqliteStore.memory(); const now = new Date(0).toISOString();
+    store.createSession({ id: "startup-session", title: "Startup", status: "active", createdAt: now, updatedAt: now });
+    const runtime = new ControlledRuntime();
+    const coordinator = new AgentRunCoordinator(store, {} as InferenceScheduler, runtime);
+    const run = coordinator.start({ model: "default", sessionId: "startup-session", messages: [{ role: "user", content: "load" }] });
+    await waitFor(() => runtime.starts.includes("load"));
+
+    const initial = store.transcriptAfter("startup-session", 0).find((entry) => entry.kind === "startup")!;
+    expect(initial.content).toEqual(expect.objectContaining({ runId: run.id, eventSequence: 0, status: "running" }));
+    coordinator.recordStartupProgress({
+      sequence: 1, protocolVersion: "1", timestamp: now, type: "request.startup.updated",
+      data: { requestId: "request-startup", runId: run.id, phase: "engine", steps: [{ id: "weights-0", label: "Loading model", status: "running" }] },
+    });
+    coordinator.recordStartupProgress({
+      sequence: 2, protocolVersion: "1", timestamp: now, type: "request.startup.updated",
+      data: { requestId: "request-startup", runId: run.id, phase: "first-token", steps: [{ id: "weights-0", label: "Loading model", status: "completed" }] },
+    });
+
+    const afterFirstToken = store.transcriptAfter("startup-session", 0).filter((entry) => entry.kind === "startup");
+    expect(afterFirstToken).toHaveLength(1);
+    expect(afterFirstToken[0]).toEqual(expect.objectContaining({ sequence: initial.sequence, content: expect.objectContaining({ status: "completed", phase: "first-token" }) }));
+    runtime.release("load");
+    await waitFor(() => coordinator.get(run.id)?.status === "completed");
+    expect(store.getTranscriptEntry(initial.id)?.content.status).toBe("completed");
+    store.close();
+  });
+
   it("correlates assistant output and its transcript with the exact model request", async () => {
     const store = SqliteStore.memory(); const now = new Date(0).toISOString();
     store.createSession({ id: "correlated", title: "Correlated", status: "active", createdAt: now, updatedAt: now });

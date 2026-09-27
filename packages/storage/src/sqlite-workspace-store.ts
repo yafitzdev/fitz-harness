@@ -43,6 +43,16 @@ export class SqliteWorkspaceStore {
       throw error;
     }
   }
+  upsertTranscriptEntry(entry: Omit<TranscriptEntryRecord, "sequence">): TranscriptEntryRecord {
+    const existing = this.getTranscriptEntry(entry.id);
+    if (!existing) return this.appendTranscriptEntry(entry);
+    if (existing.sessionId !== entry.sessionId) throw new Error(`Transcript entry ${entry.id} belongs to another session`);
+    const content = entry.kind === "message" ? withChatContentDocument(entry.content) : entry.content;
+    this.database.prepare(`UPDATE transcript_entries SET kind = ?, role = ?, content_json = ? WHERE id = ?`)
+      .run(entry.kind, entry.role ?? null, JSON.stringify(content), entry.id);
+    this.database.prepare(`UPDATE sessions SET transcript_revision = transcript_revision + 1 WHERE id = ?`).run(entry.sessionId);
+    return { ...entry, content, sequence: existing.sequence, createdAt: existing.createdAt };
+  }
   getTranscriptEntry(id: string): TranscriptEntryRecord | undefined { const row = this.database.prepare(`SELECT id, session_id, sequence, kind, role, content_json, created_at FROM transcript_entries WHERE id = ?`).get(id) as TranscriptRow | undefined; return row ? mapTranscript(row) : undefined; }
   transcriptAfter(sessionId: string, sequence: number, limit = 1000): TranscriptEntryRecord[] { return (this.database.prepare(`SELECT id, session_id, sequence, kind, role, content_json, created_at FROM transcript_entries WHERE session_id = ? AND sequence > ? ORDER BY sequence LIMIT ?`).all(sessionId, sequence, limit) as unknown as TranscriptRow[]).map(mapTranscript); }
   transcriptBefore(sessionId: string, sequence: number, limit = 250): TranscriptEntryRecord[] { const rows = this.database.prepare(`SELECT id, session_id, sequence, kind, role, content_json, created_at FROM transcript_entries WHERE session_id = ? AND sequence < ? ORDER BY sequence DESC LIMIT ?`).all(sessionId, sequence, limit) as unknown as TranscriptRow[]; return rows.reverse().map(mapTranscript); }

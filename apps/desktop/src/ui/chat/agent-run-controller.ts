@@ -149,7 +149,7 @@ export class AgentRunController {
   async attach(run: { id: string; createdAt?: string; sessionId?: string }, afterSequence = 0): Promise<void> {
     if (this.active) return;
     const generation = ++this.#generation;
-    const activity = this.#options.activity.appendRun("Reconnecting");
+    const activity = this.#options.activity.appendRun("Reconnecting", run.id);
     const startedAt = Date.parse(run.createdAt ?? "") || Date.now();
     this.#runId = run.id;
     this.#sessionId = typeof run.sessionId === "string" ? run.sessionId : undefined;

@@ -25,6 +25,15 @@ function commentary(text: string): HTMLElement {
 beforeEach(() => document.body.replaceChildren());
 
 describe("ActivityTimeline", () => {
+  it("reuses a restored startup card when the same run reattaches", () => {
+    const messages = document.createElement("main");
+    const timeline = new ActivityTimeline({ messages, inspectResource: vi.fn(), decideApproval: vi.fn(async () => "approved" as const), showStatus: vi.fn() });
+    const restored = timeline.appendRun("Preparing response", "run-1");
+    const reattached = timeline.appendRun("Reconnecting", "run-1");
+    expect(reattached).toBe(restored);
+    expect(messages.querySelectorAll(".run-startup-card")).toHaveLength(1);
+  });
+
   it("renders media approvals as editable typed fields and submits a safe request", async () => {
     const messages = document.createElement("main");
     const decideApproval = vi.fn(async () => "approved" as const);

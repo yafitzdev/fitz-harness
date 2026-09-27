@@ -69,8 +69,48 @@ export class SqliteSessionQueryService implements SessionQueryService {
   }
 
   private readTranscript(sessionId: string, request: SessionQueryRequest, limit: number): TranscriptEntryRecord[] {
-    if (request.after !== undefined) return this.store.transcriptAfter(sessionId, request.after, limit);
-    return this.store.transcriptBefore(sessionId, request.before ?? Number.MAX_SAFE_INTEGER, limit);
+    const entries = request.after !== undefined
+      ? this.store.transcriptAfter(sessionId, request.after, limit)
+      : this.store.transcriptBefore(sessionId, request.before ?? Number.MAX_SAFE_INTEGER, limit);
+    return this.withLegacyStartupEntries(entries);
+  }
+
+  /** Startup progress was durable in the run event ledger before it became a
+   * first-class transcript entry. Project those older runs at read time so
+   * existing chats restore the same card without rewriting transcript
+   * sequence numbers or compaction boundaries. */
+  private withLegacyStartupEntries(entries: TranscriptEntryRecord[]): TranscriptEntryRecord[] {
+    const represented = new Set(entries
+      .filter((entry) => entry.kind === "startup" && typeof entry.content.runId === "string")
+      .map((entry) => String(entry.content.runId)));
+    const firstByRun = new Map<string, number>();
+    entries.forEach((entry, index) => {
+      const runId = typeof entry.content.runId === "string" ? entry.content.runId : undefined;
+      if (runId && !firstByRun.has(runId)) firstByRun.set(runId, index);
+    });
+    const insertions = new Map<number, TranscriptEntryRecord[]>();
+    for (const [runId, index] of firstByRun) {
+      if (represented.has(runId)) continue;
+      const events = this.store.agentEventsAfter(runId, 0, 1_000);
+      const updates = events.filter((event) => event.type === "model.startup.updated");
+      const latest = updates.find((event) => event.data.phase === "first-token") ?? updates.at(-1);
+      if (!latest) continue;
+      const run = this.store.getAgentRun(runId);
+      const terminal = run?.status === "cancelled" ? "cancelled" : run && ["failed", "interrupted"].includes(run.status) ? "failed" : undefined;
+      const status = latest.data.phase === "first-token" ? "completed" : terminal ?? "running";
+      const anchor = entries[index]!;
+      const projected: TranscriptEntryRecord = {
+        id: `legacy-agent-run:${runId}:startup`,
+        sessionId: anchor.sessionId,
+        sequence: anchor.sequence,
+        kind: "startup",
+        role: "system",
+        content: { ...latest.data, runId, eventSequence: latest.sequence, status },
+        createdAt: updates[0]?.timestamp ?? run?.createdAt ?? anchor.createdAt,
+      };
+      insertions.set(index, [...(insertions.get(index) ?? []), projected]);
+    }
+    return entries.flatMap((entry, index) => [...(insertions.get(index) ?? []), entry]);
   }
 
   private pageFor(sessionId: string, section: SessionQuerySection, request: SessionQueryRequest, entries: TranscriptEntryRecord[], limit: number): SessionQueryPage {

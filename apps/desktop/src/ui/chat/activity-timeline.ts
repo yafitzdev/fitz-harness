@@ -55,6 +55,7 @@ export class ActivityTimeline {
   readonly #reasoningByRow = new WeakMap<HTMLElement, ReasoningView>();
   readonly #approvalRequests = new WeakMap<HTMLElement, Json>();
   readonly #startups = new WeakMap<HTMLElement, StartupTimeline>();
+  readonly #startupsByRun = new Map<string, HTMLElement>();
   #work: WorkSummary | undefined;
   #burst: ActivityBurst | undefined;
 
@@ -66,6 +67,7 @@ export class ActivityTimeline {
     this.#work = undefined;
     this.#burst = undefined;
     this.#searchRoots.clear();
+    this.#startupsByRun.clear();
   }
 
   /** Renders restored history without letting it join or replace the live run's
@@ -284,8 +286,14 @@ export class ActivityTimeline {
     if (status) status.textContent = decision === "approved" ? "Approved" : "Denied";
   }
 
-  appendRun(text: string): HTMLElement {
+  appendRun(text: string, runId?: string): HTMLElement {
+    const existing = runId ? this.#startupsByRun.get(runId) : undefined;
+    if (existing && this.#options.messages.contains(existing)) return existing;
     const value = createProgressCard("run-startup-card");
+    if (runId) {
+      value.dataset.runId = runId;
+      this.#startupsByRun.set(runId, value);
+    }
     const startup = new StartupTimeline(value);
     this.#startups.set(value, startup);
     startup.label(text);
