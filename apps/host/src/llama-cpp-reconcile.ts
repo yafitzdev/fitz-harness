@@ -1,13 +1,13 @@
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, posix, relative, resolve, sep } from "node:path";
-import { LOCAL_MAIN_CONTEXT_TOKENS, type Recipe, type RecipeSpeculativeDecoding, type SpeculativeDrafter, type SpeculativeDecodingStrategy } from "@fitz/protocol";
+import { detectChatTemplateReasoningControls, LOCAL_MAIN_CONTEXT_TOKENS, type EngineCapabilities, type Recipe, type RecipeSpeculativeDecoding, type SpeculativeDrafter, type SpeculativeDecodingStrategy } from "@fitz/protocol";
 import type { RouteResolver } from "@fitz/inference-core";
 import type { SqliteStore } from "@fitz/storage";
 import type { FitzRuntimePaths } from "./runtime-paths.js";
 import { managedLinuxRuntimeLayout, type ManagedLinuxRuntimeLayout } from "./managed-linux-runtime.js";
 import { withLocalAgentCapacity } from "./local-agent-capacity.js";
-import { ggufHasTensor } from "./gguf-inspection.js";
+import { ggufHasTensor, ggufMetadataString } from "./gguf-inspection.js";
 
 const LLAMA_CPP_PLAYBOOK_ID = "llama.cpp";
 const REGISTRATION_DIRECTORY = ".fitz";
@@ -138,7 +138,10 @@ export class LlamaCppModelReconciler {
       adapter: "openai-managed",
       modelId: fileName,
       contextTokens: LOCAL_MAIN_CONTEXT_TOKENS,
-      capabilities: { chatCompletions: true, streaming: true, toolCalls: true, responseFormat: true, minP: true, maxConcurrentGenerations: 1 },
+      capabilities: withDetectedChatTemplateReasoning(
+        { chatCompletions: true, streaming: true, toolCalls: true, responseFormat: true, minP: true, maxConcurrentGenerations: 1 },
+        modelPath,
+      ),
       lifecycle: { loadPolicy: "onDemand", evictionPolicy: "never", idleTtlSeconds: 0, minimumResidencySeconds: 0 },
       configuration: {
         enginePath: `${this.#runtime.engineRoot}/llama.cpp`,
@@ -242,6 +245,7 @@ export class LlamaCppModelReconciler {
       // Older registrations carried the historical 32k discovery default;
       // reconciliation migrates those durable records to the current policy.
       contextTokens: LOCAL_MAIN_CONTEXT_TOKENS,
+      capabilities: withDetectedChatTemplateReasoning(recipe.capabilities, modelPath),
       configuration: {
         ...recipe.configuration,
         enginePath: `${this.#runtime.engineRoot}/llama.cpp`,
@@ -288,6 +292,12 @@ export class LlamaCppModelReconciler {
       source: "auto",
     };
   }
+}
+
+function withDetectedChatTemplateReasoning(capabilities: EngineCapabilities, modelPath: string): EngineCapabilities {
+  const { chatTemplateReasoning: _stale, ...base } = capabilities;
+  const chatTemplateReasoning = detectChatTemplateReasoningControls(ggufMetadataString(modelPath, "tokenizer.chat_template"));
+  return { ...base, ...(chatTemplateReasoning ? { chatTemplateReasoning } : {}) };
 }
 
 function llamaCppCommand(paths: FitzRuntimePaths, speculative?: RecipeSpeculativeDecoding): string {

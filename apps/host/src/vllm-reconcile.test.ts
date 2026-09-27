@@ -15,7 +15,10 @@ describe("vLLM model reconciliation", () => {
   it("materializes registered runtime payloads as managed Linux recipes", () => {
     const { store, paths, layout } = fixture();
     writeRegistration(paths.modelRoot, qwenRegistration(layout.modelRoot));
-    const reconciler = new VllmModelReconciler(store, paths, layout, { runtimePathExists: () => true });
+    const reconciler = new VllmModelReconciler(store, paths, layout, {
+      runtimePathExists: () => true,
+      chatTemplateReader: () => "{% if enable_thinking %}{% if reasoning_effort in ('low', 'medium', 'high') %}{% endif %}{% endif %}",
+    });
 
     expect(reconciler.reconcile()).toEqual({ registered: ["qwen3.6-35b-a3b-nvfp4"], unregistered: [] });
     expect(store.getEngine("vllm")).toEqual(expect.objectContaining({
@@ -26,7 +29,14 @@ describe("vLLM model reconciliation", () => {
       playbookId: "vllm",
       modelId: "qwen3.6-35b-a3b-nvfp4",
       contextTokens: 32_768,
-      capabilities: expect.objectContaining({ toolCalls: true, maxConcurrentGenerations: 3 }),
+      capabilities: expect.objectContaining({
+        toolCalls: true,
+        maxConcurrentGenerations: 3,
+        chatTemplateReasoning: {
+          effort: { field: "reasoning_effort", values: { light: "low", normal: "medium", high: "high" } },
+          enabled: "enable_thinking",
+        },
+      }),
       configuration: expect.objectContaining({
         runtime: "linux-managed",
         runtimeId: "inference-linux",
@@ -55,6 +65,7 @@ describe("vLLM model reconciliation", () => {
     let payloadPresent = true;
     const reconciler = new VllmModelReconciler(store, paths, layout, {
       runtimePathExists: (path, kind) => kind === "executable" || (payloadPresent && path.endsWith("/qwen")),
+      chatTemplateReader: () => undefined,
     });
     reconciler.reconcile();
     store.upsertRoute({ id: "research", displayName: "Research", recipeId: "qwen3.6-35b-a3b-nvfp4", enabled: true });
@@ -82,7 +93,7 @@ describe("vLLM model reconciliation", () => {
       recipe: { ...(qwenRegistration(layout.modelRoot).recipe as object), id: "escape" },
     }, "escape.json");
 
-    expect(new VllmModelReconciler(store, paths, layout, { runtimePathExists: () => true }).reconcile())
+    expect(new VllmModelReconciler(store, paths, layout, { runtimePathExists: () => true, chatTemplateReader: () => undefined }).reconcile())
       .toEqual({ registered: [], unregistered: [] });
     expect(store.listRecipes()).toEqual([]);
     store.close();
@@ -91,7 +102,7 @@ describe("vLLM model reconciliation", () => {
   it("refreshes the managed launch contract while preserving a user rename", () => {
     const { store, paths, layout } = fixture();
     writeRegistration(paths.modelRoot, qwenRegistration(layout.modelRoot));
-    const reconciler = new VllmModelReconciler(store, paths, layout, { runtimePathExists: () => true });
+    const reconciler = new VllmModelReconciler(store, paths, layout, { runtimePathExists: () => true, chatTemplateReader: () => undefined });
     reconciler.reconcile();
     const recipe = store.listRecipes()[0]!;
     store.upsertRecipe({
@@ -117,7 +128,7 @@ describe("vLLM model reconciliation", () => {
     store.upsertRoute({ id: "research", displayName: "Research", recipeId: "cloud-worker", enabled: true });
     writeRegistration(paths.modelRoot, qwenRegistration(layout.modelRoot));
 
-    new VllmModelReconciler(store, paths, layout, { runtimePathExists: () => true }).reconcile();
+    new VllmModelReconciler(store, paths, layout, { runtimePathExists: () => true, chatTemplateReader: () => undefined }).reconcile();
 
     expect(store.listRoutes()).toEqual([expect.objectContaining({ id: "research", recipeId: "cloud-worker" })]);
     store.close();
@@ -128,7 +139,7 @@ describe("vLLM model reconciliation", () => {
     store.upsertRecipe(externalRecipe());
     store.upsertRoute({ id: "research", displayName: "Research", recipeId: "cloud-worker", enabled: true });
 
-    expect(new VllmModelReconciler(store, paths, layout, { runtimePathExists: () => false }).reconcile())
+    expect(new VllmModelReconciler(store, paths, layout, { runtimePathExists: () => false, chatTemplateReader: () => undefined }).reconcile())
       .toEqual({ registered: [], unregistered: [] });
     expect(store.listRoutes()).toContainEqual(expect.objectContaining({ id: "research", recipeId: "cloud-worker" }));
     store.close();

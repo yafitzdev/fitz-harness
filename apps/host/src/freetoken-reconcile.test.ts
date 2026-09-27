@@ -17,7 +17,13 @@ describe("FreeToken model reconciliation", () => {
     const { store, paths } = fixture();
     writeRegistration(paths.modelRoot, registration());
     const runtimes = discoverFreeTokenRuntimeTargets(paths);
-    const reconciler = new FreeTokenModelReconciler(store, paths, runtimes, { runtimePathExists: () => true });
+    const reconciler = new FreeTokenModelReconciler(store, paths, runtimes, {
+      runtimePathExists: () => true,
+      chatTemplateReader: () => `{% if enable_thinking is undefined or enable_thinking is true %}
+        {% set resolved_reasoning_effort = reasoning_effort|default('xhigh') %}
+        {% if resolved_reasoning_effort not in ('xhigh', 'medium', 'low') %}{% endif %}
+        {% if preserve_thinking is undefined or preserve_thinking is true %}{% endif %}`,
+    });
 
     expect(reconciler.reconcile()).toEqual({ registered: ["qwen3.8-flash-next-nvfp4"], unregistered: [] });
     expect([...runtimes]).toEqual([["freetoken-wsl-lab", { distribution: "WSL-Lab", user: "yanfi" }]]);
@@ -37,6 +43,11 @@ describe("FreeToken model reconciliation", () => {
       capabilities: expect.objectContaining({
         toolCalls: true,
         maxConcurrentGenerations: 2,
+        chatTemplateReasoning: {
+          effort: { field: "reasoning_effort", values: { light: "low", normal: "medium", high: "xhigh" } },
+          enabled: "enable_thinking",
+          preserve: "preserve_thinking",
+        },
         modalities: { input: ["text", "image"], output: [] },
       }),
       configuration: expect.objectContaining({
@@ -81,7 +92,7 @@ describe("FreeToken model reconciliation", () => {
     writeRegistration(paths.modelRoot, canonical);
     const runtimes = new Map([...managedLinuxRuntimeMap(managedLinuxRuntimeLayout(paths)), ...discoverFreeTokenRuntimeTargets(paths)]);
     expect([...runtimes]).toEqual([["inference-linux", { distribution: "wsl-inference" }]]);
-    const reconciler = new FreeTokenModelReconciler(store, paths, runtimes, { runtimePathExists: () => true });
+    const reconciler = new FreeTokenModelReconciler(store, paths, runtimes, { runtimePathExists: () => true, chatTemplateReader: () => undefined });
     expect(reconciler.reconcile()).toEqual({ registered: [canonical.id], unregistered: [] });
     expect(store.listRecipes()[0]!.configuration).toEqual(expect.objectContaining({
       enginePath: "/llm/engines/freetoken",
@@ -96,7 +107,7 @@ describe("FreeToken model reconciliation", () => {
     const declared = registration();
     writeRegistration(paths.modelRoot, declared);
     const runtimes = discoverFreeTokenRuntimeTargets(paths);
-    const reconciler = new FreeTokenModelReconciler(store, paths, runtimes, { runtimePathExists: () => true });
+    const reconciler = new FreeTokenModelReconciler(store, paths, runtimes, { runtimePathExists: () => true, chatTemplateReader: () => undefined });
     const adapter = new ManagedOpenAIEngineAdapter({ linuxRuntimes: runtimes, allocateManagedPort: async (_target, allocation) => allocation.port });
     reconciler.reconcile();
     const original = await adapter.buildLaunchSpec(store.listRecipes()[0]!, { host: "127.0.0.1", port: 19000 });
@@ -132,6 +143,7 @@ describe("FreeToken model reconciliation", () => {
     let present = true;
     const reconciler = new FreeTokenModelReconciler(store, paths, discoverFreeTokenRuntimeTargets(paths), {
       runtimePathExists: (_target, _path, kind) => kind === "executable" || present,
+      chatTemplateReader: () => undefined,
     });
     reconciler.reconcile();
     store.upsertRoute({ id: "default", displayName: "Default", recipeId: "qwen3.8-flash-next-nvfp4", enabled: true });
@@ -157,7 +169,7 @@ describe("FreeToken model reconciliation", () => {
     writeRegistration(paths.modelRoot, registration("second", "other-user"), "conflict.json");
 
     expect(discoverFreeTokenRuntimeTargets(paths).size).toBe(0);
-    expect(new FreeTokenModelReconciler(store, paths, new Map(), { runtimePathExists: () => true }).reconcile())
+    expect(new FreeTokenModelReconciler(store, paths, new Map(), { runtimePathExists: () => true, chatTemplateReader: () => undefined }).reconcile())
       .toEqual({ registered: [], unregistered: [] });
     expect(store.listRecipes()).toEqual([]);
     store.close();
@@ -166,7 +178,7 @@ describe("FreeToken model reconciliation", () => {
   it("refreshes launch settings while preserving an administrator rename", () => {
     const { store, paths } = fixture();
     writeRegistration(paths.modelRoot, registration());
-    const reconciler = new FreeTokenModelReconciler(store, paths, discoverFreeTokenRuntimeTargets(paths), { runtimePathExists: () => true });
+    const reconciler = new FreeTokenModelReconciler(store, paths, discoverFreeTokenRuntimeTargets(paths), { runtimePathExists: () => true, chatTemplateReader: () => undefined });
     reconciler.reconcile();
     const recipe = store.listRecipes()[0]!;
     store.upsertRecipe({ ...recipe, displayName: "My FreeToken", configuration: { ...recipe.configuration, command: "/stale/ft" } });

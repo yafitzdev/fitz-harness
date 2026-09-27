@@ -60,8 +60,10 @@ export interface ChatCompletionRequest {
   tool_choice?: ChatToolChoice;
   parallel_tool_calls?: boolean;
   stream_options?: ChatCompletionStreamOptions;
-  chat_template_kwargs?: { preserve_thinking?: boolean; enable_thinking?: boolean };
+  chat_template_kwargs?: ChatTemplateKwargs;
 }
+
+export type ChatTemplateKwargs = Record<string, string | number | boolean | null>;
 
 export interface InferenceRequest {
   id: string;
@@ -76,7 +78,7 @@ export interface InferenceRequest {
   toolChoice?: ChatToolChoice;
   parallelToolCalls?: boolean;
   streamOptions?: { includeUsage?: boolean };
-  chatTemplateKwargs?: { preserve_thinking?: boolean; enable_thinking?: boolean };
+  chatTemplateKwargs?: ChatTemplateKwargs;
 }
 
 export interface InferenceDelta {
@@ -181,11 +183,14 @@ export function parseChatCompletionRequest(value: unknown): ChatCompletionReques
   }
   if (value.chat_template_kwargs !== undefined) {
     if (!isRecord(value.chat_template_kwargs)) throw new TypeError("chat_template_kwargs must be an object");
-    const kwargs: { preserve_thinking?: boolean; enable_thinking?: boolean } = {};
-    for (const key of ["preserve_thinking", "enable_thinking"] as const) {
-      const option = value.chat_template_kwargs[key];
-      if (option !== undefined && typeof option !== "boolean") throw new TypeError(`chat_template_kwargs.${key} must be a boolean`);
-      if (option !== undefined) kwargs[key] = option;
+    const kwargs: ChatTemplateKwargs = {};
+    for (const [key, option] of Object.entries(value.chat_template_kwargs)) {
+      if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(key)) throw new TypeError(`chat_template_kwargs.${key} has an invalid field name`);
+      if (option !== null && !["string", "number", "boolean"].includes(typeof option)) {
+        throw new TypeError(`chat_template_kwargs.${key} must be a string, number, boolean, or null`);
+      }
+      if (typeof option === "number" && !Number.isFinite(option)) throw new TypeError(`chat_template_kwargs.${key} must be finite`);
+      kwargs[key] = option as string | number | boolean | null;
     }
     request.chat_template_kwargs = kwargs;
   }

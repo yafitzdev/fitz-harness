@@ -57,14 +57,20 @@ describe("parseChatCompletionRequest", () => {
     expect(parseChatCompletionRequest({
       model: "default",
       messages: [{ role: "assistant", content: "answer", reasoning_content: "reasoning" }],
-      chat_template_kwargs: { enable_thinking: true, preserve_thinking: true },
+      chat_template_kwargs: { enable_thinking: true, preserve_thinking: true, reasoning_effort: "xhigh", thinking_budget: 8192 },
     })).toMatchObject({
       messages: [{ role: "assistant", content: "answer", reasoning_content: "reasoning" }],
-      chat_template_kwargs: { enable_thinking: true, preserve_thinking: true },
+      chat_template_kwargs: { enable_thinking: true, preserve_thinking: true, reasoning_effort: "xhigh", thinking_budget: 8192 },
     });
     expect(() => parseChatCompletionRequest({
       model: "default", messages: [{ role: "user", content: "hi", reasoning_content: "invalid" }],
     })).toThrow("requires an assistant string");
+    expect(() => parseChatCompletionRequest({
+      model: "default", messages: [{ role: "user", content: "hi" }], chat_template_kwargs: { "bad-field": true },
+    })).toThrow("invalid field name");
+    expect(() => parseChatCompletionRequest({
+      model: "default", messages: [{ role: "user", content: "hi" }], chat_template_kwargs: { enable_thinking: { nested: true } },
+    })).toThrow("must be a string, number, boolean, or null");
   });
 
   it("accepts the OpenAI streaming usage option", () => {

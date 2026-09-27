@@ -5,7 +5,7 @@ import { access, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { Type } from "typebox";
-import { broadFilesystemScanReason, buildFitzSystemInstructions, compactEphemeralToolResult, FITZ_RUNTIME_CONTROL_ACTIVATION, previewToolResultContent, PiAgentRuntime, readEnabledExtensionDirs, withoutAssistantTextForTools, type PiSession, type PiSessionFactory, type ToolDefinition } from "./pi-agent-runtime.js";
+import { broadFilesystemScanReason, buildFitzSystemInstructions, compactEphemeralToolResult, FITZ_RUNTIME_CONTROL_ACTIVATION, previewToolResultContent, PiAgentRuntime, readEnabledExtensionDirs, reasoningTemplateKwargs, withoutAssistantTextForTools, type PiSession, type PiSessionFactory, type ToolDefinition } from "./pi-agent-runtime.js";
 
 function testTool(name: string): ToolDefinition {
   const parameters = Type.Object({});
@@ -491,6 +491,39 @@ describe("PiAgentRuntime", () => {
     });
     for await (const _event of runtime.run({ model: "default", messages: [{ role: "user", content: "hi" }] })) { /* consume */ }
     expect(seen).toBe("qwen-chat-template");
+  });
+
+  it("passes model template reasoning controls through the session boundary", async () => {
+    const controls = {
+      effort: { field: "reasoning_effort", values: { light: "low", normal: "medium", high: "xhigh" } },
+      enabled: "enable_thinking",
+      preserve: "preserve_thinking",
+    } as const;
+    let seen: unknown;
+    const runtime = new PiAgentRuntime({
+      reasoningControls: () => controls,
+      createSession: async (options) => {
+        seen = options.reasoningControls;
+        return { subscribe: (listener) => { listener({ type: "message_update", assistantMessageEvent: { type: "text_delta", delta: "ok" } }); return () => undefined; }, prompt: async () => undefined, abort: async () => undefined, dispose: () => undefined };
+      },
+    });
+    for await (const _event of runtime.run({ model: "default", effort: "high", messages: [{ role: "user", content: "hi" }] })) { /* consume */ }
+    expect(seen).toEqual(controls);
+  });
+
+  it("maps discovered fields to Pi's deterministic template variables", () => {
+    expect(reasoningTemplateKwargs({
+      effort: { field: "reasoning_effort", values: { light: "low", normal: "medium", high: "xhigh" } },
+      enabled: "enable_thinking",
+      preserve: "preserve_thinking",
+      budget: "thinking_budget",
+    })).toEqual({
+      reasoning_effort: { $var: "thinking.effort" },
+      enable_thinking: { $var: "thinking.enabled" },
+      preserve_thinking: true,
+      thinking_budget: { $var: "thinking.budget", omitWhenOff: true },
+    });
+    expect(reasoningTemplateKwargs({})).toEqual({});
   });
 
   it("resolves the thinking level from each request's effort", async () => {

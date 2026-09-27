@@ -41,6 +41,12 @@ FreeToken registrations use engine: "freetoken" and format: "ftw-nvfp4". The inf
 
 FreeToken registrations may set recipe.serving.pinBudgetGb to a positive number of GiB. Fitz passes it as FREETOKEN_PIN_BUDGET_GB to the managed WSL process; omission retains FreeToken's default. This is a measured machine setting, not a universal WSL limit. This PC's Qwen3.8 registration uses 64 with moeStrategy: "offload", matching the tested 128K configuration. Fitz invokes the registered ft executable directly, so environment settings in separate shell launchers do not apply.
 
+## Chat-template reasoning controls
+
+Local recipe discovery reads the model's own Jinja chat template and records only exact, centrally registered reasoning conventions. FreeToken and vLLM read `chat_template.jinja` or `tokenizer_config.json`; llama.cpp reads the `tokenizer.chat_template` GGUF metadata value. The protocol registry recognizes effort, thinking-enable, reasoning-preservation, and reasoning-budget field families. It also derives the model's declared effort values, so the product's Light, Normal, and High choices can map to values such as `low`, `medium`, and `xhigh` without a model-name branch.
+
+The detected controls are recipe capabilities. At request time the selected recipe is the single source for the fields sent through `chat_template_kwargs`. If the template cannot be read, contains no recognized fields, or declares an ambiguous effort scale, Fitz does not invent a mapping or send an override; the model template keeps its defaults.
+
 ## Common local policy
 
 The host administrator assigns one local text recipe to **Default**. That recipe may use NInfer, llama.cpp, vLLM, or another conforming adapter. Fitz warms it at startup, keeps it resident, and force-stops it when the hosting desktop closes.

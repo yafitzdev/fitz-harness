@@ -61,6 +61,9 @@ export interface EngineCapabilities {
   responseFormat: boolean;
   minP: boolean;
   maxConcurrentGenerations: number;
+  /** Model-template controls discovered from the effective Jinja source.
+   * Absent means requests must leave the template's defaults untouched. */
+  chatTemplateReasoning?: import("./chat-template-reasoning.js").ChatTemplateReasoningControls;
   modalities?: ModalityCapabilities; // absent ⇒ chat-only recipe
 }
 

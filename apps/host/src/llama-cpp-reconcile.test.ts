@@ -51,6 +51,20 @@ describe("llama.cpp model reconciliation", () => {
     store.close();
   });
 
+  it("discovers reasoning controls from GGUF tokenizer metadata", () => {
+    const { store, paths } = fixture();
+    const model = join(paths.ggufModelRoot, "org", "Reasoning-Q5.gguf");
+    mkdirSync(dirname(model), { recursive: true });
+    writeFileSync(model, ggufWithChatTemplate("{% if enable_thinking %}{{ reasoning_effort }}{% endif %}"));
+
+    new LlamaCppModelReconciler(store, paths).reconcile();
+
+    expect(store.listRecipes()[0]?.capabilities.chatTemplateReasoning).toEqual({
+      enabled: "enable_thinking",
+    });
+    store.close();
+  });
+
   it("discards legacy worker allocation while preserving a user rename", () => {
     const { store, paths } = fixture();
     const model = join(paths.ggufModelRoot, "org", "repo", "Model-Q5_K_M.gguf");
@@ -212,6 +226,16 @@ function ggufWithTensor(name: string): Buffer {
   return Buffer.concat([
     Buffer.from("GGUF"), u32(3), u64(1), u64(0),
     string(name), u32(1), u64(1), u32(0), u64(0),
+  ]);
+}
+
+function ggufWithChatTemplate(template: string): Buffer {
+  const u32 = (value: number) => { const buffer = Buffer.alloc(4); buffer.writeUInt32LE(value); return buffer; };
+  const u64 = (value: number) => { const buffer = Buffer.alloc(8); buffer.writeBigUInt64LE(BigInt(value)); return buffer; };
+  const string = (value: string) => { const bytes = Buffer.from(value); return Buffer.concat([u64(bytes.length), bytes]); };
+  return Buffer.concat([
+    Buffer.from("GGUF"), u32(3), u64(0), u64(1),
+    string("tokenizer.chat_template"), u32(8), string(template),
   ]);
 }
 

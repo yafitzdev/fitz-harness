@@ -1,8 +1,7 @@
 import { RouteResolver } from "@fitz/inference-core";
 import type { SqliteStore } from "@fitz/storage";
-import { LOCAL_MAIN_CONTEXT_TOKENS, LOCAL_WORKER_CONTEXT_TOKENS, resolveLocalAgentTopology, type AgentRunRequest, type InferenceExecutionClass, type Recipe, type ResolvedAgentTopology } from "@fitz/protocol";
+import { LOCAL_MAIN_CONTEXT_TOKENS, LOCAL_WORKER_CONTEXT_TOKENS, resolveLocalAgentTopology, type AgentRunRequest, type ChatTemplateReasoningControls, type InferenceExecutionClass, type Recipe, type ResolvedAgentTopology } from "@fitz/protocol";
 import { UserRouteResolver } from "./user-route-resolver.js";
-import type { ThinkingFormat } from "@fitz/agent-pi";
 
 /** Context window of the exact owner-scoped recipe Pi will call. Fast is an
  * internal cloud role. Unknown or unconfigured roles use Pi's 100k construction
@@ -45,13 +44,10 @@ export function contextTokensForAgentRequest(
   }
 }
 
-/** Reasoning is normalized for every engine. This selects only the resolved
- * provider's wire-level controls. NInfer can preserve closed-turn Qwen
- * reasoning, keeping recurrent prefix reuse intact across tool loops. */
-export function thinkingFormatForAgentRequest(store: SqliteStore, request: AgentRunRequest, ownerUserId = "local"): ThinkingFormat | undefined {
+/** Returns only controls proven by the selected model's effective template. */
+export function reasoningControlsForAgentRequest(store: SqliteStore, request: AgentRunRequest, ownerUserId = "local"): ChatTemplateReasoningControls | undefined {
   try {
-    const resolved = routeResolver(store).resolve(request.model, ownerUserId, request.model === "fast");
-    return resolved.recipe.adapter === "ninfer" ? "ninfer" : undefined;
+    return routeResolver(store).resolve(request.model, ownerUserId, request.model === "fast").recipe.capabilities.chatTemplateReasoning;
   } catch {
     return undefined;
   }

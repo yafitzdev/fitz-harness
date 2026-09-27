@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { SqliteStore } from "@fitz/storage";
-import { contextTokensForAgentRequest, contextTokensForRoute, strictToolSchemasForAgentRequest, thinkingFormatForAgentRequest } from "./route-context.js";
+import { contextTokensForAgentRequest, contextTokensForRoute, reasoningControlsForAgentRequest, strictToolSchemasForAgentRequest } from "./route-context.js";
 
 function recipe(store: SqliteStore, id: string, contextTokens: number): void {
   store.upsertRecipe({
@@ -56,17 +56,20 @@ describe("contextTokensForRoute", () => {
     }
   });
 
-  it("selects Qwen template controls only for a resolved NInfer recipe", () => {
+  it("resolves the selected recipe's discovered template controls", () => {
     const store = SqliteStore.memory();
     try {
       recipe(store, "local", 100_000);
       const local = store.listRecipes().find((candidate) => candidate.id === "local")!;
-      store.upsertRecipe({ ...local, adapter: "ninfer" });
+      const chatTemplateReasoning = {
+        effort: { field: "reasoning_effort", values: { light: "low", normal: "medium", high: "xhigh" } },
+        enabled: "enable_thinking",
+        preserve: "preserve_thinking",
+      } as const;
+      store.upsertRecipe({ ...local, capabilities: { ...local.capabilities, chatTemplateReasoning } });
       store.upsertRoute({ id: "default", displayName: "Default", recipeId: "local", enabled: true, isDefault: true });
-      expect(thinkingFormatForAgentRequest(store, { model: "default", messages: [] })).toBe("ninfer");
-
-      store.upsertRecipe({ ...local, adapter: "openai-compatible" });
-      expect(thinkingFormatForAgentRequest(store, { model: "default", messages: [] })).toBeUndefined();
+      expect(reasoningControlsForAgentRequest(store, { model: "default", messages: [] })).toEqual(chatTemplateReasoning);
+      expect(reasoningControlsForAgentRequest(store, { model: "missing", messages: [] })).toBeUndefined();
     } finally {
       store.close();
     }

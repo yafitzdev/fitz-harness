@@ -39,6 +39,32 @@ export function ggufHasTensor(path: string, matches: (name: string) => boolean):
   }
 }
 
+/** Reads one string-valued metadata entry without loading tensor data. */
+export function ggufMetadataString(path: string, expectedKey: string): string | undefined {
+  let descriptor = -1;
+  try {
+    descriptor = openSync(path, "r");
+    const reader = new GgufHeaderReader(descriptor, fstatSync(descriptor).size);
+    if (reader.text(4) !== "GGUF") return undefined;
+    const version = reader.u32();
+    if (version < 2 || version > 3) return undefined;
+    const tensorCount = reader.count();
+    const metadataCount = reader.count();
+    if (tensorCount > MAX_COLLECTION_ITEMS || metadataCount > MAX_COLLECTION_ITEMS) return undefined;
+    for (let index = 0; index < metadataCount; index += 1) {
+      const key = reader.string();
+      const type = reader.u32();
+      if (key === expectedKey && type === 8) return reader.string();
+      reader.skipValue(type);
+    }
+    return undefined;
+  } catch {
+    return undefined;
+  } finally {
+    if (descriptor >= 0) closeSync(descriptor);
+  }
+}
+
 class GgufHeaderReader {
   #position = 0;
   readonly #buffer = Buffer.allocUnsafe(READ_BUFFER_BYTES);

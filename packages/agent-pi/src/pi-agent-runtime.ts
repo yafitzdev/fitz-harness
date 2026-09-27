@@ -1,5 +1,5 @@
 import type { AgentRuntime, AgentRuntimeEvent, AgentRuntimeRun, AgentRuntimeRunOptions } from "@fitz/agent-core";
-import type { AgentRunRequest, ChatMessage, ToolAccessMode } from "@fitz/protocol";
+import type { AgentRunRequest, ChatMessage, ChatTemplateReasoningControls, ToolAccessMode } from "@fitz/protocol";
 import type { JsonObject, JsonValue, Message, Model } from "@earendil-works/pi-ai/compat";
 import type { AgentToolResult, ToolDefinition } from "@earendil-works/pi-coding-agent";
 export type { ToolDefinition } from "@earendil-works/pi-coding-agent";
@@ -35,7 +35,7 @@ type PiEvent =
   | { type: "tool_execution_end"; toolCallId: string; toolName: string; result: unknown; isError?: boolean };
 /** Pi thinking levels. Maps to the SDK's `ThinkingLevel`; kept local so the runtime boundary stays SDK-free. */
 export type ThinkingLevel = "off" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max";
-export type ThinkingFormat = "openai" | "openrouter" | "deepseek" | "together" | "zai" | "qwen" | "chat-template" | "qwen-chat-template" | "string-thinking" | "ant-ling" | "ninfer";
+export type ThinkingFormat = "openai" | "openrouter" | "deepseek" | "together" | "zai" | "qwen" | "chat-template" | "qwen-chat-template" | "string-thinking" | "ant-ling";
 export interface PiImageContent { type: "image"; data: string; mimeType: string }
 export interface PiSession {
   subscribe(listener: (event: PiEvent) => void): () => void;
@@ -104,6 +104,8 @@ export type PiSessionFactory = (options: {
   llmRoot: string;
   thinkingLevel?: ThinkingLevel;
   thinkingFormat?: ThinkingFormat;
+  /** Exact template arguments discovered for the selected model. */
+  reasoningControls?: ChatTemplateReasoningControls;
   /** Whether the selected model endpoint accepts strict function schemas. */
   supportsStrictMode?: boolean;
   /** Hard cap applied after secret redaction and before a tool result enters
@@ -144,6 +146,7 @@ export interface PiAgentRuntimeOptions {
   /** Provider wire format selected from the resolved recipe. Reasoning events
    * remain one engine-agnostic Fitz contract regardless of this transport. */
   thinkingFormat?: ThinkingFormat | ((request: AgentRunRequest, context?: AgentRuntimeRunOptions) => ThinkingFormat | undefined);
+  reasoningControls?: ChatTemplateReasoningControls | ((request: AgentRunRequest, context?: AgentRuntimeRunOptions) => ChatTemplateReasoningControls | undefined);
   /** Per-route capability; the runtime never infers this from an engine name. */
   supportsStrictMode?: boolean | ((request: AgentRunRequest, context?: AgentRuntimeRunOptions) => boolean);
   /** Maximum substantive root-agent tool calls. Planning and delegation calls
@@ -217,6 +220,7 @@ export class PiAgentRuntime implements AgentRuntime {
   readonly #contextWindow: number | ((request: AgentRunRequest, context?: AgentRuntimeRunOptions) => number);
   readonly #thinkingLevel: ThinkingLevel | ((request: AgentRunRequest, context?: AgentRuntimeRunOptions) => ThinkingLevel);
   readonly #thinkingFormat: ThinkingFormat | ((request: AgentRunRequest, context?: AgentRuntimeRunOptions) => ThinkingFormat | undefined) | undefined;
+  readonly #reasoningControls: ChatTemplateReasoningControls | ((request: AgentRunRequest, context?: AgentRuntimeRunOptions) => ChatTemplateReasoningControls | undefined) | undefined;
   readonly #supportsStrictMode: boolean | ((request: AgentRunRequest, context?: AgentRuntimeRunOptions) => boolean) | undefined;
   readonly #toolCallBudget: number | ((request: AgentRunRequest, context?: AgentRuntimeRunOptions) => number | undefined) | undefined;
   readonly #createSession: PiSessionFactory;
@@ -240,6 +244,7 @@ export class PiAgentRuntime implements AgentRuntime {
     this.#contextWindow = options.contextWindow ?? 100_000;
     this.#thinkingLevel = options.thinkingLevel ?? "off";
     this.#thinkingFormat = options.thinkingFormat;
+    this.#reasoningControls = options.reasoningControls;
     this.#supportsStrictMode = options.supportsStrictMode;
     this.#toolCallBudget = options.toolCallBudget;
     this.#createSession = options.createSession ?? createSdkSession;
@@ -267,6 +272,7 @@ export class PiAgentRuntime implements AgentRuntime {
     const contextWindow = typeof this.#contextWindow === "function" ? this.#contextWindow(request, options) : this.#contextWindow;
     const thinkingLevel = typeof this.#thinkingLevel === "function" ? this.#thinkingLevel(request, options) : this.#thinkingLevel;
     const thinkingFormat = typeof this.#thinkingFormat === "function" ? this.#thinkingFormat(request, options) : this.#thinkingFormat;
+    const reasoningControls = typeof this.#reasoningControls === "function" ? this.#reasoningControls(request, options) : this.#reasoningControls;
     const supportsStrictMode = typeof this.#supportsStrictMode === "function" ? this.#supportsStrictMode(request, options) : this.#supportsStrictMode;
     const input: Array<"text" | "image"> = request.messages.some((message) =>
       Array.isArray(message.content) && message.content.some((part) => part.type === "image_url"))
@@ -295,6 +301,7 @@ export class PiAgentRuntime implements AgentRuntime {
         llmRoot: this.#llmRoot,
         thinkingLevel,
         ...(thinkingFormat ? { thinkingFormat } : {}),
+        ...(reasoningControls ? { reasoningControls } : {}),
         ...(supportsStrictMode !== undefined ? { supportsStrictMode } : {}),
         maxToolResultChars: request.delegation ? 8_000 : 12_000,
         ...(this.#spillToolResult ? { spillResult: (spill) => this.#spillToolResult!({ ...spill, ...(options?.runId ? { runId: options.runId } : {}), ...(request.sessionId ? { sessionId: request.sessionId } : {}) }) } : {}),
@@ -591,6 +598,11 @@ async function createSdkSession(options: Parameters<PiSessionFactory>[0]): Promi
     cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
     contextWindow: options.contextWindow,
     maxTokens: options.maxTokens,
+    ...(options.reasoningControls?.effort ? { thinkingLevelMap: {
+      low: options.reasoningControls.effort.values.light,
+      medium: options.reasoningControls.effort.values.normal,
+      high: options.reasoningControls.effort.values.high,
+    } } : {}),
     ...(options.workContext ? { headers: workContextHeaders(options.workContext) } : {}),
     compat: {
       supportsStore: false,
@@ -599,8 +611,8 @@ async function createSdkSession(options: Parameters<PiSessionFactory>[0]): Promi
       supportsUsageInStreaming: true,
       maxTokensField: "max_tokens",
       supportsStrictMode: options.supportsStrictMode ?? true,
-      ...(options.thinkingFormat === "ninfer"
-        ? { thinkingFormat: "chat-template" as const, chatTemplateKwargs: { preserve_thinking: true } }
+      ...(options.reasoningControls
+        ? { thinkingFormat: "chat-template" as const, chatTemplateKwargs: reasoningTemplateKwargs(options.reasoningControls) }
         : options.thinkingFormat ? { thinkingFormat: options.thinkingFormat } : {}),
     },
   };
@@ -829,6 +841,20 @@ async function createSdkSession(options: Parameters<PiSessionFactory>[0]): Promi
       activeToolLeases.clear();
       session.dispose();
     },
+  };
+}
+
+type ReasoningTemplateValue = string | number | boolean | null | {
+  $var: "thinking.enabled" | "thinking.effort" | "thinking.budget";
+  omitWhenOff?: boolean;
+};
+
+export function reasoningTemplateKwargs(controls: ChatTemplateReasoningControls): Record<string, ReasoningTemplateValue> {
+  return {
+    ...(controls.effort ? { [controls.effort.field]: { $var: "thinking.effort" } } : {}),
+    ...(controls.enabled ? { [controls.enabled]: { $var: "thinking.enabled" } } : {}),
+    ...(controls.preserve ? { [controls.preserve]: true } : {}),
+    ...(controls.budget ? { [controls.budget]: { $var: "thinking.budget", omitWhenOff: true } } : {}),
   };
 }
 

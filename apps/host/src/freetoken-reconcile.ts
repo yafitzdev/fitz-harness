@@ -3,10 +3,11 @@ import { mkdirSync, readFileSync, readdirSync } from "node:fs";
 import { join, posix, resolve } from "node:path";
 import type { ManagedLinuxRuntimeTarget } from "@fitz/adapter-openai-compatible";
 import type { RouteResolver } from "@fitz/inference-core";
-import type { Recipe } from "@fitz/protocol";
+import { detectChatTemplateReasoningControls, type Recipe } from "@fitz/protocol";
 import type { SqliteStore } from "@fitz/storage";
 import type { FitzRuntimePaths } from "./runtime-paths.js";
 import { MANAGED_LINUX_DISTRIBUTION, MANAGED_LINUX_GUEST_ROOT, MANAGED_LINUX_RUNTIME_ID } from "./managed-linux-runtime.js";
+import { readRuntimeChatTemplate, type RuntimeChatTemplateTarget } from "./runtime-chat-template.js";
 
 export const FREETOKEN_PLAYBOOK_ID = "freetoken";
 const REGISTRATION_DIRECTORY = "freetoken";
@@ -59,6 +60,7 @@ export interface FreeTokenReconcileResult {
 }
 
 type RuntimePathExists = (target: ManagedLinuxRuntimeTarget, path: string, kind: "directory" | "executable") => boolean;
+type ChatTemplateReader = (target: RuntimeChatTemplateTarget, modelPath: string) => string | undefined;
 
 /** Discovers the explicitly registered WSL runtimes before adapters are built.
  * Conflicting runtime declarations are ignored rather than choosing one based
@@ -91,17 +93,19 @@ export class FreeTokenModelReconciler {
   readonly #registrationRoot: string;
   readonly #runtimes: ReadonlyMap<string, ManagedLinuxRuntimeTarget>;
   readonly #runtimePathExists: RuntimePathExists;
+  readonly #chatTemplateReader: ChatTemplateReader;
 
   constructor(
     store: SqliteStore,
     paths: FitzRuntimePaths,
     runtimes: ReadonlyMap<string, ManagedLinuxRuntimeTarget>,
-    options: { runtimePathExists?: RuntimePathExists } = {},
+    options: { runtimePathExists?: RuntimePathExists; chatTemplateReader?: ChatTemplateReader } = {},
   ) {
     this.#store = store;
     this.#registrationRoot = registrationRoot(paths);
     this.#runtimes = runtimes;
     this.#runtimePathExists = options.runtimePathExists ?? runtimePathExists;
+    this.#chatTemplateReader = options.chatTemplateReader ?? readRuntimeChatTemplate;
   }
 
   reconcile(routes?: RouteResolver): FreeTokenReconcileResult {
@@ -145,6 +149,10 @@ export class FreeTokenModelReconciler {
   #recipe(registration: FreeTokenRegistration, existing?: Recipe): Recipe {
     const declared = registration.recipe;
     const serving = declared.serving;
+    const target = this.#runtimes.get(registration.runtime.id)!;
+    const chatTemplateReasoning = detectChatTemplateReasoningControls(
+      this.#chatTemplateReader(target, registration.payload.path),
+    );
     const args = [
       "serve",
       "--model", registration.payload.path,
@@ -176,6 +184,7 @@ export class FreeTokenModelReconciler {
         responseFormat: false,
         minP: true,
         maxConcurrentGenerations: serving.maxRunningRequests,
+        ...(chatTemplateReasoning ? { chatTemplateReasoning } : {}),
         modalities: { input: ["text", "image"], output: [] },
       },
       lifecycle: { loadPolicy: "onDemand", evictionPolicy: "never", idleTtlSeconds: 0, minimumResidencySeconds: 0 },

@@ -107,11 +107,11 @@ describe("OpenAICompatibleClient model discovery", () => {
     for await (const _delta of client.streamChat("https://example.test/v1", "qwen", {
       id: "req-history", routeId: "default",
       messages: [{ role: "assistant", content: "answer", reasoning_content: "reasoning" }],
-      chatTemplateKwargs: { enable_thinking: true, preserve_thinking: true },
+      chatTemplateKwargs: { enable_thinking: true, preserve_thinking: true, reasoning_effort: "xhigh", thinking_budget: 8192 },
     }, new AbortController().signal)) { /* consume */ }
     expect(body).toMatchObject({
       messages: [{ role: "assistant", content: "answer", reasoning_content: "reasoning" }],
-      chat_template_kwargs: { enable_thinking: true, preserve_thinking: true },
+      chat_template_kwargs: { enable_thinking: true, preserve_thinking: true, reasoning_effort: "xhigh", thinking_budget: 8192 },
     });
   });
 

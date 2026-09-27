@@ -3,11 +3,12 @@ import { mkdirSync, readFileSync, readdirSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { posix } from "node:path";
 import type { RouteResolver } from "@fitz/inference-core";
-import type { Recipe } from "@fitz/protocol";
+import { detectChatTemplateReasoningControls, type Recipe } from "@fitz/protocol";
 import type { SqliteStore } from "@fitz/storage";
 import type { ManagedLinuxRuntimeLayout } from "./managed-linux-runtime.js";
 import type { FitzRuntimePaths } from "./runtime-paths.js";
 import { withLocalAgentCapacity } from "./local-agent-capacity.js";
+import { readRuntimeChatTemplate, type RuntimeChatTemplateTarget } from "./runtime-chat-template.js";
 
 export const VLLM_PLAYBOOK_ID = "vllm";
 
@@ -49,6 +50,7 @@ export interface VllmReconcileResult {
 }
 
 type RuntimePathExists = (path: string, kind: "directory" | "executable") => boolean;
+type ChatTemplateReader = (target: RuntimeChatTemplateTarget, modelPath: string) => string | undefined;
 
 /** Materializes vLLM recipes from the persistent host registry when their
  * runtime-resident payloads exist. Registration records survive payload
@@ -58,17 +60,19 @@ export class VllmModelReconciler {
   readonly #layout: ManagedLinuxRuntimeLayout;
   readonly #registrationRoot: string;
   readonly #runtimePathExists: RuntimePathExists;
+  readonly #chatTemplateReader: ChatTemplateReader;
 
   constructor(
     store: SqliteStore,
     paths: FitzRuntimePaths,
     layout: ManagedLinuxRuntimeLayout,
-    options: { runtimePathExists?: RuntimePathExists } = {},
+    options: { runtimePathExists?: RuntimePathExists; chatTemplateReader?: ChatTemplateReader } = {},
   ) {
     this.#store = store;
     this.#layout = layout;
     this.#registrationRoot = resolve(join(paths.modelRoot, VLLM_PLAYBOOK_ID));
     this.#runtimePathExists = options.runtimePathExists ?? ((path, kind) => runtimePathExists(layout, path, kind));
+    this.#chatTemplateReader = options.chatTemplateReader ?? readRuntimeChatTemplate;
   }
 
   reconcile(routes?: RouteResolver): VllmReconcileResult {
@@ -138,6 +142,9 @@ export class VllmModelReconciler {
   #recipe(registration: VllmModelRegistration, executable: string, existing?: Recipe): Recipe {
     const declared = registration.recipe;
     const serving = declared.serving;
+    const chatTemplateReasoning = detectChatTemplateReasoningControls(
+      this.#chatTemplateReader({ distribution: this.#layout.distribution }, registration.payload.path),
+    );
     // Optimization level is registration-owned because vLLM startup/throughput
     // tradeoffs vary materially by model and must not be hidden host defaults.
     // The loader/profile contract is registration-owned for the same reason:
@@ -177,6 +184,7 @@ export class VllmModelReconciler {
         responseFormat: true,
         minP: true,
         maxConcurrentGenerations: 1,
+        ...(chatTemplateReasoning ? { chatTemplateReasoning } : {}),
       },
       lifecycle: { loadPolicy: "onDemand", evictionPolicy: "never", idleTtlSeconds: 0, minimumResidencySeconds: 0 },
       configuration: {

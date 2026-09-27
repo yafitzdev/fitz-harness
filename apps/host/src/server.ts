@@ -17,7 +17,7 @@ import { createNInferPlaybook } from "./ninfer-playbook.js";
 import { createComfyUIPlaybook } from "./comfyui-playbook.js";
 import { NInferModelCatalog, reconcileNInferConfiguration } from "./ninfer-reconcile.js";
 import { createToolApprovalRequester } from "./tool-approval-gate.js";
-import { contextTokensForAgentRequest, contextTokensForRoute, strictToolSchemasForAgentRequest, thinkingFormatForAgentRequest } from "./route-context.js";
+import { contextTokensForAgentRequest, contextTokensForRoute, reasoningControlsForAgentRequest, strictToolSchemasForAgentRequest } from "./route-context.js";
 import { WindowsStartupManager } from "@fitz/connectivity";
 import { SharedHostGateway, TailscaleFunnelManager } from "@fitz/connectivity";
 import { FitzConfigService } from "@fitz/config";
@@ -206,7 +206,7 @@ const runtime = createHost({
       baseUrl: agentBaseUrl,
       apiKey: process.env.FITZ_AGENT_API_KEY ?? internalAgentToken ?? "fitz-local",
       thinkingLevel: (request) => request.effort === "high" ? "high" : request.effort === "light" ? "low" : "medium",
-      thinkingFormat: (request, context) => thinkingFormatForAgentRequest(store, request, context?.ownerUserId),
+      reasoningControls: (request, context) => reasoningControlsForAgentRequest(store, request, context?.ownerUserId),
       supportsStrictMode: (request, context) => strictToolSchemasForAgentRequest(store, request, context?.ownerUserId),
       toolCallBudget: (request) => rootAgentToolCallBudget(request.effort),
       forwardWorkContext: Boolean(internalAgentToken),
