@@ -9,7 +9,6 @@ type Json = Record<string, any>;
 export interface TranscriptActivity {
   clear(): void;
   appendApproval?(approval: Json): HTMLElement;
-  appendPlan?(plan: any): void;
   appendWork?(node: HTMLElement, createdAt?: string): void;
   isolateHistory?(render: () => void): void;
   finishWork?(completedAt?: string, boundary?: "completed" | "next-message"): void;
@@ -182,10 +181,9 @@ export class ConversationTranscript {
   #restoreEntry(entry: Json, tools: Map<string, { row: HTMLElement; toolName: string; input: unknown }>, planToolCalls: Set<string>): void {
     if (entry.kind === "media-job") { if (entry.content?.job) this.#options.renderMedia?.(entry.content.job, entry.content.artifact, entry.content.references, entry.content.failure); return; }
     if (entry.kind === "approval") { if (entry.content?.approval) this.#options.activity.appendApproval?.(entry.content.approval); return; }
-    if (entry.kind === "plan") {
-      if (entry.content?.plan) this.#options.activity.appendPlan?.(entry.content.plan);
-      return;
-    }
+    // Durable plan references are metadata. The session controller restores the
+    // current plan into the composer; transcript replay must not duplicate Tasks.
+    if (entry.kind === "plan") return;
     if (entry.kind === "change-summary") { this.#options.appendChangeSummary?.(entry.content?.files ?? []); return; }
     if (entry.kind === "message" && entry.role === "assistant" && entry.content?.streaming === true) {
       const row = this.#options.appendMessage("assistant", String(entry.content.text ?? ""), entry.createdAt, entry.content.runId);

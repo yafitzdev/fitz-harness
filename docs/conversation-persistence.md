@@ -42,3 +42,7 @@ beyond 100 jobs, resolved approvals, generated files outside the visible page,
 branch deletion, pending admission, and migration/reopen with compaction.
 Desktop tests cover stream continuation, stale navigation, restored admission,
 chat-scoped drafts and attachment bytes, and host-owned file history.
+
+Plan references preserve history without adding a Tasks panel to the reasoning
+stream. Live plan updates and session restoration use the single Tasks panel
+above the composer.

@@ -1,7 +1,6 @@
-import { AgentPlanPanel } from "./agent-plan-panel.js";
 import { svgIcon } from "../primitives/dom.js";
 import { createProgressCard } from "../primitives/progress-card.js";
-import type { AgentRunPlan, EngineStartupProgress } from "@fitz/protocol";
+import type { EngineStartupProgress } from "@fitz/protocol";
 import { StartupTimeline, type StartupUpdate } from "./startup-timeline.js";
 import type { ActionFeedback } from "../primitives/action-status.js";
 import { ReasoningView } from "./reasoning-view.js";
@@ -59,7 +58,6 @@ export class ActivityTimeline {
   readonly #startupsByRun = new Map<string, HTMLElement>();
   readonly #toolsByCall = new Map<string, { row: HTMLElement; toolName: string; input: unknown }>();
   readonly #approvalsById = new Map<string, HTMLElement>();
-  readonly #plans = new Map<string, AgentPlanPanel>();
   #work: WorkSummary | undefined;
   #burst: ActivityBurst | undefined;
 
@@ -67,8 +65,6 @@ export class ActivityTimeline {
 
   clear(): void {
     this.#stopWorkTimer();
-    for (const panel of this.#plans.values()) panel.dispose();
-    this.#plans.clear();
     this.#work?.root.remove();
     this.#work = undefined;
     this.#burst = undefined;
@@ -255,12 +251,6 @@ export class ActivityTimeline {
     this.#options.messages.append(row);
     this.#scroll();
     return row;
-  }
-
-  appendPlan(plan: AgentRunPlan): void {
-    let panel = this.#plans.get(plan.runId);
-    if (!panel) { const mount = document.createElement("div"); panel = new AgentPlanPanel(mount); this.#plans.set(plan.runId, panel); this.appendWork(mount, plan.createdAt); }
-    panel.update(plan);
   }
 
   appendApproval(approval: Json): HTMLElement {

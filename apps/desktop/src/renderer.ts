@@ -485,7 +485,7 @@ const agentRuns = new AgentRunController({
   showStatus,
   errorMessage,
   terminalReplayError: (error) => error instanceof HostRequestError || isTransientHostConnectionFailure(error),
-  updatePlan: (result) => { if (agentPlanPanel.updateFromToolResult(result)) activityTimeline.appendPlan((result as Json).details.plan); },
+  updatePlan: (result) => { agentPlanPanel.updateFromToolResult(result); },
   clearPlan: () => agentPlanPanel.reset(),
   onRunSettled: async () => { await loadManagementConfiguration(false); },
   onIdle: () => sessionMessageQueue?.dispatchNext(),

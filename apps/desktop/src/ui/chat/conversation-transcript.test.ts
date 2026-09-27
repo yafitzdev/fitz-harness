@@ -6,6 +6,22 @@ import { ConversationTranscript } from "./conversation-transcript.js";
 beforeEach(() => document.body.replaceChildren());
 
 describe("ConversationTranscript", () => {
+  it.each(["active", "completed"])("keeps %s plan references out of the reasoning stream on replay", (status) => {
+    const messages = document.createElement("main");
+    const activity = new ActivityTimeline({ messages, inspectResource: vi.fn(), decideApproval: vi.fn(async () => "approved" as const), showStatus: vi.fn() });
+    const view = new ConversationTranscript({ messages, activity, appendMessage: vi.fn(), appendCommentary: vi.fn(), rebuildHistory: vi.fn() });
+    const entries = [{ id: "plan:run-1", sequence: 1, kind: "plan", content: { runId: "run-1", plan: {
+      runId: "run-1", revision: 1, status, items: [], createdAt: "2026-09-27T00:00:00Z", updatedAt: "2026-09-27T00:00:00Z",
+    } } }];
+    try {
+      view.restore(entries);
+      expect(messages.children).toHaveLength(0);
+      view.restore([]);
+      view.restore(entries);
+      expect(messages.children).toHaveLength(0);
+    } finally { activity.clear(); }
+  });
+
   it("restores the durable startup card and its terminal state", () => {
     const card = document.createElement("div");
     const activity = {
