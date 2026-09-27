@@ -1,6 +1,7 @@
 import { svgIcon } from "../primitives/dom.js";
-import { createProgressCard, updateProgressCard } from "../primitives/progress-card.js";
+import { createProgressCard } from "../primitives/progress-card.js";
 import type { EngineStartupProgress } from "@fitz/protocol";
+import { StartupTimeline, type StartupUpdate } from "./startup-timeline.js";
 import type { ActionFeedback } from "../primitives/action-status.js";
 import { ReasoningView } from "./reasoning-view.js";
 import { mediaJobIdFromToolResult } from "./media-job-tracker.js";
@@ -52,6 +53,7 @@ export class ActivityTimeline {
   readonly #toolStartedAt = new WeakMap<HTMLElement, number>();
   readonly #reasoningByRow = new WeakMap<HTMLElement, ReasoningView>();
   readonly #approvalRequests = new WeakMap<HTMLElement, Json>();
+  readonly #startups = new WeakMap<HTMLElement, StartupTimeline>();
   #work: WorkSummary | undefined;
   #burst: ActivityBurst | undefined;
 
@@ -279,14 +281,25 @@ export class ActivityTimeline {
   }
 
   appendRun(text: string): HTMLElement {
-    const value = text === "Preparing model" || text === "Loading model"
-      ? createProgressCard("run-activity")
-      : document.createElement("div");
-    if (!value.classList.contains("run-activity")) value.className = "message run-activity";
-    this.#renderRun(value, text);
+    const value = createProgressCard("run-startup-card");
+    const startup = new StartupTimeline(value);
+    this.#startups.set(value, startup);
+    startup.label(text);
     this.appendWork(value);
-    this.#setWorkStatus(text);
+    this.#setWorkStatus("Preparing response");
     return value;
+  }
+
+  setStartup(activity: HTMLElement, update: StartupUpdate): void {
+    const startup = this.#startups.get(activity);
+    if (!startup || startup.complete) return;
+    startup.update(update);
+    this.#setWorkStatus(update.phase === "first-token" ? "Working" : update.phase === "prompt" ? "Waiting for first token" : "Loading model");
+  }
+
+  finishStartup(activity: HTMLElement, status: "completed" | "failed" | "cancelled", detail?: string): void {
+    this.#startups.get(activity)?.finish(status, detail);
+    if (status === "completed") this.#setWorkStatus("Working");
   }
 
   appendWork(node: HTMLElement, createdAt?: string): void {
@@ -323,27 +336,11 @@ export class ActivityTimeline {
     }
   }
 
-  #renderRun(activity: HTMLElement, label: string, startedAt?: number, progress?: EngineStartupProgress): void {
-    const loading = label === "Preparing model" || label === "Loading model";
-    activity.classList.toggle("progress-card", loading);
-    activity.classList.toggle("model-loading-activity", loading);
-    if (!loading) {
-      activity.textContent = startedAt === undefined ? label : `${label}… ${this.#formatElapsed(Date.now() - startedAt)}`;
-      return;
-    }
-    const fraction = progress && Number.isFinite(progress.completed) && Number.isFinite(progress.total) && progress.total > 0
-      ? progress.completed / progress.total : undefined;
-    const phase = progress?.phase?.replaceAll("_", " ");
-    const detail = phase ? `${phase}${fraction === undefined ? "" : ` · ${Math.round(Math.min(1, Math.max(0, fraction)) * 100)}%`}` : undefined;
-    activity.querySelector(".model-loading-caption")?.remove();
-    const bar = updateProgressCard(activity, { label: detail ? `${label}: ${detail}` : label, fraction });
-    bar.classList.add("model-loading-progress");
-    if (detail) {
-      const caption = document.createElement("span");
-      caption.className = "model-loading-caption";
-      caption.textContent = detail;
-      activity.append(caption);
-    }
+  #renderRun(activity: HTMLElement, label: string, _startedAt?: number, progress?: EngineStartupProgress): void {
+    const startup = this.#startups.get(activity);
+    if (!startup) return;
+    startup.label(label);
+    if (progress) startup.update({ phase: "engine", steps: [], progress });
   }
 
   #ensureWork(createdAt?: string): WorkSummary {

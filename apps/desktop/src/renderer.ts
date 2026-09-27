@@ -576,6 +576,7 @@ const promptSubmission = new PromptSubmissionController({
     mediaCreationForm.show({ modality, ...(operation ? { operation } : {}), prompt, refs, ...(referenceNames ? { referenceNames } : {}), ...(requestProposal ? { requestProposal } : {}), onCreate: submit, ...(onCancel ? { onCancel } : {}) });
   },
   startRun: (request, onAccepted) => agentRuns.start(request, () => { if (projects.currentSessionId === request.sessionId) runRecovery.clear(); onAccepted(); }),
+  beginStartup: (sessionId, intentId) => agentRuns.beginStartup(sessionId, intentId),
   steerRun: (content) => agentRuns.steer(content),
   showError: appendSystemOrReconnect,
   errorMessage,

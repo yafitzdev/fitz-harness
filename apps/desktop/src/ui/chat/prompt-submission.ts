@@ -45,6 +45,7 @@ export interface PromptSubmissionOptions {
   refreshContext: () => void;
   refreshControls: () => void;
   runId: () => string | undefined;
+  beginStartup?: (sessionId: string, intentId?: string) => { stage: (label: string) => void; fail: (message: string) => void } | undefined;
   startRun: (request: {
     model: string;
     effort: AgentEffort;
@@ -226,12 +227,14 @@ export class PromptSubmissionController {
       if (appended) submittedUserMessage = appended;
       this.#options.refreshContext();
     }
+    const startup = !mediaCommand ? this.#options.beginStartup?.(sessionId, executionIntentId) : undefined;
     const retryable = !existingUserMessage && !mediaCommand && this.#matchesRetryableRun(sessionId, content, settings, attachments)
       ? this.#retryableRun
       : undefined;
     if (!retryable && !mediaCommand) this.#retryableRun = undefined;
     let browserContext = retryable?.browserContext;
     if (!retryable && !queued?.detached && !mediaCommand && this.#options.browserContext) {
+      startup?.stage("Preparing browser context");
       try {
         browserContext = await this.#options.browserContext();
       } catch (error) {
@@ -248,6 +251,7 @@ export class PromptSubmissionController {
       : attachments;
     const uploaded: UploadedAttachment[] = retryable ? [...retryable.uploaded] : [];
     if (!retryable) {
+      if (uploadable.length) startup?.stage("Uploading attachments");
       for (const attachment of uploadable) {
         try {
           const artifact = await this.#options.uploadAttachment(sessionId, attachment);
@@ -257,6 +261,7 @@ export class PromptSubmissionController {
             return;
           }
         } catch (error) {
+          startup?.fail(this.#options.errorMessage(error));
           await this.#discardUploads(sessionId, uploaded);
           submittedUserMessage?.closest("article")?.remove();
           if (!existingUserMessage && this.#options.isSessionCurrent?.(sessionId) !== false) this.#restoreSubmissionDraft(draft);
@@ -378,9 +383,11 @@ export class PromptSubmissionController {
     const retryState: RetryableRunSubmission = { sessionId, content, settings: { ...settings }, attachments: [...attachments], uploaded: [...uploaded], clientRequestId, ...(browserContext ? { browserContext } : {}) };
     let durableMessageId = persistedMessageId;
     if (!durableMessageId) {
+      startup?.stage("Saving message");
       try {
         durableMessageId = await this.#options.persistUserMessage(sessionId, content, clientRequestId, uploaded.map(({ artifact }) => artifact.id), true);
       } catch (error) {
+        startup?.fail(this.#options.errorMessage(error));
         submittedUserMessage?.closest("article")?.remove();
         if (!queued?.detached && this.#options.isSessionCurrent?.(sessionId) !== false) this.#restoreSubmissionDraft({ content });
         this.#retryableRun = retryState;
@@ -427,7 +434,7 @@ export class PromptSubmissionController {
       }
     };
     try {
-      if (executionIntentId && this.#options.waitForIntent) await this.#options.waitForIntent(executionIntentId);
+      if (executionIntentId && this.#options.waitForIntent) { startup?.stage("Reserving model execution"); await this.#options.waitForIntent(executionIntentId); }
       await this.#options.startRun({
         model: settings.routeId,
         effort: settings.effort,
@@ -442,6 +449,7 @@ export class PromptSubmissionController {
         messages: [{ role: "user", content }],
       }, accept);
     } catch (error) {
+      startup?.fail(this.#options.errorMessage(error));
       this.#options.showError(this.#options.errorMessage(error));
     } finally {
       if (!accepted) queued?.onRejected();

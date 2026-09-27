@@ -86,6 +86,8 @@ export class AgentRunController {
   #warmupTimer: ReturnType<typeof setTimeout> | undefined;
   #composerHadText = false;
   #generation = 0;
+  #submission: { sessionId: string; activity: HTMLElement; startedAt: number; stop: () => void } | undefined;
+  #stopStartupPolling: (() => void) | undefined;
 
   constructor(options: AgentRunControllerOptions) { this.#options = options; }
 
@@ -94,9 +96,48 @@ export class AgentRunController {
   /** The chat owned by the locally-followed run, independent of selection. */
   get activeSessionId(): string | undefined { return this.#sessionId; }
 
+  beginStartup(sessionId: string, intentId?: string): { stage: (label: string) => void; fail: (message: string) => void } | undefined {
+    if (this.active) return undefined;
+    this.#stopStartupPolling?.();
+    const activity = this.#options.activity.appendRun("Preparing conversation");
+    const startedAt = Date.now();
+    let stopped = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const submission = { sessionId, activity, startedAt, stop: () => {
+      stopped = true;
+      if (timer) clearTimeout(timer);
+      if (this.#stopStartupPolling === submission.stop) this.#stopStartupPolling = undefined;
+    } };
+    this.#stopStartupPolling = submission.stop;
+    this.#submission = submission;
+    const poll = async () => {
+      try {
+        const intent = await this.#options.api(`/api/v1/intents/${encodeURIComponent(intentId!)}`);
+        if (stopped || !intent.data?.recipeId) return;
+        const health = await this.#options.api("/health");
+        if (stopped) return;
+        if (health.engine?.startupRecipeId === intent.data.recipeId) this.#options.activity.setStartup?.(activity, { phase: "engine", admitted: false, steps: health.engine.startupSteps ?? [], progress: health.engine.startupProgress });
+      } catch { /* Request submission owns errors; progress remains available. */ }
+      finally { if (!stopped) timer = setTimeout(() => void poll(), 500); }
+    };
+    if (intentId) timer = setTimeout(() => void poll(), 200);
+    return {
+      stage: (label) => { if (!stopped) this.#options.activity.setRun(activity, label, startedAt); },
+      fail: (message) => {
+        submission.stop();
+        if (this.#submission !== submission) return;
+        this.#submission = undefined;
+        this.#options.activity.finishStartup?.(activity, "failed", message);
+        this.#options.activity.finishWork();
+      },
+    };
+  }
+
   /** Stop following locally without cancelling the host run. Used when the
    * user switches chats; selecting the chat again reattaches from SQLite. */
   detach(): void {
+    this.#stopStartupPolling?.();
+    this.#submission = undefined;
     this.#generation += 1;
     this.#runId = undefined;
     this.#sessionId = undefined;
@@ -176,8 +217,10 @@ export class AgentRunController {
     if (this.active) return;
     const generation = ++this.#generation;
     this.resetWarmup();
-    let activity: HTMLElement | undefined;
-    const startedAt = Date.now();
+    const submission = this.#submission?.sessionId === request.sessionId ? this.#submission : undefined;
+    this.#submission = undefined;
+    let activity: HTMLElement | undefined = submission?.activity;
+    const startedAt = submission?.startedAt ?? Date.now();
     this.#starting = true;
     this.#sessionId = request.sessionId;
     this.#cancelPending = false;
@@ -186,7 +229,8 @@ export class AgentRunController {
     this.#options.setEngineState("QUEUED");
     this.#options.refreshControls();
     try {
-      activity = this.#options.activity.appendRun("Preparing model");
+      activity ??= this.#options.activity.appendRun("Preparing conversation");
+      this.#options.activity.setRun(activity, "Preparing conversation", startedAt);
       const durableRequest = { ...request, clientRequestId: request.clientRequestId ?? crypto.randomUUID() };
       let response: Json | undefined;
       for (let attempt = 0; attempt < 4; attempt += 1) {
@@ -208,6 +252,7 @@ export class AgentRunController {
       try { onAccepted?.(); }
       catch (error) { this.#options.showStatus(this.#options.errorMessage(error), "error"); }
       if (this.#generation !== generation) return;
+      submission?.stop();
       this.#options.activity.setRun(activity, "Working", startedAt);
       this.#runId = acceptedRunId;
       this.#sessionId = request.sessionId;
@@ -222,11 +267,13 @@ export class AgentRunController {
       await this.#follow(acceptedRunId, activity, startedAt, generation);
     } catch (error) {
       if (this.#generation !== generation) return;
-      activity?.remove();
+      if (activity && this.#options.activity.finishStartup) this.#options.activity.finishStartup(activity, "failed", this.#options.errorMessage(error));
+      else activity?.remove();
       this.#options.appendSystem(this.#options.errorMessage(error));
       this.#options.setStatus("Failed", "error");
       if (activity) this.#options.activity.finishWork();
     } finally {
+      submission?.stop();
       if (this.#generation === generation) {
         this.#runId = undefined;
         this.#sessionId = undefined;
@@ -357,7 +404,7 @@ export class AgentRunController {
           if (this.#runId !== runId || this.#generation !== generation) break;
           if (event.type === "run.queue.updated" && this.#options.queueVisible()) void this.#options.refreshQueue();
         }
-        if (!projector.done && !projector.queued && !projector.hasOpenOutput && (!eventStream || (replay.events?.length ?? 0) === 0) && Date.now() >= nextEnginePoll) {
+        if (!projector.done && !projector.queued && !projector.startupReported && !projector.startupComplete && !projector.hasOpenOutput && (!eventStream || (replay.events?.length ?? 0) === 0) && Date.now() >= nextEnginePoll) {
           nextEnginePoll = Date.now() + 1_000;
           try {
             const management = await this.#options.api("/health");

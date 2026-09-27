@@ -1,8 +1,5 @@
 .run-activity { display: flex; align-items: center; gap: 7px; color: var(--muted); }
 .run-activity::before { content: ""; width: 14px; height: 14px; flex: 0 0 auto; border: 2px solid var(--grey-400); border-top-color: var(--grey-750); border-right-color: var(--grey-750); border-radius: 50%; animation: run-activity-spinner 680ms linear infinite; }
-.run-activity.model-loading-activity { position: relative; display: flex; width: 100%; min-height: 36px; align-items: center; overflow: hidden; padding: 8px 10px 11px; }
-.run-activity.model-loading-activity::before { content: none; }
-.model-loading-caption { color: var(--subtle); font-size: 11px; text-transform: capitalize; }
 @keyframes run-activity-spinner { to { transform: rotate(1turn); } }
 
 .agent-activity { width: 100%; min-width: 0; display: block; margin: 0; color: var(--subtle); font-size: var(--chat-compact-size); line-height: var(--chat-compact-line-height); }

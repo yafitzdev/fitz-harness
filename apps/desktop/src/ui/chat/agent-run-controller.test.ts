@@ -72,6 +72,47 @@ afterEach(() => {
 });
 
 describe("AgentRunController", () => {
+  it("stops submission progress when switching chats during durable admission", async () => {
+    vi.useFakeTimers();
+    let accept!: (response: Record<string, unknown>) => void;
+    let reportHealth!: (response: Record<string, unknown>) => void;
+    const api = vi.fn(async (path: string) => {
+      if (path === "/api/v1/agent/runs") return new Promise<Record<string, unknown>>((resolve) => { accept = resolve; });
+      if (path === "/health") return new Promise<Record<string, unknown>>((resolve) => { reportHealth = resolve; });
+      return { data: { recipeId: "model" } };
+    });
+    const { controller, activity } = setup(api);
+    activity.timeline.setStartup = vi.fn();
+    controller.beginStartup("session-1", "intent-1");
+    const pending = controller.start(request());
+    await vi.advanceTimersByTimeAsync(200);
+    controller.detach();
+    reportHealth({ engine: { startupRecipeId: "model", startupSteps: [] } });
+    accept({ data: { id: "run-1" } });
+    await pending;
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(activity.timeline.setStartup).not.toHaveBeenCalled();
+    expect(api.mock.calls.filter(([path]) => path === "/health")).toHaveLength(1);
+  });
+
+  it("reuses the submission card and follows correlated startup until first token", async () => {
+    const api = vi.fn(async (path: string) => path === "/api/v1/agent/runs" ? { data: { id: "run-startup" } } : { events: [
+      { sequence: 1, type: "run.started", data: {} },
+      { sequence: 2, type: "model.startup.updated", data: { phase: "prompt", steps: [{ id: "ready", label: "Model ready", status: "completed" }] } },
+      { sequence: 3, type: "model.startup.updated", data: { phase: "first-token", steps: [] } },
+      { sequence: 4, type: "reasoning.delta", data: { text: "Thinking" } },
+      { sequence: 5, type: "run.completed", data: {} },
+    ] });
+    const { controller, activity } = setup(api);
+    activity.timeline.setStartup = vi.fn();
+    activity.timeline.finishStartup = vi.fn();
+    controller.beginStartup("session-1")?.stage("Saving message");
+    await controller.start(request());
+    expect(activity.timeline.appendRun).toHaveBeenCalledTimes(1);
+    expect(activity.timeline.setStartup).toHaveBeenCalledWith(activity.activity, expect.objectContaining({ phase: "prompt" }));
+    expect(activity.timeline.finishStartup).toHaveBeenCalledExactlyOnceWith(activity.activity, "completed");
+    expect(api.mock.calls.some(([path]) => path === "/health")).toBe(false);
+  });
   it("applies terminal usage without fetching it again", async () => {
     const usage = { id: "usage-final", runId: "run-inline", kind: "chat", status: "completed", routeId: "default", executionLane: "gpu", enqueuedAt: "now", completedAt: "now" } as const;
     const api = vi.fn(async (path: string) => path === "/api/v1/agent/runs"
@@ -190,7 +231,7 @@ describe("AgentRunController", () => {
     const onAccepted = vi.fn();
 
     const pending = controller.start(request(), onAccepted);
-    expect(activity.timeline.appendRun).toHaveBeenCalledWith("Preparing model");
+    expect(activity.timeline.appendRun).toHaveBeenCalledWith("Preparing conversation");
     expect(onAccepted).not.toHaveBeenCalled();
     acceptRun({ data: { id: "run-cold" } });
     await pending;

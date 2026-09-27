@@ -156,33 +156,41 @@ describe("ActivityTimeline", () => {
       const toggle = summary.querySelector<HTMLButtonElement>(".work-summary-toggle")!;
       const label = summary.querySelector<HTMLElement>(".work-summary-label")!;
       const chevron = summary.querySelector<HTMLElement>(".work-summary-chevron")!;
-      expect(label.textContent).toBe("Working · 0s");
+      expect(label.textContent).toBe("Preparing response · 0s");
       vi.advanceTimersByTime(2_000);
-      expect(label.textContent).toBe("Working · 2s");
+      expect(label.textContent).toBe("Preparing response · 2s");
       expect(toggle.firstElementChild).toBe(label);
       expect(toggle.lastElementChild).toBe(chevron);
-      expect(toggle.textContent).toContain("Working · 2s");
+      expect(toggle.textContent).toContain("Preparing response · 2s");
       timeline.finishWork(new Date(startedAt + 2_000).toISOString());
     } finally {
       vi.useRealTimers();
     }
   });
 
-  it("shows one model loading label with a shared progress bar in the disclosure", () => {
+  it("shows the complete shared card through prompt processing and retains completed steps after first token", () => {
     const { messages, timeline } = setup();
-    const activity = timeline.appendRun("Preparing model");
-    const details = messages.querySelector<HTMLElement>(".work-summary-details")!;
-    expect(activity.classList.contains("progress-card")).toBe(true);
-    expect(details.querySelector(".model-loading-progress.indeterminate")).not.toBeNull();
-    expect(activity.querySelector(":scope > .progress-card-progress")).not.toBeNull();
-    expect(activity.textContent).toBe("");
-    timeline.setRun(activity, "Loading model", Date.now(), { phase: "expert_banks", completed: 25, total: 100 });
-    const bar = activity.querySelector<HTMLElement>(".model-loading-progress")!;
-    expect(bar.getAttribute("aria-valuenow")).toBe("25");
-    expect(activity.textContent).toBe("expert banks · 25%");
-    expect(messages.querySelector(".work-summary-label")?.textContent).toContain("Loading model");
-    timeline.setRun(activity, "Thinking", Date.now());
-    expect(activity.querySelector(".model-loading-progress")).toBeNull();
+    const activity = timeline.appendRun("Preparing conversation");
+    expect(activity.querySelector(".progress-card-copy strong")?.textContent).toBe("Preparing response");
+    expect(activity.textContent).toContain("Message received");
+    expect(activity.textContent).toContain("Generating first token");
+    activity.click();
+    expect(activity.getAttribute("aria-expanded")).toBe("true");
+    timeline.setStartup(activity, { phase: "engine", steps: [{ id: "weights-0", label: "Loading weights", status: "running" }], progress: { phase: "weights", completed: 25, total: 100 } });
+    expect(activity.querySelector(".progress-card-progress")?.getAttribute("aria-valuenow")).toBe("25");
+    expect(activity.querySelector<HTMLElement>(".progress-card-steps")?.hidden).toBe(false);
+    timeline.setStartup(activity, { phase: "engine", steps: [{ id: "weights-0", label: "Loading weights", status: "running" }], progress: { phase: "warmup", completed: 0, total: 0 } });
+    expect(activity.querySelector(".progress-card-progress")?.hasAttribute("aria-valuenow")).toBe(false);
+    expect(activity.querySelector(".progress-card-copy small")?.textContent).toBe("Warmup");
+    timeline.setStartup(activity, { phase: "prompt", steps: [{ id: "ready", label: "Model ready", status: "completed" }] });
+    expect(activity.querySelector('[data-step-id="prompt"]')?.getAttribute("data-status")).toBe("running");
+    expect(activity.querySelector('[data-step-id="first-token"]')?.getAttribute("data-status")).toBe("pending");
+    expect(activity.querySelector(".progress-card-progress.indeterminate")).not.toBeNull();
+    timeline.finishStartup(activity, "completed");
+    expect(activity.isConnected).toBe(true);
+    expect(activity.querySelector(".progress-card-progress")).toBeNull();
+    expect(activity.querySelector('[data-step-id="first-token"]')?.getAttribute("data-status")).toBe("completed");
+    expect(messages.textContent).toContain("First token received");
     timeline.finishWork();
   });
 

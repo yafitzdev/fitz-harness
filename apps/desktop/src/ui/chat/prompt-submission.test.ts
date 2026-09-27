@@ -28,6 +28,18 @@ function mediaCreationRequest(options: PromptSubmissionOptions) {
 beforeEach(() => document.body.replaceChildren());
 
 describe("PromptSubmissionController", () => {
+  it("starts preparation immediately after the visible message and before persistence", async () => {
+    const order: string[] = [];
+    const stage = vi.fn();
+    const { controller } = setup({
+      appendUser: () => { order.push("message"); },
+      beginStartup: () => { order.push("card"); return { stage, fail: vi.fn() }; },
+      persistUserMessage: async () => { order.push("persist"); return "message-1"; },
+    });
+    await controller.submit("hello");
+    expect(order).toEqual(["message", "card", "persist"]);
+    expect(stage).toHaveBeenCalledWith("Saving message");
+  });
   it("creates a session and submits pasted images as multimodal content", async () => {
     const attachment = { kind: "image" as const, dataUrl: "data:image/png;base64,AAAA", mimeType: "image/png", name: "shot.png" };
     const { controller, options } = setup({ sessionId: () => undefined, peekAttachments: () => [attachment] });
