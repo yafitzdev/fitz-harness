@@ -1,4 +1,3 @@
-import { isActiveMediaJobStatus } from "@fitz/protocol";
 import type { MediaJobSummary } from "./media-job-tracker.js";
 import type { MessageAttachment } from "./conversation-message-feed.js";
 import type { AppLocation } from "../navigation/navigation-history.js";
@@ -23,6 +22,7 @@ export interface ConversationSessionOptions {
   workspace: HTMLElement;
   messages: HTMLElement;
   composer: {
+    selectDraft?(scope: string, transfer?: boolean): Promise<void>;
     resetContextStatus(): void;
     resetForNewChat(): void;
     setRoute(routeId: string): void;
@@ -31,9 +31,10 @@ export interface ConversationSessionOptions {
     refreshBranches(): Promise<void>;
     focus(): void;
   };
-  inspector: { reset(): void; setChat(id: string | undefined): void };
+  inspector: { reset(): void; setChat(id: string | undefined): void; setGeneratedFiles?(files: Json[]): void };
   context: { reset(): void; restore(tokens: number): void; refresh(): void };
   transcript: { restore(entries: Json[], page: Json): number; eventSequenceForRun(runId: string): number };
+  recoverSubmission?: (request: Json) => void;
   runs: { active: () => boolean; detach(): void; attach(state: Json, afterSequence: number): void };
   recovery: { clear(): void; show(state: Json): void };
   assistantPerformance: { reset(): void };
@@ -102,6 +103,7 @@ export class ConversationSessionController {
       if (!projects.currentProjectId) return;
       sidebar.ensureExpanded(projects.currentProjectId);
     } else projects.setCurrentProject(undefined);
+    void this.#options.composer.selectDraft?.(`new:${projects.currentProjectId ?? "standalone"}`);
     projects.beginNewChat();
     this.#newChat = true;
     this.#options.context.reset();
@@ -162,6 +164,8 @@ export class ConversationSessionController {
     this.#options.composer.exitNewChat();
     if (projectId) projects.startSessionInProject(projectId, response.data);
     else projects.startChat(response.data);
+    await this.#options.composer.selectDraft?.(`session:${response.data.id}`, true);
+    if (projects.currentSessionId !== response.data.id) throw staleConversationError();
     this.#scopeInspector(response.data.id, false);
     return response.data.id as string;
   }
@@ -171,6 +175,8 @@ export class ConversationSessionController {
     const isCurrent = () => this.#selectionGeneration === generation && this.#options.projects.currentSessionId === sessionId;
     const { runs, assistantPerformance, recovery, mediaJobs, mediaFeed, composer, context, messages } = this.#options;
     this.#options.resetIntent?.();
+    const draftReady = composer.selectDraft?.(`session:${sessionId}`);
+    let pendingSubmission: Json | undefined;
     runs.detach();
     assistantPerformance.reset();
     recovery.clear();
@@ -185,7 +191,10 @@ export class ConversationSessionController {
     messages.replaceChildren(this.#options.loadingMessage("Loading conversation…"));
     try {
       const transcript = await querySessionTranscript(this.#options.api, sessionId);
+      if (draftReady) await draftReady;
       if (!isCurrent()) return;
+      pendingSubmission = transcript.pendingSubmission;
+      this.#options.inspector.setGeneratedFiles?.(transcript.generatedFiles);
       context.restore(this.#options.transcript.restore(transcript.data ?? [], transcript.page ?? {}));
     } catch (error) {
       if (!isCurrent()) return;
@@ -195,31 +204,20 @@ export class ConversationSessionController {
       return;
     }
 
-    await this.#restorePendingApprovals(sessionId, isCurrent);
+
     try { await this.#options.messageQueue?.load(sessionId); }
     catch (error) { this.#reportAuxiliaryFailure("Could not load queued messages", error, isCurrent); }
     if (!isCurrent()) return;
     await this.#restoreRunState(sessionId, isCurrent);
     if (!isCurrent()) return;
+    if (pendingSubmission && !this.#options.runs.active()) this.#options.recoverSubmission?.(pendingSubmission);
     this.#options.messageQueue?.dispatchNext();
     context.refresh();
     if (!messages.childElementCount) this.#options.showLanding(true);
     messages.scrollTop = messages.scrollHeight;
-    const sessionArtifacts = await this.#restoreArtifacts(isCurrent);
+    await this.#restoreArtifacts(isCurrent);
     if (!isCurrent()) return;
-    try { await this.#loadMediaJobs(sessionId, sessionArtifacts, isCurrent); }
-    catch (error) { this.#reportAuxiliaryFailure("Could not load media jobs", error, isCurrent); }
     this.#finishSelection(sessionId, isCurrent);
-  }
-
-  async #restorePendingApprovals(sessionId: string, isCurrent: () => boolean): Promise<void> {
-    try {
-      const response = await this.#options.api(`/api/v1/sessions/${sessionId}/tool-approvals?status=pending`);
-      if (!isCurrent()) return;
-      for (const approval of response.data ?? []) this.#options.activity.appendApproval(approval);
-    } catch (error) {
-      this.#reportAuxiliaryFailure("Could not load pending approvals", error, isCurrent);
-    }
   }
 
   async #restoreRunState(sessionId: string, isCurrent: () => boolean): Promise<void> {
@@ -290,57 +288,9 @@ export class ConversationSessionController {
     this.#inspectorChatId = id;
   }
 
-  async #loadMediaJobs(sessionId: string, sessionArtifacts: Json[], isCurrent: () => boolean): Promise<void> {
-    const response = await this.#options.api(`/api/v1/media/jobs?sessionId=${encodeURIComponent(sessionId)}&limit=100&includeLineage=true`);
-    if (!isCurrent()) return;
-    const jobs = Array.isArray(response.data) ? [...response.data].reverse() as MediaJobSummary[] : [];
-    let hasActiveJob = false;
-    for (const job of jobs) {
-      if (!isCurrent()) return;
-      const references = legacyMediaJobReferences(job, sessionArtifacts);
-      if (references) this.#options.restoreMediaPromptReferences?.(job.modality, job.enqueuedAt, references);
-      const artifact = job.artifactId ? sessionArtifacts.find((item) => item.id === job.artifactId) : undefined;
-      if (isActiveMediaJobStatus(job.status)) {
-        hasActiveJob = true;
-        this.#options.mediaFeed.render(job, undefined, artifact);
-        this.#options.mediaJobs.watch(job.id);
-        continue;
-      }
-      const failure = job.status === "completed" ? undefined : await this.#options.mediaJobs.failureMessage(job.id, job.errorCode ?? `Media generation ${job.status}`);
-      if (!isCurrent()) return;
-      this.#options.mediaFeed.render(job, failure, artifact);
-    }
-    if (!isCurrent()) return;
-    // Restoring media lineage must not close an activity group that belongs to
-    // an agent run we just reattached. Live run events should keep extending
-    // that same group until AgentRunController observes the terminal event.
-    if (!hasActiveJob && !this.#options.runs.active()) {
-      this.#options.activity.finishWork(undefined, "next-message");
-    }
-    this.#options.messages.scrollTop = this.#options.messages.scrollHeight;
-  }
+
 }
 
 function staleConversationError(): Error {
   return Object.assign(new Error("Conversation changed while the chat was being created"), { name: "AbortError" });
-}
-
-function legacyMediaJobReferences(job: MediaJobSummary, sessionArtifacts: Json[]): MessageAttachment[] | undefined {
-  if (job.sourceJobId || typeof job.enqueuedAt !== "string" || !Array.isArray(job.params?.refs) || !job.params.refs.length) return undefined;
-  const byId = new Map(sessionArtifacts.map((artifact) => [artifact.id, artifact]));
-  const attachments: MessageAttachment[] = [];
-  for (const reference of job.params.refs) {
-    if (typeof reference?.artifactId !== "string") return undefined;
-    const artifact = byId.get(reference.artifactId);
-    if (!artifact || typeof artifact.id !== "string" || typeof artifact.name !== "string"
-      || typeof artifact.mimeType !== "string" || typeof artifact.kind !== "string") return undefined;
-    attachments.push({
-      id: artifact.id,
-      name: artifact.name,
-      mimeType: artifact.mimeType,
-      kind: artifact.kind,
-      ...(typeof artifact.byteSize === "number" ? { byteSize: artifact.byteSize } : {}),
-    });
-  }
-  return attachments;
 }

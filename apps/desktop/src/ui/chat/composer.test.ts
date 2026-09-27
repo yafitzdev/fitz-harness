@@ -549,3 +549,26 @@ describe("Composer", () => {
     expect(composer.root.querySelector<HTMLButtonElement>("#new-chat-branch-control")!.getAttribute("aria-expanded")).toBe("false");
   });
 });
+
+it("restores per-session text, commands, references and attachment bytes after recreation", async () => {
+  const records = new Map<string, import("./composer-drafts.js").ComposerDraft>();
+  const store: import("./composer-drafts.js").ComposerDraftStore = {
+    read: async key => records.get(key), write: async (key, value) => { records.set(key, value); },
+    move: async (from, to, value) => { records.delete(from); records.set(to, value); },
+  };
+  const first = setup({ draftStore: store }).composer;
+  await first.selectDraft("session:a");
+  first.setDraft("/image a draft");
+  first.attachFile(new File(["attachment bytes"], "notes.txt", { type: "text/plain" }));
+  await first.selectDraft("session:b");
+  expect(first.value).toBe(""); expect(first.peekPastedAttachments()).toEqual([]);
+  first.setDraft("b draft"); await first.flushDraft();
+  const restored = setup({ draftStore: store }).composer;
+  await restored.selectDraft("session:a");
+  expect(restored.submission).toMatchObject({ content: "a draft", mediaCommand: "image" });
+  expect(await restored.peekPastedAttachments()[0]!.file!.text()).toBe("attachment bytes");
+  await restored.selectDraft("session:b"); expect(restored.value).toBe("b draft");
+  await restored.selectDraft("new:project"); restored.setDraft("first message");
+  await restored.selectDraft("session:new", true);
+  expect(records.has("new:project")).toBe(false); expect(records.get("session:new")?.content).toBe("first message");
+});

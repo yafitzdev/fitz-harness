@@ -11,6 +11,8 @@ export interface TranscriptQueryPage {
 
 export interface TranscriptQueryResponse {
   data: Json[];
+  generatedFiles: Json[];
+  pendingSubmission?: Json;
   page: TranscriptQueryPage;
 }
 
@@ -32,6 +34,8 @@ export async function querySessionTranscript(
   const page = isRecord(result.page) ? result.page : {};
   const estimatedContextTokens = Number(page.estimatedContextTokens);
   return {
+    ...(isRecord(result.snapshot?.pendingSubmission) ? { pendingSubmission: result.snapshot.pendingSubmission } : {}),
+    generatedFiles: Array.isArray(result.snapshot?.generatedFiles) ? result.snapshot.generatedFiles : [],
     data: Array.isArray(result.transcript) ? result.transcript : [],
     page: {
       hasEarlier: page.direction === "backward" && page.hasMore === true,

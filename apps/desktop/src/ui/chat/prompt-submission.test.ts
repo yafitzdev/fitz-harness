@@ -53,7 +53,7 @@ describe("PromptSubmissionController", () => {
       persistedMessageId: "saved-message-1",
       messages: [{ role: "user", content: "Build a dashboard\nwith charts" }],
     }), expect.any(Function));
-    expect(options.persistUserMessage).toHaveBeenCalledWith("session-1", "Build a dashboard\nwith charts", expect.any(String), ["artifact-1"], true);
+    expect(options.persistUserMessage).toHaveBeenCalledWith("session-1", "Build a dashboard\nwith charts", expect.any(String), ["artifact-1"], true, expect.objectContaining({ model: "smart", effort: "high" }));
     expect(options.appendUser).toHaveBeenCalledWith("Build a dashboard\nwith charts");
     expect(options.consumeAttachments).toHaveBeenCalledWith([attachment]);
   });

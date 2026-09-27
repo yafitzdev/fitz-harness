@@ -347,11 +347,16 @@ const activityTimeline = new ActivityTimeline({
 const conversationTranscript = new ConversationTranscript({
   messages,
   activity: activityTimeline,
-  registerGeneratedFile: (path, action) => inspectorPanel.registerGeneratedFile(path, action),
   appendMessage,
   appendCommentary,
   rebuildHistory: (history) => composer.rebuildHistory(history),
   resetPlan: () => agentPlanPanel.reset(),
+  appendChangeSummary: (files) => appendChangeSummary(files),
+  renderMedia: (job, artifact, references, failure) => {
+    if (!job.sourceJobId && job.enqueuedAt && references?.length) conversationMessages.restoreLegacyMediaReferences(job.modality, job.enqueuedAt, references as MessageAttachment[]);
+    mediaJobFeed.render(job as MediaJobSummary, failure ?? job.errorCode, artifact, "timeline");
+    if (["queued", "started", "progressing"].includes(job.status)) mediaJobs.watch(job.id);
+  },
   loadEarlier: async (beforeSequence) => {
     const sessionId = projects.currentSessionId;
     if (!sessionId) return { data: [], page: { hasEarlier: false } };
@@ -436,7 +441,9 @@ const mediaJobs = new MediaJobTracker({
   onProgress: (job) => mediaJobFeed.render(job),
   onTerminal: async (job, failure) => {
     if (job.sessionId && job.sessionId !== projects.currentSessionId) return;
+    const sessionId = projects.currentSessionId;
     const artifactsForSession = job.status === "completed" ? await artifactController.load() : [];
+    if (sessionId !== projects.currentSessionId) return;
     const artifact = job.artifactId ? artifactsForSession.find((item) => item.id === job.artifactId) : undefined;
     mediaJobFeed.render(job, failure, artifact);
     if (artifact) await inspectorPanel.previewArtifact(artifact);
@@ -478,7 +485,7 @@ const agentRuns = new AgentRunController({
   showStatus,
   errorMessage,
   terminalReplayError: (error) => error instanceof HostRequestError || isTransientHostConnectionFailure(error),
-  updatePlan: (result) => { agentPlanPanel.updateFromToolResult(result); },
+  updatePlan: (result) => { if (agentPlanPanel.updateFromToolResult(result)) activityTimeline.appendPlan((result as Json).details.plan); },
   clearPlan: () => agentPlanPanel.reset(),
   onRunSettled: async () => { await loadManagementConfiguration(false); },
   onIdle: () => sessionMessageQueue?.dispatchNext(),
@@ -527,8 +534,8 @@ const promptSubmission = new PromptSubmissionController({
     const article = message.closest<HTMLElement>("article.message.user") ?? message;
     conversationMessages.replaceUserAttachments(article, attachments);
   },
-  persistUserMessage: async (sessionId, content, clientMessageId, attachmentIds, includeRecentImageResult) => {
-    const response = await api(`/api/v1/sessions/${sessionId}/messages`, "POST", { text: content, clientMessageId, ...(attachmentIds?.length ? { attachmentIds } : {}), ...(includeRecentImageResult ? { includeRecentImageResult: true } : {}) });
+  persistUserMessage: async (sessionId, content, clientMessageId, attachmentIds, includeRecentImageResult, runRequest) => {
+    const response = await api(`/api/v1/sessions/${sessionId}/messages`, "POST", { text: content, clientMessageId, ...(attachmentIds?.length ? { attachmentIds } : {}), ...(includeRecentImageResult ? { includeRecentImageResult: true } : {}), ...(runRequest ? { runRequest } : {}) });
     const messageId = response.data?.id;
     if (typeof messageId !== "string" || !messageId) throw new Error("The host did not return a saved message id");
     return messageId;
@@ -831,6 +838,7 @@ const conversationSessions = new ConversationSessionController({
   workspace,
   messages,
   composer: {
+    selectDraft: (scope, transfer) => composer.selectDraft(scope, transfer),
     resetContextStatus: () => composer.controls.resetContextStatus(),
     resetForNewChat: () => composer.controls.resetForNewChat(),
     setRoute: (routeId) => composer.controls.setRoute(routeId),
@@ -839,12 +847,13 @@ const conversationSessions = new ConversationSessionController({
     refreshBranches: () => composer.refreshBranches(),
     focus: () => composer.focus(),
   },
-  inspector: { reset: () => inspectorPanel.reset(), setChat: (id) => inspectorPanel.setChat(id) },
+  inspector: { reset: () => inspectorPanel.reset(), setChat: (id) => inspectorPanel.setChat(id), setGeneratedFiles: (files) => inspectorPanel.setGeneratedFiles(files as Array<{ path: string; createdAt?: string }>) },
   context: {
     reset: () => conversationContext.reset(),
     restore: (tokens) => conversationContext.restore(tokens),
     refresh: () => conversationContext.refresh(),
   },
+  recoverSubmission: (request) => { void agentRuns.start(request as Parameters<typeof agentRuns.start>[0]); },
   transcript: {
     restore: (entries, page) => conversationTranscript.restore(entries, page),
     eventSequenceForRun: (runId) => conversationTranscript.eventSequenceForRun(runId),

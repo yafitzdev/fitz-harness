@@ -317,6 +317,8 @@ export class InspectorPanel {
   }
 
   /** Adds an agent-created or agent-modified file to the repository. */
+  setGeneratedFiles(files: Array<{ path: string; createdAt?: string }>): void { this.#repository.setGeneratedFiles(files); }
+
   registerGeneratedFile(path: string, action: "edited" | "created" = "edited"): void {
     this.#repository.registerGeneratedFile(path, action);
   }

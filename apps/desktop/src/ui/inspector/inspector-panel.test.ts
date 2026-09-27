@@ -258,8 +258,7 @@ describe("InspectorPanel", () => {
     view.registerGeneratedFile("a.txt", "created");
     view.setSessionArtifacts([{ id: "upload-a", name: "upload-a.txt", sha256: "a", byteSize: 1, kind: "text" }]);
     await view.inspect("b.txt");
-    const storedA = JSON.parse(localStorage.getItem("fitz-inspector-repository:chat-a")!) as Array<{ path: string }>;
-    expect(storedA.map((entry) => entry.path)).toEqual(["a.txt"]);
+    expect(localStorage.getItem("fitz-inspector-repository:chat-a")).toBeNull();
     expect(view.element.querySelectorAll(".inspector-repository-item")).toHaveLength(2);
 
     // Switching chats re-scopes: chat B starts with a fresh, empty repo.
@@ -268,12 +267,11 @@ describe("InspectorPanel", () => {
     expect(view.element.querySelectorAll(".inspector-repository-item")).toHaveLength(0);
     expect(view.element.querySelector(".inspector-empty")?.textContent).toContain("Agent-generated files and user uploads appear here");
 
-    // B's own files persist under B's key, and A's come back on reopen.
+    // A's file view is restored from the host when it is reopened.
     view.registerGeneratedFile("c.txt", "created");
-    const storedB = JSON.parse(localStorage.getItem("fitz-inspector-repository:chat-b")!) as Array<{ path: string }>;
-    expect(storedB.map((entry) => entry.path)).toEqual(["c.txt"]);
-    expect(localStorage.getItem("fitz-inspector-repository:chat-a")).not.toBeNull();
+    expect(localStorage.getItem("fitz-inspector-repository:chat-b")).toBeNull();
     view.setChat("chat-a");
+    view.setGeneratedFiles([{ path: "a.txt" }]);
     expect(view.element.querySelectorAll(".inspector-repository-item")).toHaveLength(1);
     expect(view.element.textContent).toContain("a.txt");
     expect(view.element.textContent).not.toContain("upload-a.txt");
@@ -542,10 +540,7 @@ describe("InspectorPanel", () => {
     const rows = view.element.querySelectorAll<HTMLButtonElement>(".inspector-repository-item");
     expect(rows).toHaveLength(2);
     expect([...rows].map((row) => row.querySelector("small")?.textContent)).toEqual(["packages/sqlite.ts", "sqlite.ts"]);
-    expect(JSON.parse(localStorage.getItem("fitz-inspector-repository")!)).toEqual([
-      expect.objectContaining({ path: "packages/sqlite.ts", origin: "generated" }),
-      expect.objectContaining({ path: "sqlite.ts", origin: "generated" }),
-    ]);
+    expect(localStorage.getItem("fitz-inspector-repository")).toBeNull();
   });
 
   it("coalesces only canonical absolute and project-relative references", () => {
@@ -602,8 +597,7 @@ describe("InspectorPanel", () => {
 
     const rows = view.element.querySelectorAll<HTMLButtonElement>(".inspector-repository-item");
     expect(rows).toHaveLength(1);
-    const stored = JSON.parse(localStorage.getItem("fitz-inspector-repository")!) as Array<{ path: string }>;
-    expect(stored.map((entry) => entry.path)).toEqual(["src/app.ts"]);
+    expect(localStorage.getItem("fitz-inspector-repository")).toBeNull();
     vi.unstubAllGlobals();
   });
 
@@ -686,8 +680,7 @@ describe("InspectorPanel", () => {
     // A reference under the root renders relative.
     view.registerGeneratedFile("/project/src/app.ts", "created");
 
-    const stored = JSON.parse(localStorage.getItem("fitz-inspector-repository")!) as Array<{ path: string }>;
-    expect(stored.map((entry) => entry.path)).toEqual(["/project/src/app.ts", "C:\\Users\\me\\Documents\\notes.txt", "llama.cpp/tests/test-unified-mixed-replay.cpp"]);
+    expect(localStorage.getItem("fitz-inspector-repository")).toBeNull();
 
     const rows = view.element.querySelectorAll<HTMLButtonElement>(".inspector-repository-item");
     const metas = [...rows].map((row) => row.querySelector("small")?.textContent);
@@ -732,7 +725,7 @@ describe("InspectorPanel", () => {
     expect(types).toEqual(["pdf", "image", "audio", "file"]);
   });
 
-  it("migrates and dedupes legacy repository entries on load", () => {
+  it("ignores stale local repository data and restores the host snapshot", () => {
     localStorage.setItem("fitz-inspector-repository", JSON.stringify([
       { path: "(llama.cpp/tests/test-unified-mixed-replay.cpp", name: "test-unified-mixed-replay.cpp", addedAt: 2 },
       { path: "llama.cpp/tests/test-unified-mixed-replay.cpp", name: "test-unified-mixed-replay.cpp", addedAt: 1 },
@@ -745,13 +738,13 @@ describe("InspectorPanel", () => {
       getProjectRoot: () => "/project",
     }));
 
+    expect(view.element.querySelectorAll(".inspector-repository-item")).toHaveLength(0);
+    view.setGeneratedFiles([{ path: "packages/sqlite.ts" }, { path: "sqlite.ts" }]);
     const rows = view.element.querySelectorAll<HTMLButtonElement>(".inspector-repository-item");
     expect(rows).toHaveLength(2);
     const metas = [...rows].map((row) => row.querySelector("small")?.textContent);
     expect(metas).toEqual(["sqlite.ts", "packages/sqlite.ts"]);
-    expect(JSON.parse(localStorage.getItem("fitz-inspector-repository")!)).toEqual([
-      { path: "sqlite.ts", name: "sqlite.ts", addedAt: 5, origin: "generated" },
-      { path: "packages/sqlite.ts", name: "sqlite.ts", addedAt: 4, origin: "generated" },
-    ]);
+    view.setGeneratedFiles([]);
+    expect(view.element.querySelectorAll(".inspector-repository-item")).toHaveLength(0);
   });
 });

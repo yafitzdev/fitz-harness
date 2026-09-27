@@ -80,7 +80,7 @@ export class SqliteSessionQueryService implements SessionQueryService {
       if (entry.kind === "media-job") {
         const job = this.store.getMediaJob(String(entry.content.jobId));
         const references = job?.params.refs?.flatMap(ref => { const artifact = "artifactId" in ref ? this.store.getArtifact(ref.artifactId) : undefined; return artifact?.sessionId === sessionId ? [artifact] : []; }) ?? [];
-        return { ...entry, content: { ...entry.content, job, artifact: this.store.getArtifact(job?.artifactId ?? ""), references } };
+        return { ...entry, content: { ...entry.content, job, artifact: this.store.getArtifact(job?.artifactId ?? ""), references, failure: job ? this.store.mediaJobFailureMessage(job.id) : undefined } };
       }
       if (entry.kind === "approval") return { ...entry, content: { ...entry.content, approval: this.store.getToolApproval(String(entry.content.approvalId)) } };
       if (entry.kind === "plan") return { ...entry, content: { ...entry.content, plan: this.store.getAgentRunPlan(String(entry.content.runId)) } };

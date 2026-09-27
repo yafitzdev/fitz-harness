@@ -8,6 +8,9 @@ type Json = Record<string, any>;
 
 export interface TranscriptActivity {
   clear(): void;
+  appendApproval?(approval: Json): HTMLElement;
+  appendPlan?(plan: any): void;
+  appendWork?(node: HTMLElement, createdAt?: string): void;
   isolateHistory?(render: () => void): void;
   finishWork?(completedAt?: string, boundary?: "completed" | "next-message"): void;
   appendTool(toolName: string, input: unknown, toolCallId: string, running: boolean, createdAt?: string): HTMLElement;
@@ -29,6 +32,8 @@ export interface ConversationTranscriptOptions {
   appendCommentary: (text: string, createdAt?: string) => HTMLElement;
   rebuildHistory: (messages: string[]) => void;
   resetPlan?: () => void;
+  renderMedia?: (job: Json, artifact?: Json, references?: Json[], failure?: string) => void;
+  appendChangeSummary?: (files: Array<{ path: string; action: "edited" | "created" }>) => void;
   loadEarlier?: (beforeSequence: number) => Promise<{ data: Json[]; page?: TranscriptPageState }>;
 }
 
@@ -76,6 +81,13 @@ export class ConversationTranscript {
     for (const entry of entries) {
       this.#restoreEntry(entry, tools, planToolCalls);
     }
+    this.#finishRestoredWork(entries);
+  }
+
+  #finishRestoredWork(entries: readonly Json[]): void {
+    const lastRun = [...entries].reverse().find(entry => typeof entry.content?.runId === "string")?.content?.runId;
+    const completedAt = lastRun ? this.#runStates.get(lastRun)?.completedAt : undefined;
+    if (completedAt) this.#options.activity.finishWork?.(completedAt);
   }
 
   eventSequenceForRun(runId: string): number { return this.#runSequences.get(runId) ?? 0; }
@@ -168,6 +180,13 @@ export class ConversationTranscript {
   }
 
   #restoreEntry(entry: Json, tools: Map<string, { row: HTMLElement; toolName: string; input: unknown }>, planToolCalls: Set<string>): void {
+    if (entry.kind === "media-job") { if (entry.content?.job) this.#options.renderMedia?.(entry.content.job, entry.content.artifact, entry.content.references, entry.content.failure); return; }
+    if (entry.kind === "approval") { if (entry.content?.approval) this.#options.activity.appendApproval?.(entry.content.approval); return; }
+    if (entry.kind === "plan") {
+      if (entry.content?.plan) this.#options.activity.appendPlan?.(entry.content.plan);
+      return;
+    }
+    if (entry.kind === "change-summary") { this.#options.appendChangeSummary?.(entry.content?.files ?? []); return; }
     if (entry.kind === "message" && entry.role === "assistant" && entry.content?.streaming === true) {
       const row = this.#options.appendMessage("assistant", String(entry.content.text ?? ""), entry.createdAt, entry.content.runId);
       row.dataset.streamRun = String(entry.content.runId); row.dataset.streamKind = "message"; row.dataset.streamText = String(entry.content.text ?? "");

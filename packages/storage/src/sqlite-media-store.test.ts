@@ -121,3 +121,22 @@ describe("SqliteStore media persistence", () => {
     store.close();
   });
 });
+
+it("restores job-owned startup steps and the detailed failure from durable storage", () => {
+  const store = SqliteStore.memory(); const now = new Date(0).toISOString();
+  try {
+    store.createMediaJob({ id: "progress", routeId: "image", modality: "image", params: { prompt: "test" }, status: "queued", enqueuedAt: now });
+    const steps = [{ id: "weights", label: "Loading weights", status: "running" as const }];
+    store.withImmediateTransaction(() => {
+      store.updateMediaJob("progress", { startupSteps: steps });
+      store.appendMediaJobEvent("progress", { type: "startup", steps }, now);
+    });
+    expect(store.getMediaJob("progress")?.startupSteps).toEqual(steps);
+    store.withImmediateTransaction(() => {
+      store.updateMediaJob("progress", { status: "failed", errorCode: "generation_failed", completedAt: now });
+      store.appendMediaJobEvent("progress", { type: "failed", error: "Specific engine failure" }, now);
+    });
+    expect(store.mediaJobFailureMessage("progress")).toBe("Specific engine failure");
+    expect(store.getMediaJob("progress")?.status).toBe("failed");
+  } finally { store.close(); }
+});

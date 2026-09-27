@@ -462,7 +462,7 @@ export class InferenceScheduler {
         const publishMediaStartup = () => {
           if (job.lane !== "gpu") return;
           const snapshot = this.lifecycle.snapshot();
-          if (snapshot.startupRecipeId !== recipe.id || !["PREPARING", "LOADING", "READY"].includes(snapshot.state)) return;
+          if (snapshot.startupRecipeId !== recipe.id || !["PREPARING", "LOADING", "READY", "BUSY", "FAILED"].includes(snapshot.state)) return;
           if (["PREPARING", "LOADING"].includes(snapshot.state)) observedMediaLoad = true;
           if (!observedMediaLoad) return;
           const steps = snapshot.startupSteps ?? [];

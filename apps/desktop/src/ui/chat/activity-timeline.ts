@@ -1,6 +1,7 @@
+import { AgentPlanPanel } from "./agent-plan-panel.js";
 import { svgIcon } from "../primitives/dom.js";
 import { createProgressCard } from "../primitives/progress-card.js";
-import type { EngineStartupProgress } from "@fitz/protocol";
+import type { AgentRunPlan, EngineStartupProgress } from "@fitz/protocol";
 import { StartupTimeline, type StartupUpdate } from "./startup-timeline.js";
 import type { ActionFeedback } from "../primitives/action-status.js";
 import { ReasoningView } from "./reasoning-view.js";
@@ -58,6 +59,7 @@ export class ActivityTimeline {
   readonly #startupsByRun = new Map<string, HTMLElement>();
   readonly #toolsByCall = new Map<string, { row: HTMLElement; toolName: string; input: unknown }>();
   readonly #approvalsById = new Map<string, HTMLElement>();
+  readonly #plans = new Map<string, AgentPlanPanel>();
   #work: WorkSummary | undefined;
   #burst: ActivityBurst | undefined;
 
@@ -65,6 +67,8 @@ export class ActivityTimeline {
 
   clear(): void {
     this.#stopWorkTimer();
+    for (const panel of this.#plans.values()) panel.dispose();
+    this.#plans.clear();
     this.#work?.root.remove();
     this.#work = undefined;
     this.#burst = undefined;
@@ -253,6 +257,12 @@ export class ActivityTimeline {
     return row;
   }
 
+  appendPlan(plan: AgentRunPlan): void {
+    let panel = this.#plans.get(plan.runId);
+    if (!panel) { const mount = document.createElement("div"); panel = new AgentPlanPanel(mount); this.#plans.set(plan.runId, panel); this.appendWork(mount, plan.createdAt); }
+    panel.update(plan);
+  }
+
   appendApproval(approval: Json): HTMLElement {
     this.#burst = undefined;
     const approvalId = String(approval.id ?? "");
@@ -283,16 +293,16 @@ export class ActivityTimeline {
     // Approvals are part of the agent's work, not a peer chat message. Keeping
     // the row in the active work disclosure also means the resolved approval is
     // hidden with the rest of the tool activity once the run completes.
-    this.appendWork(row);
+    this.appendWork(row, approval.requestedAt);
     this.#scroll();
-    if (approval.status === "approved" || approval.status === "denied") this.resolveApproval(row, approval.status);
+    if (approval.status === "approved" || approval.status === "denied" || approval.status === "cancelled") this.resolveApproval(row, approval.status);
     return row;
   }
 
-  resolveApproval(row: HTMLElement, decision: "approved" | "denied"): void {
+  resolveApproval(row: HTMLElement, decision: "approved" | "denied" | "cancelled"): void {
     row.classList.add("resolved");
     const status = row.querySelector<HTMLElement>(".tool-approval-status");
-    if (status) status.textContent = decision === "approved" ? "Approved" : "Denied";
+    if (status) status.textContent = decision === "approved" ? "Approved" : decision === "cancelled" ? "Cancelled" : "Denied";
   }
 
   findApproval(approvalId: string): HTMLElement | undefined { return this.#approvalsById.get(approvalId); }

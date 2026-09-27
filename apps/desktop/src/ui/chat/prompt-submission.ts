@@ -38,7 +38,7 @@ export interface PromptSubmissionOptions {
   clearLanding: () => void;
   appendUser: (content: string, attachments?: readonly MessageAttachment[]) => HTMLElement | void;
   replaceUserAttachments?: (message: HTMLElement, attachments: readonly MessageAttachment[]) => void;
-  persistUserMessage: (sessionId: string, content: string, clientMessageId: string, attachmentIds?: string[], includeRecentImageResult?: boolean) => Promise<string>;
+  persistUserMessage: (sessionId: string, content: string, clientMessageId: string, attachmentIds?: string[], includeRecentImageResult?: boolean, runRequest?: Record<string, unknown>) => Promise<string>;
   appendSteer: (content: string) => HTMLElement;
   pushHistory: (content: string) => void;
   addTokenEstimate: (content: string) => void;
@@ -385,7 +385,7 @@ export class PromptSubmissionController {
     if (!durableMessageId) {
       startup?.stage("Saving message");
       try {
-        durableMessageId = await this.#options.persistUserMessage(sessionId, content, clientRequestId, uploaded.map(({ artifact }) => artifact.id), true);
+        durableMessageId = await this.#options.persistUserMessage(sessionId, content, clientRequestId, uploaded.map(({ artifact }) => artifact.id), true, { model: settings.routeId, effort: settings.effort, max_tokens: settings.maxTokens, temperature: settings.temperature, accessMode: settings.accessMode });
       } catch (error) {
         startup?.fail(this.#options.errorMessage(error));
         submittedUserMessage?.closest("article")?.remove();

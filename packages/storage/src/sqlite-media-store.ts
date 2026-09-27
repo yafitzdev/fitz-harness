@@ -251,6 +251,11 @@ export class SqliteMediaStore {
     }
   }
 
+  failureMessage(jobId: string): string | undefined {
+    const row = this.database.prepare("SELECT json_extract(event_json, '$.error') AS error FROM media_job_events WHERE job_id = ? AND type = 'failed' ORDER BY sequence DESC LIMIT 1").get(jobId) as { error: string } | undefined;
+    return row?.error;
+  }
+
   eventsAfter(jobId: string, sequence: number, limit = 1000): MediaJobEventEnvelope[] {
     const rows = this.database
       .prepare(

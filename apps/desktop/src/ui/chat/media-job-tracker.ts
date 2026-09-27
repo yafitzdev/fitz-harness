@@ -99,13 +99,6 @@ export class MediaJobTracker {
             if (generation === this.#generation) await this.#options.onTerminal(job, failure);
             return;
           }
-          if (["queued", "started"].includes(job.status) && job.progress === undefined && typeof job.execution?.recipeId === "string") {
-            try {
-              const health = await this.#options.api("/health");
-              if (generation !== this.#generation) return;
-              if (health.engine?.startupRecipeId === job.execution.recipeId) job.startupSteps = health.engine.startupSteps;
-            } catch { /* The job endpoint remains the authority for failures. */ }
-          }
           this.#observe(job);
         } catch (error) {
           failures += 1;

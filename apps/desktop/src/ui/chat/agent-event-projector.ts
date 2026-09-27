@@ -304,10 +304,10 @@ export class AgentEventProjector {
     }
     // A media tool ends Pi's turn after durable submission; its tracker owns
     // the eventual work disclosure and final answer.
-    if (success && this.#changedFiles.size > 0) {
-      this.#options.appendChangeSummary([...this.#changedFiles.entries()].map(([path, action]) => ({ path, action })));
-    }
+    const changedFiles = Array.isArray(data?.changedFiles) ? data.changedFiles : [...this.#changedFiles.entries()].map(([path, action]) => ({ path, action }));
+    if (success && changedFiles.length) this.#options.appendChangeSummary(changedFiles);
     if (!this.#mediaHandedOff) this.#options.activity.finishWork(this.#runState.completedAt ?? (typeof event.timestamp === "string" ? event.timestamp : undefined));
+    if (data?.plan) this.#options.updatePlan({ details: { plan: data.plan } });
     this.#options.clearPlan();
     if (!success || this.#mediaHandedOff) return;
 

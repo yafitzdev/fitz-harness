@@ -17,7 +17,7 @@ function isAbsolutePath(value: string): boolean {
 }
 
 export interface ArtifactRepositoryOptions {
-  /** localStorage key that persists generated files (default "fitz-inspector-repository"). */
+  /** Scope identifier for the current conversation view. */
   storageKey?: string;
   /** Opens a persisted file in the Inspector (receives the absolute path). */
   onOpenFile: (path: string) => void;
@@ -26,9 +26,6 @@ export interface ArtifactRepositoryOptions {
   /** Resolves the active project root so repository rows can show relative paths. */
   getProjectRoot?: () => string;
 }
-
-/** Keeps at most this many generated files in the persisted repository. */
-const MAX_FILES = 200;
 
 /** A repository-row icon: raw SVG markup plus the key stamped on the element for tests and styling. */
 type RepositoryIcon = { key: string; markup: string };
@@ -66,13 +63,13 @@ export class ArtifactRepository {
   constructor(options: ArtifactRepositoryOptions) {
     this.#options = options;
     this.#storageKey = options.storageKey ?? "fitz-inspector-repository";
-    this.#load();
+
   }
 
   /**
-   * Re-scopes the persisted repository to a new storage key — one per chat,
+   * Re-scopes the derived repository view — one per chat,
    * so one session's files never leak into another. The in-memory list is
-   * dropped and reloaded from the new key; same-key calls are a no-op.
+   * cleared until the host snapshot arrives; same-scope calls are a no-op.
    */
   useStorage(storageKey: string): void {
     if (storageKey === this.#storageKey) return;
@@ -82,11 +79,11 @@ export class ArtifactRepository {
     // switch cannot briefly render the previous chat's attachments while the
     // host fetch for the new session is still in flight.
     this.#sessionArtifacts = [];
-    this.#load();
+
     this.#render();
   }
 
-  /** The persisted agent-generated files, newest first. */
+  /** Host-derived agent-generated files, newest first. */
   files(): RepositoryFile[] { return this.#files; }
 
   /**
@@ -109,8 +106,8 @@ export class ArtifactRepository {
     } else {
       this.#files.unshift({ path: reference, name: reference.split(/[\\/]/).pop() || reference, addedAt: now, origin: "generated" });
     }
-    if (this.#files.length > MAX_FILES) this.#files.length = MAX_FILES;
-    this.#save();
+
+
     this.#render();
   }
 
@@ -137,55 +134,15 @@ export class ArtifactRepository {
     this.#render();
   }
 
-  #load(): void {
-    try {
-      const raw = localStorage.getItem(this.#storageKey);
-      if (!raw) return;
-      const parsed = JSON.parse(raw) as unknown;
-      if (!Array.isArray(parsed)) return;
-      // This is a derived cache. Older builds persisted every link that
-      // appeared in chat and every file the user inspected. Those entries are
-      // intentionally discarded during the semantic migration: only entries
-      // explicitly marked as agent-generated belong here now. User uploads
-      // are durable host artifacts and are loaded separately via
-      // setSessionArtifacts().
-      let changed = false;
-      const loaded = parsed
-        .filter((entry): entry is RepositoryFile => typeof entry === "object" && entry !== null && typeof (entry as RepositoryFile).path === "string")
-        .map((entry) => ({
-          path: normalizeResourceReference(entry.path),
-          name: typeof entry.name === "string" ? entry.name : entry.path,
-          addedAt: typeof entry.addedAt === "number" ? entry.addedAt : 0,
-          ...(entry.origin === "generated" ? { origin: "generated" as const } : {}),
-        }))
-        .sort((left, right) => right.addedAt - left.addedAt)
-        .filter((entry): entry is RepositoryFile => {
-          if (!entry.path || entry.origin !== "generated") { changed = true; return false; }
-          return true;
-        });
-      this.#files = [];
-      const root = this.#options.getProjectRoot?.() ?? "";
-      for (const entry of loaded) {
-        const duplicate = this.#files.find((file) => ArtifactRepository.#sameFileReference(file.path, entry.path, root));
-        if (duplicate) {
-          changed = true;
-          duplicate.path = ArtifactRepository.#preferredPath(duplicate.path, entry.path, root);
-          duplicate.name = duplicate.path.split(/[\\/]/).pop() || duplicate.name;
-        } else this.#files.push(entry);
-      }
-      if (this.#files.length !== loaded.length) changed = true;
-      if (changed) this.#save();
-    } catch {
-      this.#files = [];
+  /** Replace the derived view with all successful file writes in the host transcript. */
+  setGeneratedFiles(files: Array<{ path: string; createdAt?: string }>): void {
+    this.#files = [];
+    for (const file of files) {
+      this.registerGeneratedFile(file.path);
+      const stored = this.#files.find(item => item.path === normalizeResourceReference(file.path));
+      if (stored && file.createdAt) stored.addedAt = Date.parse(file.createdAt);
     }
-  }
-
-  #save(): void {
-    try {
-      localStorage.setItem(this.#storageKey, JSON.stringify(this.#files));
-    } catch {
-      // Repository persistence is best-effort; the in-memory list still works.
-    }
+    this.#render();
   }
 
   #render(): void {

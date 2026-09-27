@@ -82,6 +82,7 @@ export class ArtifactController {
   }
 
   #recordUpload(sessionId: string, artifact: Json): Json {
+    if (this.#options.getSessionId() !== sessionId) return artifact;
     if (this.#sessionId !== sessionId) {
       this.#sessionId = sessionId;
       this.#sessionArtifacts = [];

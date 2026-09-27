@@ -45,7 +45,7 @@ export class AgentPlanPanel {
     this.#chevron.textContent = "›";
     this.#list = document.createElement("ol");
     this.#list.className = "agent-plan-panel-list";
-    this.#list.id = "agent-plan-panel-list";
+    this.#list.id = `agent-plan-panel-list-${crypto.randomUUID()}`;
     this.#list.hidden = true;
     this.#toggle.setAttribute("aria-controls", this.#list.id);
     this.root.classList.add("collapsed");
@@ -64,6 +64,8 @@ export class AgentPlanPanel {
     if (composer) composer.before(this.root);
     else shell.append(this.root);
   }
+
+  dispose(): void { this.#resizeObserver?.disconnect(); if (this.#overflowFrame !== undefined) cancelAnimationFrame(this.#overflowFrame); }
 
   reset(): void {
     this.#runId = undefined;

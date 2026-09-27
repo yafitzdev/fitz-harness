@@ -1,3 +1,4 @@
+import { IndexedComposerDraftStore, type ComposerDraft, type ComposerDraftStore } from "./composer-drafts.js";
 import { ComposerControls, type ComposerControlsElements } from "./composer-controls.js";
 import { svgIcon as svg, textBlock } from "../primitives/dom.js";
 import type { OverlayHost } from "../primitives/overlay-host.js";
@@ -18,6 +19,7 @@ export type PastedAttachment = {
 export interface ComposerSubmission { content: string; mediaCommand?: MediaModality; references?: ComposerReference[] }
 
 export interface ComposerOptions {
+  draftStore?: ComposerDraftStore;
   mount: HTMLElement;
   getProjectRoot: () => string | undefined;
   bridge: Pick<DesktopBridge, "gitBranches" | "checkoutBranch" | "createBranch" | "createWorktree">;
@@ -189,9 +191,17 @@ export class Composer {
   private referenceIndex = 0;
   private referenceSearchGeneration = 0;
   private dragDepth = 0;
+  private draftScope: string | undefined;
+  private draftGeneration = 0;
+  private draftLoading = false;
+  private draftSaveScheduled = false;
+  private draftWrites = Promise.resolve();
+  private readonly drafts: ComposerDraftStore;
+
 
   constructor(options: ComposerOptions) {
     this.options = options;
+    this.drafts = options.draftStore ?? new IndexedComposerDraftStore();
     this.root = document.createElement("div");
     this.root.className = "composer-dock";
     this.root.innerHTML = COMPOSER_TEMPLATE;
@@ -250,6 +260,58 @@ export class Composer {
     return { content: value, ...withReferences };
   }
 
+  async selectDraft(scope: string, transfer = false): Promise<void> {
+    if (scope === this.draftScope) return;
+    const previous = this.draftScope;
+    const snapshot = this.captureDraft();
+    const generation = ++this.draftGeneration;
+    if (previous && !this.draftLoading) this.enqueueDraftWrite(() => transfer ? this.drafts.move(previous, scope, snapshot) : this.drafts.write(previous, snapshot));
+    this.draftScope = scope; this.draftLoading = true;
+    if (!transfer) this.restoreDraft({ content: "", attachments: [] });
+    this.prompt.disabled = true;
+    try {
+      await this.draftWrites;
+      const draft = transfer ? snapshot : await this.drafts.read(scope);
+      if (generation !== this.draftGeneration) return;
+      this.restoreDraft(draft ?? { content: "", attachments: [] });
+    } catch (error) { this.options.onError(`Could not restore draft: ${String(error)}`); }
+    finally { if (generation === this.draftGeneration) { this.draftLoading = false; this.options.onValueChange(this.value); } }
+  }
+
+  async flushDraft(): Promise<void> { this.persistDraft(); await Promise.resolve(); await this.draftWrites; }
+
+  private captureDraft(): ComposerDraft {
+    return { ...this.submission, attachments: this.pastedFiles.map(({ chip: _chip, previewUrl: _url, ...attachment }) => attachment) };
+  }
+  private enqueueDraftWrite(write: () => Promise<void>): void {
+    this.draftWrites = this.draftWrites.then(write).catch(error => this.options.onError(`Could not save draft: ${String(error)}`));
+  }
+  private persistDraft(): void {
+    if (!this.draftScope || this.draftLoading || this.draftSaveScheduled) return;
+    this.draftSaveScheduled = true;
+    const scope = this.draftScope;
+    queueMicrotask(() => {
+      this.draftSaveScheduled = false;
+      if (scope !== this.draftScope || this.draftLoading) return;
+      const snapshot = this.captureDraft(); this.enqueueDraftWrite(() => this.drafts.write(scope, snapshot));
+    });
+  }
+  private restoreDraft(draft: ComposerDraft): void {
+    this.prompt.value = draft.content;
+    this.references.splice(0, this.references.length, ...(draft.references ?? []));
+    this.setMediaCommand(draft.mediaCommand);
+    for (const attachment of this.pastedFiles) this.revokePreview(attachment);
+    this.pastedFiles.splice(0); this.composerAttachments.replaceChildren();
+    for (const attachment of draft.attachments) {
+      if (attachment.file) this.stageSelectedFile(attachment.file, attachment.kind);
+      else {
+        const chip = this.createPastedFileChip(attachment.dataUrl, attachment.mimeType, attachment.name, attachment.kind, () => this.removePastedFile(chip));
+        this.pastedFiles.push({ ...attachment, chip }); this.composerAttachments.append(chip);
+      }
+    }
+    this.renderReferenceChips(); this.resize(); this.resetHistory();
+  }
+
   focus(): void { this.prompt.focus(); }
 
   setDraft(text: string): void {
@@ -279,7 +341,7 @@ export class Composer {
     // the next turn. With an empty draft the send button becomes the stop control. A
     // media job in flight behaves the same way: empty draft stops the job, typed
     // text sends a regular message (steering only applies to agent runs).
-    this.prompt.disabled = !ready;
+    this.prompt.disabled = !ready || this.draftLoading;
     this.controls.updateState({ running, hasSession });
     this.attachButton.disabled = !hasSession || running;
     const stopVisible = busy && !hasText;
@@ -289,7 +351,7 @@ export class Composer {
       : generating && !hasText ? "Stop task"
       : "Send message";
     this.sendButton.setAttribute("aria-label", this.sendButton.title);
-    this.sendButton.disabled = busy ? false : !ready || !hasText;
+    this.sendButton.disabled = this.draftLoading || (busy ? false : !ready || !hasText);
   }
 
   rebuildHistory(texts: string[]): void {
@@ -311,19 +373,12 @@ export class Composer {
   }
 
   enterNewChat(projectName: string | undefined): void {
+    if (!this.draftScope) this.restoreDraft({ content: "", attachments: [] });
     this.prompt.blur();
     this.newChatContext.hidden = projectName === undefined;
     this.newChatProject.textContent = projectName ?? "";
     this.newChatProjectControl.hidden = projectName === undefined;
-    this.prompt.value = "";
-    this.clearReferences();
-    this.setMediaCommand(undefined);
-    this.resize();
-    this.resetHistory();
-    this.composerAttachments.replaceChildren();
-    for (const pasted of this.pastedFiles) this.revokePreview(pasted);
-    this.pastedFiles.splice(0);
-    this.refreshAttachments();
+
   }
 
   exitNewChat(): void {
@@ -615,6 +670,7 @@ export class Composer {
   }
 
   private resize(): void {
+    this.persistDraft();
     this.prompt.style.height = "auto";
     this.prompt.style.height = `${Math.min(this.prompt.scrollHeight, 180)}px`;
   }
@@ -634,6 +690,7 @@ export class Composer {
   }
 
   private setMediaCommand(command: MediaModality | undefined, notify = true): void {
+    this.persistDraft();
     const changed = this.mediaCommand !== command;
     this.mediaCommand = command;
     this.mediaCommandTag.hidden = !command;
@@ -644,6 +701,7 @@ export class Composer {
   }
 
   private refreshAttachments(): void {
+    this.persistDraft();
     this.composerAttachments.hidden = this.composerAttachments.childElementCount === 0;
   }
 
@@ -674,19 +732,7 @@ export class Composer {
   }
 
   private readPastedFile(file: File, kind: "image" | "pdf"): void {
-    const reader = new FileReader();
-    reader.onload = () => {
-      const dataUrl = reader.result as string;
-      const suppliedName = file.name?.trim();
-      const name = suppliedName || (kind === "pdf"
-        ? `document-${Date.now()}.pdf`
-        : `screenshot-${Date.now()}.png`);
-      const chip = this.createPastedFileChip(dataUrl, file.type || (kind === "pdf" ? "application/pdf" : "application/octet-stream"), name, kind, () => this.removePastedFile(chip));
-      this.composerAttachments.append(chip);
-      this.pastedFiles.push({ dataUrl, mimeType: file.type || (kind === "pdf" ? "application/pdf" : "application/octet-stream"), name, kind, chip });
-      this.refreshAttachments();
-    };
-    reader.readAsDataURL(file);
+    this.stageSelectedFile(file, kind);
   }
 
   private stageSelectedFile(file: File, kind: AttachmentKind): void {

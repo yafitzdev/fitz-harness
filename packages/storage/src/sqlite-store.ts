@@ -246,6 +246,8 @@ export class SqliteStore {
     return this.#media.appendJobEvent(jobId, event, timestamp);
   }
 
+  mediaJobFailureMessage(jobId: string): string | undefined { return this.#media.failureMessage(jobId); }
+
   mediaJobEventsAfter(jobId: string, sequence: number, limit = 1000): MediaJobEventEnvelope[] {
     return this.#media.eventsAfter(jobId, sequence, limit);
   }

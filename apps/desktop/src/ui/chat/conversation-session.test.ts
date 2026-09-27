@@ -151,12 +151,11 @@ describe("ConversationSessionController", () => {
     expect(options.inspector.setChat).not.toHaveBeenCalledWith("stale-session");
   });
 
-  it("restores transcript, pending approvals, active run, and media lineage", async () => {
+  it("restores the unified timeline and attaches the active run", async () => {
     const { controller, options, setSessionId } = harness();
     setSessionId("session-2");
     vi.mocked(options.api)
       .mockResolvedValueOnce({ data: { transcript: [{ kind: "message" }], page: { direction: "backward", hasMore: false } } })
-      .mockResolvedValueOnce({ data: [{ id: "approval-1" }] })
       .mockResolvedValueOnce({ data: { id: "run-1", status: "running" } })
       .mockResolvedValueOnce({ data: { runId: "run-1", revision: 2, status: "active", items: [] } })
       .mockResolvedValueOnce({ data: [{ id: "job-1", modality: "image", status: "completed" }] });
@@ -166,40 +165,13 @@ describe("ConversationSessionController", () => {
     await controller.selectSession("session-2");
 
     expect(options.context.restore).toHaveBeenCalledWith(42);
-    expect(options.activity.appendApproval).toHaveBeenCalledWith({ id: "approval-1" });
+    expect(options.transcript.restore).toHaveBeenCalledWith([{ kind: "message" }], expect.any(Object));
+    expect(options.api).not.toHaveBeenCalledWith(expect.stringContaining("/tool-approvals?"));
     expect(options.plan?.update).toHaveBeenCalledWith({ runId: "run-1", revision: 2, status: "active", items: [] });
     expect(options.runs.attach).toHaveBeenCalledWith({ id: "run-1", status: "running" }, 0);
-    expect(options.mediaFeed.render).toHaveBeenCalledWith(expect.objectContaining({ id: "job-1" }), undefined, undefined);
+    expect(options.api).not.toHaveBeenCalledWith(expect.stringContaining("/media/jobs?"));
     expect(options.activity.finishWork).not.toHaveBeenCalled();
     expect(options.remember).toHaveBeenCalledWith({ view: "conversation", path: ["session", "session-2"], context: { projectId: "project-1" } });
-  });
-
-  it("recovers old prompt references from root media jobs and same-session artifacts", async () => {
-    const { controller, options, setSessionId } = harness();
-    setSessionId("session-refs");
-    const refs = [
-      { id: "photo-1", name: "front.png", kind: "image", mimeType: "image/png", byteSize: 100 },
-      { id: "photo-2", name: "back.png", kind: "image", mimeType: "image/png", byteSize: 200 },
-    ];
-    vi.mocked(options.artifacts.load).mockResolvedValue(refs);
-    const restore = vi.fn();
-    options.restoreMediaPromptReferences = restore;
-    const jobs = [
-      { id: "derived", modality: "image", status: "completed", sourceJobId: "root", enqueuedAt: "2026-09-26T10:02:00.000Z", params: { refs: [{ artifactId: "photo-1" }] } },
-      { id: "missing", modality: "image", status: "completed", enqueuedAt: "2026-09-26T10:01:30.000Z", params: { refs: [{ artifactId: "absent" }] } },
-      { id: "root", modality: "image", status: "completed", enqueuedAt: "2026-09-26T10:01:00.000Z", params: { refs: [{ artifactId: "photo-1" }, { artifactId: "photo-2" }] } },
-    ];
-    vi.mocked(options.api).mockImplementation(async (path) => {
-      if (path.includes("/query?")) return { data: { transcript: [], page: {} } };
-      if (path.endsWith("/agent-run-state")) return { data: { status: "completed" } };
-      if (path.startsWith("/api/v1/media/jobs?")) return { data: jobs };
-      return { data: [] };
-    });
-
-    await controller.selectSession("session-refs");
-
-    expect(restore).toHaveBeenCalledOnce();
-    expect(restore).toHaveBeenCalledWith("image", "2026-09-26T10:01:00.000Z", refs);
   });
 
   it("removes a restored plan when the session has no active run", async () => {
@@ -239,13 +211,21 @@ describe("ConversationSessionController", () => {
 
     expect(options.messages.contains(restoredMessage)).toBe(true);
     expect(options.appendSystem).not.toHaveBeenCalled();
-    expect(options.api).toHaveBeenCalledWith(expect.stringContaining("/tool-approvals?"));
+    expect(options.api).not.toHaveBeenCalledWith(expect.stringContaining("/tool-approvals?"));
     expect(options.api).toHaveBeenCalledWith(expect.stringContaining("/agent-run-state"));
-    expect(options.api).toHaveBeenCalledWith(expect.stringContaining("/media/jobs?"));
-    expect(options.showStatus).toHaveBeenCalledWith("Could not load pending approvals: Error: approval store offline", "error");
+    expect(options.api).not.toHaveBeenCalledWith(expect.stringContaining("/media/jobs?"));
     expect(options.showStatus).toHaveBeenCalledWith("Could not load run state: Error: run store offline", "error");
     expect(options.showStatus).toHaveBeenCalledWith("Could not load artifacts: Error: artifact store offline", "error");
-    expect(options.showStatus).toHaveBeenCalledWith("Could not load media jobs: Error: media store offline", "error");
     expect(options.remember).toHaveBeenCalledWith({ view: "conversation", path: ["session", "session-partial"], context: { projectId: "project-1" } });
   });
+});
+
+it("recovers an unadmitted durable send without appending a second user message", async () => {
+  const { controller, options, setSessionId } = harness(); setSessionId("pending");
+  const request = { sessionId: "pending", clientRequestId: "original-id", persistedMessageId: "saved-message", model: "default", messages: [{ role: "user", content: "hello" }] };
+  options.recoverSubmission = vi.fn();
+  vi.mocked(options.api).mockImplementation(async path => path.includes("/query?") ? { data: { transcript: [{ id: "saved-message", kind: "message" }], snapshot: { pendingSubmission: request }, page: {} } } : { data: undefined });
+  await controller.selectSession("pending");
+  expect(options.recoverSubmission).toHaveBeenCalledExactlyOnceWith(request);
+  expect(options.transcript.restore).toHaveBeenCalledOnce();
 });

@@ -194,3 +194,14 @@ describe("AgentEventProjector", () => {
     expect(projector.mediaHandedOff).toBe(true);
   });
 });
+
+it("continues restored partial text in the same node and ignores already projected events", async () => {
+  const messages = document.createElement("main"); const row = document.createElement("div");
+  row.dataset.streamRun = "run-1"; row.dataset.streamKind = "message"; row.dataset.streamText = "hello"; messages.append(row);
+  const state = { version: 1 as const, runId: "run-1", startedAt: new Date(0).toISOString(), updatedAt: new Date(0).toISOString(), eventSequence: 5, status: "running" as const, startup: { status: "completed" as const, phase: "first-token" as const, steps: [] } };
+  const { projector, calls } = setup({ messages, initialRunState: state });
+  await projector.apply({ sequence: 5, type: "assistant.delta", data: { text: "hello" } });
+  await projector.apply({ sequence: 6, type: "assistant.delta", data: { text: " world" } });
+  expect(calls.appendAssistant).not.toHaveBeenCalled();
+  expect(calls.appendAssistantDelta).toHaveBeenCalledExactlyOnceWith(row, " world");
+});

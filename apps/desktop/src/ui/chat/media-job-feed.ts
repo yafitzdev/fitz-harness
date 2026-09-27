@@ -47,7 +47,7 @@ export class MediaJobFeed {
     await this.#retry(job);
   }
 
-  render(job: MediaJobSummary, failure?: string, artifact?: Json): void {
+  render(job: MediaJobSummary, failure?: string, artifact?: Json, placement?: "timeline"): void {
     const previousSteps = this.#jobsById.get(job.id)?.startupSteps;
     if (!job.startupSteps && previousSteps) job = { ...job, startupSteps: previousSteps };
     const { messages } = this.#options;
@@ -65,7 +65,8 @@ export class MediaJobFeed {
       // Media jobs are durable chat messages, not agent-work details. Keep
       // the creation card visible in the normal conversation while the model
       // and media queue run in the background.
-      insertMediaCard(messages, row, job.enqueuedAt);
+      if (placement === "timeline") messages.append(row);
+      else insertMediaCard(messages, row, job.enqueuedAt);
     }
     for (const status of ["queued", "started", "progressing", "completed", "failed", "cancelled", "interrupted"]) row.classList.toggle(status, job.status === status);
     const displayProgress = typeof job.progress === "number" && Number.isFinite(job.progress)

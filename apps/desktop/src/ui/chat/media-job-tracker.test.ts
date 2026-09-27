@@ -6,14 +6,14 @@ import { MediaJobTracker, mediaJobIdFromToolResult } from "./media-job-tracker.j
 afterEach(() => vi.useRealTimers());
 
 describe("MediaJobTracker", () => {
-  it("reports model preparation while the durable job is still queued, only for its recipe", async () => {
+  it("uses only job-owned startup progress while queued", async () => {
     vi.useFakeTimers();
     const onProgress = vi.fn();
     let recipeId = "other-model";
     const steps = [{ id: "weights-0", label: "Loading model weights", status: "running" }];
     const api = vi.fn(async (path: string) => path === "/health"
       ? { engine: { startupRecipeId: recipeId, startupSteps: steps } }
-      : { data: { id: "job-1", modality: "image", status: "queued", execution: { recipeId: "image-model" } } });
+      : { data: { id: "job-1", modality: "image", status: "queued", execution: { recipeId: "image-model" }, ...(recipeId === "image-model" ? { startupSteps: steps } : {}) } });
     const tracker = new MediaJobTracker({ api, onProgress, onTerminal: vi.fn(), pollIntervalMs: 10 });
     tracker.watch("job-1");
     await vi.advanceTimersByTimeAsync(0);
@@ -21,6 +21,7 @@ describe("MediaJobTracker", () => {
     recipeId = "image-model";
     await vi.advanceTimersByTimeAsync(10);
     expect(onProgress).toHaveBeenLastCalledWith(expect.objectContaining({ status: "queued", startupSteps: steps }));
+    expect(api).not.toHaveBeenCalledWith("/health");
     tracker.reset();
   });
 

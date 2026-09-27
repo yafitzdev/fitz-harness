@@ -348,7 +348,7 @@ export class AgentRunController {
       ...(this.#options.onMediaJobSubmitted ? { onMediaJobSubmitted: this.#options.onMediaJobSubmitted } : {}),
       ...(this.#options.applyAssistantPerformance ? { onFinalUsage: this.#options.applyAssistantPerformance } : {}),
       yieldToPaint: () => this.#yieldToPaint(),
-      isCurrent: () => this.#options.isSessionCurrent?.(sessionId) ?? this.#generation === generation,
+      isCurrent: () => this.#generation === generation && (this.#options.isSessionCurrent?.(sessionId) ?? true),
     });
     const connectEventStream = () => {
       if (!this.#options.subscribeAgentEvents) return;
