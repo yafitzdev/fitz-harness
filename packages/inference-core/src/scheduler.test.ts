@@ -10,6 +10,27 @@ import { RouteResolver } from "./route-resolver.js";
 import { InferenceScheduler } from "./scheduler.js";
 
 describe("InferenceScheduler", () => {
+  it("does not publish a previous failed load trace for a new request using the same recipe", async () => {
+    class RecoversAfterFailedWarmup extends FakeEngineAdapter {
+      override async waitUntilReady(instance: FakeInstanceHandle, signal: AbortSignal) {
+        if (this.starts.length <= 2) throw new Error("CUDA out of memory");
+        return super.waitUntilReady(instance, signal);
+      }
+    }
+    const adapter = new RecoversAfterFailedWarmup();
+    const lifecycle = new LifecycleManager({ resources: testResources(), adapters: new EngineAdapterRegistry([adapter]) });
+    const selected = recipe("same-recipe", 600);
+    await expect(lifecycle.warm(selected)).rejects.toThrow("CUDA out of memory");
+    expect(lifecycle.snapshot()).toMatchObject({ state: "FAILED", startupRecipeId: "same-recipe" });
+    const scheduler = new InferenceScheduler(new RouteResolver([route("default", "same-recipe")], [selected]), lifecycle);
+
+    await collect(scheduler.enqueue("default", { messages: [{ role: "user", content: "retry" }] }, undefined, { runId: "retry-run" }));
+    const events = lifecycle.events.after(0).filter((event) => event.type === "request.startup.updated");
+    expect(events[0]?.data).toEqual(expect.objectContaining({ phase: "engine", steps: [] }));
+    expect(events.some((event) => event.data.steps.some((step) => step.status === "failed"))).toBe(false);
+    expect(events.at(-1)?.data.phase).toBe("first-token");
+  });
+
   it("reports request-correlated startup steps through the first token", async () => {
     const adapter = new FakeEngineAdapter();
     const lifecycle = new LifecycleManager({ resources: testResources(), adapters: new EngineAdapterRegistry([adapter]) });

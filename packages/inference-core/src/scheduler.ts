@@ -399,7 +399,12 @@ export class InferenceScheduler {
         const publishStartup = () => {
           try {
             const snapshot = job.lane === "gpu" ? this.lifecycle.snapshot() : undefined;
-            const matching = snapshot?.startupRecipeId === chatRecipe?.id;
+            // A recipe id is not a load-attempt identity. After an aborted
+            // load the lifecycle retains its terminal trace for diagnostics,
+            // so a new request for the same recipe must not briefly inherit
+            // those failed steps before #loadRecipe resets them.
+            const activeLoad = snapshot?.state === "PREPARING" || snapshot?.state === "LOADING";
+            const matching = snapshot?.startupRecipeId === chatRecipe?.id && (startupPhase !== "engine" || activeLoad);
             const data = { requestId: job.id, ...(job.context.runId ? { runId: job.context.runId } : {}), phase: startupPhase,
               steps: matching ? snapshot?.startupSteps ?? [] : [],
               ...(matching && startupPhase === "engine" && snapshot?.startupProgress ? { progress: snapshot.startupProgress } : {}),
