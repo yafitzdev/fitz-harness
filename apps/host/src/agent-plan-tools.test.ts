@@ -71,6 +71,23 @@ describe("durable agent plans", () => {
     store.close();
   });
 
+  it("treats status calls with an item and target state as updates", async () => {
+    const store = harness();
+    try {
+      const tool = createAgentPlanTool({ store }, { runId: "parent" });
+      await execute(tool, { action: "set", items: [
+        { id: "layout", task: "Inspect layout" },
+        { id: "core", task: "Inspect core", dependencies: ["layout"] },
+      ] });
+
+      await execute(tool, { action: "status", item_id: "layout", status: "running" });
+      expect(store.getAgentRunPlan("parent")?.items[0]?.status).toBe("running");
+      await execute(tool, { action: "status", item_id: "layout", status: "completed", result: "Layout inspected" });
+      await execute(tool, { action: "status", item_id: "core", status: "completed" });
+      expect(store.getAgentRunPlan("parent")?.status).toBe("ready_for_answer");
+    } finally { store.close(); }
+  });
+
   it("stops new substantive work once every required plan item is complete", async () => {
     const store = harness();
     const tool = createAgentPlanTool({ store }, { runId: "parent" });

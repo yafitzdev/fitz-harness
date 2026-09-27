@@ -57,6 +57,18 @@ export function createAgentPlanTool(options: AgentPlanToolsOptions, context: { r
         }
       }
       if (params.action === "status") {
+        // Some agents send an item's desired status with action=status. Treat
+        // that unambiguous form as an update instead of silently reading the
+        // unchanged plan and leaving every item pending.
+        if (params.item_id !== undefined || params.status !== undefined || params.result !== undefined) {
+          if (!params.item_id || !params.status) return result("Changing an item requires both item_id and status; use action=update.", undefined, true);
+          try {
+            const plan = updateMainItem(options.store, runId, params.item_id, params.status as "pending" | "running" | "completed", params.result);
+            return result(formatPlan(plan), plan);
+          } catch (error) {
+            return result(error instanceof Error ? error.message : String(error), undefined, true);
+          }
+        }
         const deadline = Date.now() + Math.max(0, Math.min(30, params.wait_seconds ?? 0)) * 1_000;
         let plan = reconcileAgentPlan(options.store, runId);
         while (plan?.items.some((item) => item.owner === "worker" && item.status === "running") && Date.now() < deadline) {
@@ -134,6 +146,7 @@ export function planAdmissionReason(
   }
   if (!plan || toolCall.toolName !== AGENT_PLAN_TOOL || !isRecord(toolCall.input)) return undefined;
   const waitsForWorkers = toolCall.input.action === "status"
+    && toolCall.input.item_id === undefined && toolCall.input.status === undefined
     && typeof toolCall.input.wait_seconds === "number"
     && toolCall.input.wait_seconds > 0;
   if (!waitsForWorkers) return undefined;
