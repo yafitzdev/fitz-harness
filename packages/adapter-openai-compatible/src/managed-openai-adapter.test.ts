@@ -27,7 +27,7 @@ describe("ManagedOpenAIEngineAdapter", () => {
   it("builds a launch entirely inside a named managed Linux runtime", async () => {
     const adapter = new ManagedOpenAIEngineAdapter({ linuxRuntimes: new Map([["inference-linux", { distribution: "Fitz-Inference" }]]) });
     const recipe = managedRecipe({
-      enginePath: "/opt/fitz/llm/environments/vllm",
+      enginePath: "/llm/engines/vllm/.venv",
       runtime: "linux-managed",
       runtimeId: "inference-linux",
       command: "./serve.sh",
@@ -40,7 +40,33 @@ describe("ManagedOpenAIEngineAdapter", () => {
     await expect(adapter.validateRecipe(recipe)).resolves.toEqual({ valid: true, issues: [] });
     await expect(adapter.buildLaunchSpec(recipe, { host: "127.0.0.1", port: 18181 })).resolves.toMatchObject({
       executable: "wsl.exe",
-      args: ["-d", "Fitz-Inference", "-u", "root", "--", "sh", "-s", "--", "/opt/fitz/llm/environments/vllm/bin", "/opt/fitz/llm/environments/vllm/bin/serve.sh", "--port", "18181"],
+      args: ["-d", "Fitz-Inference", "-u", "root", "--", "sh", "-s", "--", "/llm/engines/vllm/.venv/bin", "/llm/engines/vllm/.venv/bin/serve.sh", "--port", "18181"],
+    });
+  });
+
+  it("launches an external managed runtime as its registered installation owner", async () => {
+    const adapter = new ManagedOpenAIEngineAdapter({
+      linuxRuntimes: new Map([["freetoken-wsl-lab", { distribution: "WSL-Lab", user: "yanfi" }]]),
+    });
+    const recipe = managedRecipe({
+      enginePath: "/home/yanfi/.local/share/freetoken/venv",
+      runtime: "linux-managed",
+      runtimeId: "freetoken-wsl-lab",
+      command: "/home/yanfi/.local/share/freetoken/venv/bin/ft",
+      args: ["serve", "--host", "{host}", "--port", "{port}"],
+      workingDirectory: ".",
+      healthPath: "/health",
+      readinessTimeoutMs: 900_000,
+    });
+
+    await expect(adapter.buildLaunchSpec(recipe, { host: "127.0.0.1", port: 1919 })).resolves.toMatchObject({
+      executable: "wsl.exe",
+      args: [
+        "-d", "WSL-Lab", "-u", "yanfi", "--", "sh", "-s", "--",
+        "/home/yanfi/.local/share/freetoken/venv",
+        "/home/yanfi/.local/share/freetoken/venv/bin/ft",
+        "serve", "--host", "127.0.0.1", "--port", "1919",
+      ],
     });
   });
 
@@ -50,7 +76,7 @@ describe("ManagedOpenAIEngineAdapter", () => {
       enginePath: "/opt/fitz/llm/engines/vllm",
       runtime: "linux-managed",
       runtimeId: "inference-linux",
-      command: "/opt/fitz/llm/environments/vllm/bin/vllm",
+      command: "/llm/engines/vllm/.venv/bin/vllm",
       args: ["serve", "/models/qwen"],
       workingDirectory: ".",
       healthPath: "/health",
@@ -60,8 +86,25 @@ describe("ManagedOpenAIEngineAdapter", () => {
 
     await expect(adapter.validateRecipe(recipe)).resolves.toEqual({ valid: true, issues: [] });
     await expect(adapter.buildLaunchSpec(recipe, { host: "127.0.0.1", port: 18181 })).resolves.toMatchObject({
-      args: ["-d", "Fitz-Inference", "-u", "root", "--", "sh", "-s", "--", "/opt/fitz/llm/engines/vllm", "/usr/bin/env", "VLLM_SERVER_DEV_MODE=1", "/opt/fitz/llm/environments/vllm/bin/vllm", "serve", "/models/qwen"],
+      args: ["-d", "Fitz-Inference", "-u", "root", "--", "sh", "-s", "--", "/opt/fitz/llm/engines/vllm", "/usr/bin/env", "VLLM_SERVER_DEV_MODE=1", "/llm/engines/vllm/.venv/bin/vllm", "serve", "/models/qwen"],
     });
+  });
+
+  it("uses a free pair of guest ports for FreeToken and updates its endpoint", async () => {
+    const allocations: unknown[] = [];
+    const adapter = new ManagedOpenAIEngineAdapter({
+      linuxRuntimes: new Map([["inference-linux", { distribution: "Fitz-Inference" }]]),
+      allocateManagedPort: async (...args) => { allocations.push(args); return 19004; },
+    });
+    const recipe = { ...managedRecipe({
+      enginePath: "/llm/engines/freetoken", runtime: "linux-managed", runtimeId: "inference-linux",
+      command: "/llm/engines/freetoken/.venv/bin/ft",
+      args: ["serve", "--host", "{host}", "--port", "{port}"],
+    }), playbookId: "freetoken" };
+    const spec = await adapter.buildLaunchSpec(recipe, { host: "127.0.0.1", port: 19002 });
+    expect(allocations).toEqual([[{ distribution: "Fitz-Inference" }, { host: "127.0.0.1", port: 19002 }, 2]]);
+    expect(spec.internalPort).toBe(19004);
+    expect(spec.args.slice(-2)).toEqual(["--port", "19004"]);
   });
 
   it("rejects unnamed WSL recipes so distribution details cannot leak into playbooks", async () => {

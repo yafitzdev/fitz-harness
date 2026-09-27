@@ -51,4 +51,15 @@ describe("OwnerFairQueue", () => {
     expect(queue.dequeueWhere(() => false)).toBeUndefined();
     expect(queue.values().map((item) => item.id)).toEqual(["a1", "a2"]);
   });
+
+  it("serves a committed item ahead of speculative work", () => {
+    const queue = new OwnerFairQueue<{ owner: string; id: string; priority: number }>(
+      (item) => item.owner,
+      (item) => item.priority,
+    );
+    queue.enqueue({ owner: "a", id: "background", priority: 1 });
+    queue.enqueue({ owner: "b", id: "committed", priority: 2 });
+    expect(queue.dequeue()?.id).toBe("committed");
+    expect(queue.dequeue()?.id).toBe("background");
+  });
 });

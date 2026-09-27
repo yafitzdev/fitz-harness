@@ -27,12 +27,18 @@ export type InstanceState = (typeof INSTANCE_STATES)[number];
 
 export type MediaModality = "image" | "video" | "audio";
 export type ModalityInput = "text" | "image" | "video" | "audio";
+/** Semantic media operations understood by the shared media pipeline.  An
+ * adapter may support only a subset for a particular recipe. */
+export type MediaOperation = "generate" | "edit" | "animate" | "reference";
 
 export interface ModalityCapabilities {
   /** Modalities the engine accepts as input (prompt refs / reference editing). */
   input: ModalityInput[];
   /** Modalities the engine can generate. */
   output: MediaModality[];
+  /** Explicit operation support.  Omitted on legacy recipes, which retain
+   * the historical permissive behavior until they are re-registered. */
+  operations?: MediaOperation[];
   /** Generation-specific limits, where the engine declares them. */
   limits?: {
     maxDurationSeconds?: number;
@@ -49,6 +55,9 @@ export interface EngineCapabilities {
   chatCompletions: boolean;
   streaming: boolean;
   toolCalls: boolean;
+  /** Whether the model endpoint accepts OpenAI's strict function-schema flag.
+   * Omitted on legacy recipes, which retain the historical default of true. */
+  strictToolSchemas?: boolean;
   responseFormat: boolean;
   minP: boolean;
   maxConcurrentGenerations: number;

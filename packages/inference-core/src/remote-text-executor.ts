@@ -11,7 +11,7 @@ export class RemoteTextExecutor {
     recipe: Recipe,
     request: InferenceRequest,
     signal: AbortSignal,
-    hooks: { onInferenceStarted?: () => void } = {},
+    hooks: { onInferenceStarted?: () => void; reservationId?: string } = {},
   ): AsyncIterable<InferenceDelta> {
     const adapter = this.adapters.get(recipe.adapter);
     if (isMediaEngineAdapter(adapter) || (adapter.executionLocation?.(recipe) ?? "local") !== "remote") {

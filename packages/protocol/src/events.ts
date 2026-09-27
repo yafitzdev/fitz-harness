@@ -36,6 +36,7 @@ export type QueueUpdatedEvent = EventEnvelope<
     ownerUserId?: string;
     sessionId?: string;
     runId?: string;
+    intentId?: string;
     label?: string;
     position: number;
     depth: number;

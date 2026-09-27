@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import { HOST_CONTRACT_VERSION, PROTOCOL_VERSION } from "@fitz/protocol";
 
 const MAX_BODY = 8 * 1024 * 1024;
+const MAX_ARTIFACT_BODY = 500_000_000;
 const WINDOW_MS = 60_000;
 const MAX_REQUESTS = 600;
 const MAX_GLOBAL_REQUESTS = 1_200;
@@ -11,7 +12,7 @@ const MAX_CONCURRENT = 32;
 const MAX_AUTHENTICATIONS = 32;
 const MAX_TRACKED_CLIENTS = 10_000;
 
-export interface SharedHostGatewayOptions { target: URL; port?: number; host?: string; now?: () => number }
+export interface SharedHostGatewayOptions { target: URL; port?: number; host?: string; now?: () => number; webUiEnabled?: boolean }
 
 /** Loopback-only, consumer-only reverse proxy. Public tunnel providers target
  * this gateway and can never reach the raw administrative host. */
@@ -20,6 +21,7 @@ export class SharedHostGateway {
   readonly #port: number;
   readonly #host: string;
   readonly #now: () => number;
+  readonly #webUiEnabled: boolean;
   readonly #requests = new Map<string, number[]>();
   readonly #warming = new Map<string, number[]>();
   readonly #concurrent = new Map<string, number>();
@@ -32,9 +34,13 @@ export class SharedHostGateway {
     this.#port = options.port ?? 8790;
     this.#host = options.host ?? "127.0.0.1";
     this.#now = options.now ?? Date.now;
+    this.#webUiEnabled = options.webUiEnabled ?? false;
   }
 
-  get origin(): string { return `http://${this.#host}:${this.#port}`; }
+  get origin(): string {
+    const address = this.#server?.address();
+    return `http://${this.#host}:${typeof address === "object" && address ? address.port : this.#port}`;
+  }
   get running(): boolean { return Boolean(this.#server?.listening); }
 
   async start(): Promise<void> {
@@ -66,12 +72,23 @@ export class SharedHostGateway {
     response.setHeader("cache-control", "no-store");
     response.setHeader("x-content-type-options", "nosniff");
     response.setHeader("referrer-policy", "no-referrer");
+    response.setHeader("x-robots-tag", "noindex, nofollow");
+    response.setHeader("x-frame-options", "DENY");
     const method = (request.method ?? "GET").toUpperCase();
     const url = requestUrl(request.url);
     if (!url) return sendJson(response, 400, { error: "Invalid request URL" });
     const client = clientIdentity(request);
     if (!this.#admit(this.#requests, "global", MAX_GLOBAL_REQUESTS)) return sendJson(response, 429, { error: "Hosting request capacity exceeded" }, { "retry-after": "60" });
     if (!this.#admit(this.#requests, client, MAX_REQUESTS)) return sendJson(response, 429, { error: "Request rate exceeded" }, { "retry-after": "60" });
+    const publicWebRequest = this.#webUiEnabled && (isSharedWebUiAsset(method, url.pathname)
+      || (method === "POST" && url.pathname === "/api/v1/pairing/web-invite"));
+    if (publicWebRequest) {
+      const active = this.#concurrent.get(client) ?? 0;
+      if (active >= MAX_CONCURRENT) return sendJson(response, 429, { error: "Too many concurrent requests" }, { "retry-after": "2" });
+      this.#concurrent.set(client, active + 1);
+      this.#proxy(request, response, url, url.pathname === "/api/v1/pairing/web-invite" ? 4_096 : MAX_BODY, client);
+      return;
+    }
     if (!hasBearer(request.headers.authorization)) return sendJson(response, 401, { error: "Valid API key required" });
     const healthRequest = method === "GET" && url.pathname === "/health";
     if (!healthRequest && !isAllowedSharedRequest(method, url.pathname)) return sendJson(response, 404, { error: "This endpoint is unavailable through Fitz Hosting" });
@@ -86,7 +103,7 @@ export class SharedHostGateway {
     const active = this.#concurrent.get(client) ?? 0;
     if (active >= MAX_CONCURRENT) return sendJson(response, 429, { error: "Too many concurrent requests" }, { "retry-after": "2" });
     this.#concurrent.set(client, active + 1);
-    this.#proxy(request, response, url, MAX_BODY, client);
+    this.#proxy(request, response, url, /^\/api\/v1\/sessions\/[^/]+\/artifacts\/content$/.test(url.pathname) ? MAX_ARTIFACT_BODY : MAX_BODY, client);
   }
 
   async #health(response: ServerResponse): Promise<void> {
@@ -127,6 +144,8 @@ export class SharedHostGateway {
       ...(typeof incoming.headers.authorization === "string" ? { authorization: incoming.headers.authorization } : {}),
       ...(typeof incoming.headers.accept === "string" ? { accept: incoming.headers.accept } : {}),
       ...(typeof incoming.headers["content-type"] === "string" ? { "content-type": incoming.headers["content-type"] } : {}),
+      ...(typeof incoming.headers["x-fitz-artifact-name"] === "string" ? { "x-fitz-artifact-name": incoming.headers["x-fitz-artifact-name"] } : {}),
+      ...(typeof incoming.headers["x-fitz-artifact-mime"] === "string" ? { "x-fitz-artifact-mime": incoming.headers["x-fitz-artifact-mime"] } : {}),
       ...(typeof incoming.headers["last-event-id"] === "string" ? { "last-event-id": incoming.headers["last-event-id"] } : {}),
       ...(typeof incoming.headers.range === "string" ? { range: incoming.headers.range } : {}),
       ...(typeof incoming.headers["if-none-match"] === "string" ? { "if-none-match": incoming.headers["if-none-match"] } : {}),
@@ -135,7 +154,7 @@ export class SharedHostGateway {
     if (Number.isFinite(declared) && declared > maximumBytes) { release(); sendJson(outgoing, 413, { error: "Request body is too large" }); return; }
     const proxy = httpRequest({ protocol: this.#target.protocol, hostname: this.#target.hostname, port: this.#target.port, method: incoming.method, path: `${url.pathname}${url.search}`, headers }, (origin) => {
       outgoing.statusCode = origin.statusCode ?? 502;
-      for (const name of ["content-type", "content-length", "content-disposition", "content-range", "accept-ranges", "content-security-policy", "cache-control", "retry-after", "etag"]) { const value = origin.headers[name]; if (value !== undefined) outgoing.setHeader(name, value); }
+      for (const name of ["content-type", "content-length", "content-disposition", "content-range", "accept-ranges", "content-security-policy", "cache-control", "retry-after", "etag", "location"]) { const value = origin.headers[name]; if (value !== undefined) outgoing.setHeader(name, value); }
       origin.once("error", () => outgoing.headersSent ? outgoing.destroy() : sendJson(outgoing, 502, { error: "The Fitz host response failed" }));
       origin.pipe(outgoing);
     });
@@ -156,6 +175,9 @@ export function isAllowedSharedRequest(method: string, path: string): boolean {
   if (/^\/api\/v1\/connections\/[^/]+$/.test(path)) return method === "PUT" || method === "DELETE";
   if (/^\/api\/v1\/cloud-routes\/[^/]+$/.test(path)) return method === "PUT" || method === "DELETE";
   if (path === "/api/v1/inference/warm") return method === "POST";
+  if (path === "/api/v1/media/prompt-proposals") return method === "POST";
+  if (path === "/api/v1/intents") return method === "GET" || method === "POST";
+  if (/^\/api\/v1\/intents\/[^/]+$/.test(path)) return method === "GET" || method === "PATCH" || method === "DELETE";
   if (["/v1/chat/completions", "/v1/images/generations", "/v1/videos/generations", "/v1/audio/generations"].includes(path)) return method === "POST";
   if (path === "/api/v1/chats") return method === "GET" || method === "POST";
   if (path === "/api/v1/projects") return method === "GET";
@@ -164,9 +186,13 @@ export function isAllowedSharedRequest(method: string, path: string): boolean {
   if (/^\/api\/v1\/sessions\/[^/]+\/(?:transcript|agent-run-state|query|forensics)$/.test(path)) return method === "GET";
   if (/^\/api\/v1\/sessions\/[^/]+\/(?:messages|compact|edit|regenerate)$/.test(path)) return method === "POST";
   if (/^\/api\/v1\/sessions\/[^/]+\/(?:artifacts|tool-approvals)$/.test(path)) return method === "GET" || method === "POST";
+  if (/^\/api\/v1\/sessions\/[^/]+\/artifacts\/content$/.test(path)) return method === "POST";
+  if (/^\/api\/v1\/sessions\/[^/]+\/message-queue$/.test(path)) return method === "GET" || method === "POST";
+  if (/^\/api\/v1\/sessions\/[^/]+\/message-queue\/[^/]+$/.test(path)) return method === "PATCH" || method === "DELETE";
   if (path === "/api/v1/agent/runs") return method === "GET" || method === "POST";
   if (/^\/api\/v1\/agent\/runs\/[^/]+$/.test(path)) return method === "GET" || method === "DELETE";
   if (/^\/api\/v1\/agent\/runs\/[^/]+\/(?:usage|events)$/.test(path)) return method === "GET";
+  if (/^\/api\/v1\/agent\/runs\/[^/]+\/plan$/.test(path)) return method === "GET";
   if (/^\/api\/v1\/agent\/runs\/[^/]+\/(?:steer|resume)$/.test(path)) return method === "POST";
   if (path === "/api/v1/work/queue") return method === "GET";
   if (/^\/api\/v1\/work\/queue\/[^/]+$/.test(path)) return method === "DELETE";
@@ -176,8 +202,16 @@ export function isAllowedSharedRequest(method: string, path: string): boolean {
   if (/^\/api\/v1\/media\/jobs\/[^/]+$/.test(path) || /^\/api\/v1\/media\/jobs\/[^/]+\/(?:lineage|events)$/.test(path)) return method === "GET";
   if (/^\/api\/v1\/media\/jobs\/[^/]+\/(?:edits|animations|cancel|retry)$/.test(path)) return method === "POST";
   if (/^\/api\/v1\/artifacts\/[^/]+\/content$/.test(path)) return method === "GET";
+  if (/^\/api\/v1\/artifacts\/[^/]+$/.test(path)) return method === "DELETE";
   if (/^\/api\/v1\/tool-approvals\/[^/]+\/decision$/.test(path)) return method === "POST";
   return false;
+}
+
+function isSharedWebUiAsset(method: string, path: string): boolean {
+  return (method === "GET" || method === "HEAD") && (
+    path === "/" || ["/renderer/index.html", "/renderer/styles.css", "/renderer/web-bridge.js", "/renderer.js"].includes(path)
+    || (path.startsWith("/ui/") && path.endsWith(".css"))
+  );
 }
 
 function requestUrl(value: string | undefined): URL | undefined { try { if (!value?.startsWith("/") || value.startsWith("//")) return undefined; const url = new URL(value, "http://shared.fitz.invalid"); return url.origin === "http://shared.fitz.invalid" && !url.username && !url.password ? url : undefined; } catch { return undefined; } }

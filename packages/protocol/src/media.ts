@@ -1,4 +1,4 @@
-import type { MediaModality } from "./domain.js";
+import type { MediaModality, MediaOperation } from "./domain.js";
 
 export type ActiveMediaJobStatus = "queued" | "started" | "progressing";
 export type TerminalMediaJobStatus = "completed" | "failed" | "cancelled" | "interrupted";
@@ -15,7 +15,42 @@ export function isActiveMediaJobStatus(status: string): status is ActiveMediaJob
   return (ACTIVE_MEDIA_JOB_STATUSES as readonly string[]).includes(status);
 }
 
-export type MediaGenerationOperation = "generate" | "edit" | "animate" | "reference";
+export type MediaGenerationOperation = MediaOperation;
+
+/** How the prompt that reached a media engine was selected in the composer. */
+export type MediaPromptSelection = "original" | "proposal" | "edited-proposal" | "custom";
+
+/** Durable provenance for the user-visible prompt proposal flow.  This stays
+ * outside MediaGenerationParams so provider adapters receive only the
+ * engine-facing generation parameters. */
+export interface MediaPromptProvenance {
+  originalPrompt: string;
+  selectedPrompt: string;
+  selection: MediaPromptSelection;
+  proposalId?: string;
+  rewriterRouteId?: string;
+}
+
+export interface MediaPromptProposalRequest {
+  modality: MediaModality;
+  operation?: MediaGenerationOperation;
+  prompt: string;
+  refs?: MediaGenerationReference[];
+}
+
+export interface MediaPromptProposal {
+  id: string;
+  modality: MediaModality;
+  operation?: MediaGenerationOperation;
+  originalPrompt: string;
+  proposedPrompt: string;
+  rewriterRouteId: string;
+  createdAt: string;
+}
+
+/** The semantic role of a media reference.  `source` is the asset being
+ * edited/animated; `context` is additional conditioning material. */
+export type MediaReferenceRole = "source" | "context";
 
 /** Upload ceilings shared by the desktop preflight and the authoritative host
  * stream boundary. Ref2VA source clips are short, but can be materially larger
@@ -32,7 +67,7 @@ export const MEDIA_REFERENCE_MAX_BYTES: Readonly<Record<MediaModality, number>> 
 export type MediaGenerationReference = (
   | { artifactId: string; url?: never }
   | { url: string; artifactId?: never }
-) & { modality?: MediaModality };
+) & { modality?: MediaModality; role?: MediaReferenceRole };
 
 export interface MediaGenerationParams {
   prompt: string;
@@ -45,8 +80,12 @@ export interface MediaGenerationParams {
    * generation consume section tags such as [Verse] and [Chorus]. */
   lyrics?: string;
   /** Image editing, first-frame animation, or multimodal reference generation.
-   * `url` may be a provider URL, data URL, or Fitz artifact download URL. */
+   * `url` may be a provider URL, data URL, or Fitz artifact download URL.
+   * For edit/animate, the normalized request contains exactly one `source`
+   * reference; additional inputs are `context` references. */
   refs?: MediaGenerationReference[];
+  /** Ordered width x height canvas. The host may snap it to the selected
+   * recipe's native grid, but never swaps portrait and landscape axes. */
   size?: string; // "1024x1024", "768x768", "1280x720", ...
   durationSeconds?: number;
   fps?: number;
@@ -75,6 +114,20 @@ export interface MediaGenerationResult {
   height?: number;
 }
 
+/** Durable, provider-independent explanation of how a media canvas was chosen.
+ * `requestedSize` is the value supplied by the caller (when any),
+ * `effectiveSize` is the normalized size admitted to the selected recipe, and
+ * `actual` is decoded from the completed artifact when the provider omits
+ * dimensions in its result envelope. */
+export type MediaResolutionMode = "source" | "route-default" | "explicit";
+
+export interface MediaResolutionTrace {
+  mode: MediaResolutionMode;
+  requestedSize?: string;
+  effectiveSize?: string;
+  actual?: { width: number; height: number };
+}
+
 export interface MediaExecutionMetadata {
   recipeId: string;
   recipeDisplayName: string;
@@ -96,6 +149,10 @@ export interface MediaJobRecord {
   execution?: MediaExecutionMetadata;
   /** Effective parameters after recipe defaults are resolved. */
   params: MediaGenerationParams;
+  /** Provider-independent canvas provenance and observed output geometry. */
+  resolution?: MediaResolutionTrace;
+  /** Optional user-facing prompt selection history; never sent to providers. */
+  promptProvenance?: MediaPromptProvenance;
   progress?: number; // 0..1
   artifactId?: string; // set on completion, via SqliteStore.createArtifact
   providerJobId?: string; // opaque engine/provider job ref (polling/cancel across processes)

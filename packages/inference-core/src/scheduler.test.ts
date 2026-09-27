@@ -1,5 +1,5 @@
 import { FakeEngineAdapter, type FakeInstanceHandle } from "./testing.js";
-import type { InferenceDelta, InferenceRequest, Recipe, Route } from "@fitz/protocol";
+import type { InferenceDelta, InferenceRequest, LaunchSpec, Recipe, Route } from "@fitz/protocol";
 import { describe, expect, it } from "vitest";
 import { EngineAdapterRegistry } from "./adapter.js";
 import { ManualClock } from "./clock.js";
@@ -215,6 +215,27 @@ describe("InferenceScheduler", () => {
     expect(started).toEqual(["a0", "b1", "a1", "b2", "a2"]);
   });
 
+  it("prioritizes a committed reservation over a speculative warmup", async () => {
+    const adapter = new FakeEngineAdapter({ tokenDelayMs: 15 });
+    const events = new LifecycleEventBus();
+    const lifecycle = new LifecycleManager({ adapters: new EngineAdapterRegistry([adapter]), events });
+    const scheduler = new InferenceScheduler(
+      new RouteResolver([route("default", "default")], [recipe("default", 60)]),
+      lifecycle,
+      events,
+    );
+    const blocker = scheduler.enqueue("default", { messages: [{ role: "user", content: "block" }] });
+    await waitFor(() => lifecycle.snapshot().state === "BUSY");
+    const speculative = scheduler.enqueueWarm("default", undefined, { priority: "background" });
+    const committed = scheduler.enqueueReservation("default", undefined, { ttlMs: 10_000, context: { priority: "committed" } });
+    await Promise.all([collect(blocker), speculative.result, committed.result]);
+
+    const startedWarmups = events.after(0)
+      .filter((event) => event.type === "queue.updated" && event.data.status === "started" && event.data.kind === "warm")
+      .map((event) => event.data.requestId);
+    expect(startedWarmups.slice(-2)).toEqual([committed.requestId, speculative.requestId]);
+  });
+
   it("queues model activation behind active generation instead of bypassing the GPU slot", async () => {
     const adapter = new FakeEngineAdapter({ tokenDelayMs: 10, loadDelayMs: 5 });
     const events = new LifecycleEventBus();
@@ -299,6 +320,32 @@ describe("InferenceScheduler", () => {
     expect(scheduler.routes.resolve("default").recipe.id).toBe("routed");
   });
 
+  it("does not turn a successful recipe test into a failure when the pinned Default cannot re-warm", async () => {
+    class RestoreFailingAdapter extends FakeEngineAdapter {
+      override async start(selected: Recipe, spec: LaunchSpec, signal: AbortSignal): Promise<FakeInstanceHandle> {
+        if (selected.id === "routed") throw new Error("Default restore is temporarily resource constrained");
+        return super.start(selected, spec, signal);
+      }
+    }
+    const adapter = new RestoreFailingAdapter();
+    const lifecycle = new LifecycleManager({ adapters: new EngineAdapterRegistry([adapter]) });
+    const routed = recipe("routed", 60);
+    const scheduler = new InferenceScheduler(
+      new RouteResolver([route("default", routed.id)], [routed, recipe("unassigned", 60)]),
+      lifecycle,
+    );
+    lifecycle.pin(routed);
+
+    await expect(collect(scheduler.enqueueRecipe(
+      "unassigned",
+      { messages: [{ role: "user", content: "Say hi." }], maxTokens: 16 },
+      undefined,
+      { unloadAfterCompletion: true },
+    ))).resolves.toContain("Say hi.");
+    expect(adapter.stops).toHaveLength(1);
+    expect(lifecycle.snapshot().state).toBe("FAILED");
+  });
+
   it("cancels active and queued work without wedging the scheduler", async () => {
     const adapter = new FakeEngineAdapter({ tokenDelayMs: 30 });
     const events = new LifecycleEventBus();
@@ -344,6 +391,31 @@ describe("InferenceScheduler", () => {
     expect(adapter.stops).toContainEqual(expect.objectContaining({ mode: "force" }));
     await expect(collect(scheduler.enqueue("default", { messages: [{ role: "user", content: "after reopen" }] }))).resolves.toContain("x");
     expect(adapter.starts).toHaveLength(2);
+  });
+
+  it("releases the local runtime before a cancelled stream finishes draining", async () => {
+    const adapter = new FakeEngineAdapter();
+    let finishStream!: () => void;
+    let streamStarted = false;
+    adapter.streamChat = async function* (_instance, _request, signal) {
+      await new Promise<void>((resolve) => { finishStream = resolve; streamStarted = true; });
+      if (signal.aborted) throw Object.assign(new Error("Aborted"), { name: "AbortError" });
+      yield { text: "done" };
+    };
+    const lifecycle = new LifecycleManager({ adapters: new EngineAdapterRegistry([adapter]) });
+    const scheduler = new InferenceScheduler(new RouteResolver([route("default", "default")], [recipe("default", 60)]), lifecycle);
+    const active = scheduler.enqueue("default", { messages: [{ role: "user", content: "active" }] });
+    const result = collect(active).catch((error) => error);
+    await waitFor(() => streamStarted);
+
+    let released = false;
+    const stopping = scheduler.quiesce("desktop-quit", async () => { released = true; });
+    await waitFor(() => released);
+    expect(adapter.stops).toHaveLength(0);
+    finishStream();
+    await stopping;
+    await expect(result).resolves.toMatchObject({ name: "AbortError" });
+    expect(lifecycle.snapshot().state).toBe("UNLOADED");
   });
 
   it("applies finite backpressure and settles already-aborted submissions", async () => {
@@ -508,6 +580,33 @@ describe("InferenceScheduler", () => {
         modelLoadMs: expect.any(Number),
       }),
     }));
+  });
+
+  it("keeps a prepared reservation resident until adoption or release", async () => {
+    const clock = new ManualClock(Date.UTC(2026, 6, 31));
+    const adapter = new FakeEngineAdapter();
+    const selected = recipe("reserved", 0);
+    const lifecycle = new LifecycleManager({ adapters: new EngineAdapterRegistry([adapter]), clock });
+
+    const reservation = await lifecycle.reserve(selected, undefined, { ttlMs: 10_000 });
+    await clock.advanceBy(9_999);
+    expect(lifecycle.snapshot().state).toBe("READY");
+    expect(lifecycle.hasReservation(reservation.id)).toBe(true);
+    await clock.advanceBy(1);
+    expect(lifecycle.snapshot().state).toBe("UNLOADED");
+  });
+
+  it("queues intent preparation through the same GPU lane as generation", async () => {
+    const adapter = new FakeEngineAdapter();
+    const selected = recipe("reserved", 60);
+    const lifecycle = new LifecycleManager({ adapters: new EngineAdapterRegistry([adapter]) });
+    const scheduler = new InferenceScheduler(new RouteResolver([route("default", selected.id)], [selected]), lifecycle);
+
+    const reservation = await scheduler.enqueueReservation("default", undefined, { ttlMs: 20_000 }).result;
+    expect(reservation.recipeId).toBe(selected.id);
+    expect(adapter.starts).toHaveLength(1);
+    await collect(scheduler.enqueue("default", { messages: [{ role: "user", content: "reuse" }] }, undefined, {}, reservation.id));
+    expect(adapter.starts).toHaveLength(1);
   });
 });
 

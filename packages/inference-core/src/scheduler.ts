@@ -1,9 +1,10 @@
 import { randomUUID } from "node:crypto";
-import type { InferenceDelta, InferenceEvidenceDelta, InferenceEvidenceRecord, InferenceLane, InferenceRequest, InstanceSnapshot, MediaGenerationRequest, MediaJobEvent, Recipe, RequestUsageRecord } from "@fitz/protocol";
+import { mediaGenerationResidencyAction } from "@fitz/protocol";
+import type { ExecutionIntentPriority, InferenceDelta, InferenceEvidenceDelta, InferenceEvidenceRecord, InferenceLane, InferenceRequest, InstanceSnapshot, MediaGenerationRequest, MediaJobEvent, Recipe, RequestUsageRecord } from "@fitz/protocol";
 import { AsyncChannel } from "./async-channel.js";
 import { BoundedWorkLane, type WorkLaneStatus } from "./bounded-work-lane.js";
 import { LifecycleEventBus } from "./event-bus.js";
-import { LifecycleManager } from "./lifecycle-manager.js";
+import { LifecycleManager, type LifecycleReservation } from "./lifecycle-manager.js";
 import { RemoteMediaExecutor } from "./remote-media-executor.js";
 import { RemoteTextExecutor } from "./remote-text-executor.js";
 import { RouteResolver } from "./route-resolver.js";
@@ -15,6 +16,12 @@ export interface WorkContext {
   sessionId?: string;
   runId?: string;
   label?: string;
+  /** Correlates a scheduled job with a first-class execution intent. */
+  intentId?: string;
+  /** Internal reservation token adopted by the first model request. */
+  reservationId?: string;
+  /** Scheduler priority inherited from an execution intent. */
+  priority?: ExecutionIntentPriority;
 }
 
 interface JobBase {
@@ -34,15 +41,17 @@ interface LocalChatTelemetry {
 }
 
 type QueueJob =
-  | (JobBase & { kind: "chat"; recipeId?: string; unloadAfterCompletion?: boolean; request: InferenceRequest; output: AsyncChannel<InferenceDelta> })
-  | (JobBase & { kind: "media"; recipeId?: string; mediaRequest: MediaGenerationRequest; output: AsyncChannel<MediaJobEvent> })
-  | (JobBase & { kind: "warm"; recipeId: string; result: Deferred<InstanceSnapshot> });
+  | (JobBase & { kind: "chat"; recipeId?: string; unloadAfterCompletion?: boolean; reservationId?: string; request: InferenceRequest; output: AsyncChannel<InferenceDelta> })
+  | (JobBase & { kind: "media"; recipeId?: string; reservationId?: string; mediaRequest: MediaGenerationRequest; output: AsyncChannel<MediaJobEvent> })
+  | (JobBase & { kind: "warm"; recipeId: string; reservationTtlMs?: number; result: Deferred<InstanceSnapshot | LifecycleReservation> });
 
 export interface ScheduledStream extends AsyncIterable<InferenceDelta> { requestId: string; cancel(): void }
 export interface ScheduledMediaJob { jobId: string; lane: InferenceLane; events: AsyncIterable<MediaJobEvent>; cancel(): void }
 export interface ScheduledWarmup { requestId: string; result: Promise<InstanceSnapshot>; cancel(): void }
-export interface RecipeEnqueueOptions { unloadAfterCompletion?: boolean; context?: WorkContext }
-export interface MediaEnqueueOptions { jobId: string; recipeId?: string; context?: WorkContext }
+export interface ScheduledReservation { requestId: string; result: Promise<LifecycleReservation>; cancel(): void }
+export interface RecipeEnqueueOptions { unloadAfterCompletion?: boolean; context?: WorkContext; reservationId?: string }
+export interface MediaEnqueueOptions { jobId: string; recipeId?: string; reservationId?: string; context?: WorkContext }
+export interface ReservationEnqueueOptions { ttlMs?: number; context?: WorkContext }
 
 export interface InferenceQueueItem {
   id: string;
@@ -138,13 +147,13 @@ export class InferenceScheduler {
     return adapter.resolveParams(recipe, params);
   }
 
-  enqueue(routeId: string, input: Omit<InferenceRequest, "id" | "routeId">, externalSignal?: AbortSignal, context: WorkContext = {}): ScheduledStream {
-    return this.#enqueue(routeId, input, externalSignal, undefined, undefined, context);
+  enqueue(routeId: string, input: Omit<InferenceRequest, "id" | "routeId">, externalSignal?: AbortSignal, context: WorkContext = {}, reservationId?: string): ScheduledStream {
+    return this.#enqueue(routeId, input, externalSignal, undefined, undefined, context, reservationId);
   }
 
   enqueueRecipe(recipeId: string, input: Omit<InferenceRequest, "id" | "routeId">, externalSignal?: AbortSignal, options: RecipeEnqueueOptions = {}): ScheduledStream {
     this.routes.resolveRecipe(recipeId);
-    return this.#enqueue(`recipe:${recipeId}`, input, externalSignal, recipeId, options.unloadAfterCompletion, options.context ?? {});
+    return this.#enqueue(`recipe:${recipeId}`, input, externalSignal, recipeId, options.unloadAfterCompletion, options.context ?? {}, options.reservationId);
   }
 
   enqueueResolved(routeId: string, recipeId: string, input: Omit<InferenceRequest, "id" | "routeId">, externalSignal?: AbortSignal, context: WorkContext = {}): ScheduledStream {
@@ -169,7 +178,7 @@ export class InferenceScheduler {
     // the ordinary event high-water mark, but it is the only buffered value;
     // progress events cannot accumulate behind it.
     const output = this.#outputChannel<MediaJobEvent>(true);
-    const job: QueueJob = { kind: "media", id, routeId, ...(options.recipeId ? { recipeId: options.recipeId } : {}), lane, enqueuedAt: new Date().toISOString(), context: options.context ?? {}, mediaRequest: { ...input, id, routeId }, output, controller: new AbortController() };
+    const job: QueueJob = { kind: "media", id, routeId, ...(options.recipeId ? { recipeId: options.recipeId } : {}), ...(options.reservationId ? { reservationId: options.reservationId } : {}), lane, enqueuedAt: new Date().toISOString(), context: withDefaultPriority(options.context, "foreground"), mediaRequest: { ...input, id, routeId }, output, controller: new AbortController() };
     this.#attachAbort(job, externalSignal);
     this.#submit(job);
     return { jobId: id, lane, events: output, cancel: () => this.#lane(lane).cancel(job) };
@@ -179,19 +188,65 @@ export class InferenceScheduler {
     const recipeId = this.routes.resolve(routeId).recipe.id;
     const admitted = this.#gpuLane.snapshot();
     const existing = [...admitted.active, ...admitted.queued]
-      .find((job): job is Extract<QueueJob, { kind: "warm" }> => job.kind === "warm" && job.routeId === routeId && job.recipeId === recipeId);
+      .find((job): job is Extract<QueueJob, { kind: "warm" }> => job.kind === "warm" && job.reservationTtlMs === undefined && job.routeId === routeId && job.recipeId === recipeId);
     if (existing) {
-      return { requestId: existing.id, result: existing.result.promise, cancel: () => this.#gpuLane.cancel(existing) };
+      return { requestId: existing.id, result: existing.result.promise.then((value) => value as InstanceSnapshot), cancel: () => this.#gpuLane.cancel(existing) };
     }
     for (const job of [...admitted.active, ...admitted.queued]) {
-      if (job.kind === "warm" && job.routeId === routeId) this.#gpuLane.cancel(job);
+      if (job.kind === "warm" && job.reservationTtlMs === undefined && job.routeId === routeId) this.#gpuLane.cancel(job);
     }
     const id = randomUUID();
-    const result = deferred<InstanceSnapshot>();
-    const job: QueueJob = { kind: "warm", id, routeId, recipeId, lane: "gpu", enqueuedAt: new Date().toISOString(), context, result, controller: new AbortController() };
+    const result = deferred<InstanceSnapshot | LifecycleReservation>();
+    const job: QueueJob = { kind: "warm", id, routeId, recipeId, lane: "gpu", enqueuedAt: new Date().toISOString(), context: withDefaultPriority(context, "background"), result, controller: new AbortController() };
     this.#attachAbort(job, externalSignal);
     this.#submit(job);
-    return { requestId: id, result: result.promise, cancel: () => this.#gpuLane.cancel(job) };
+    this.#watchBackgroundPressure(job);
+    return { requestId: id, result: result.promise.then((value) => value as InstanceSnapshot), cancel: () => this.#gpuLane.cancel(job) };
+  }
+
+  /** Rewarm the host-owned pinned Default through the same bounded lane as all
+   * other work. Committed intent reservations naturally outrank this recovery
+   * job through the lane's priority selector. */
+  enqueuePinnedRestore(externalSignal?: AbortSignal, context: WorkContext = {}): ScheduledWarmup | undefined {
+    const recipe = this.lifecycle.pinnedRecipe();
+    if (!recipe) return undefined;
+    const routeId = "default";
+    const admitted = this.#gpuLane.snapshot();
+    const existing = [...admitted.active, ...admitted.queued]
+      .find((job): job is Extract<QueueJob, { kind: "warm" }> => job.kind === "warm" && job.reservationTtlMs === undefined && job.recipeId === recipe.id);
+    if (existing) {
+      return { requestId: existing.id, result: existing.result.promise.then((value) => value as InstanceSnapshot), cancel: () => this.#gpuLane.cancel(existing) };
+    }
+    const id = randomUUID();
+    const result = deferred<InstanceSnapshot | LifecycleReservation>();
+    const job: QueueJob = { kind: "warm", id, routeId, recipeId: recipe.id, lane: "gpu", enqueuedAt: new Date().toISOString(), context: withDefaultPriority(context, "foreground"), result, controller: new AbortController() };
+    this.#attachAbort(job, externalSignal);
+    this.#submit(job);
+    return { requestId: id, result: result.promise.then((value) => value as InstanceSnapshot), cancel: () => this.#gpuLane.cancel(job) };
+  }
+
+  /** Queue a generic local resource reservation. The queue owns model
+   * switching, so intent preparation cannot race an active chat/media job. */
+  enqueueReservation(routeId: string, externalSignal?: AbortSignal, options: ReservationEnqueueOptions = {}): ScheduledReservation {
+    const recipeId = this.routes.resolve(routeId).recipe.id;
+    const id = randomUUID();
+    const result = deferred<InstanceSnapshot | LifecycleReservation>();
+    const job: QueueJob = {
+      kind: "warm",
+      id,
+      routeId,
+      recipeId,
+      ...(options.ttlMs !== undefined ? { reservationTtlMs: options.ttlMs } : {}),
+      lane: "gpu",
+      enqueuedAt: new Date().toISOString(),
+      context: withDefaultPriority(options.context, "committed"),
+      result,
+      controller: new AbortController(),
+    };
+    this.#attachAbort(job, externalSignal);
+    this.#submit(job);
+    this.#watchBackgroundPressure(job);
+    return { requestId: id, result: result.promise.then((value) => value as LifecycleReservation), cancel: () => this.#gpuLane.cancel(job) };
   }
 
   snapshot(): InferenceQueueItem[] {
@@ -207,6 +262,25 @@ export class InferenceScheduler {
     return false;
   }
 
+  /** Drop only queued speculative warmups. Active work and committed
+   * reservations are intentionally left untouched under pressure. */
+  cancelBackgroundWarmups(): number {
+    let cancelled = 0;
+    for (const lane of [this.#gpuLane, this.#cloudLane]) {
+      for (const job of [...lane.snapshot().queued]) {
+        if (job.kind === "warm" && job.context.priority === "background" && lane.cancel(job)) cancelled += 1;
+      }
+    }
+    return cancelled;
+  }
+
+  #watchBackgroundPressure(job: QueueJob): void {
+    if (job.kind !== "warm" || job.context.priority !== "background" || !this.lifecycle.residencyPolicy.pressure.cancelBackgroundPrewarming) return;
+    void this.lifecycle.resourcePressure().then((pressure) => {
+      if (pressure === "critical") this.cancelBackgroundWarmups();
+    });
+  }
+
   async shutdown(): Promise<void> {
     await this.#quiesceTask;
     await Promise.all([this.#gpuLane.shutdown(), this.#cloudLane.shutdown()]);
@@ -215,13 +289,21 @@ export class InferenceScheduler {
 
   /** Establish a reusable zero-work barrier, then unload the local runtime.
    * Unlike shutdown(), this lets a later desktop session submit new work. */
-  async quiesce(reason = "hosting-plane-closed"): Promise<void> {
+  async quiesce(reason = "hosting-plane-closed", releaseLocalRuntime?: () => Promise<void>): Promise<void> {
     if (this.#quiesceTask) return this.#quiesceTask;
     this.#quiescing = true;
     const task = (async () => {
-      await Promise.all([this.#gpuLane.cancelAllAndWait(), this.#cloudLane.cancelAllAndWait()]);
-      await this.lifecycle.cancelPreparations();
+      // Signal cancellation first, then release the dedicated runtime before
+      // waiting for streams to settle. A stalled engine cannot hold its RAM
+      // for the full drain timeout when the desktop is closing.
+      const drains = Promise.all([this.#gpuLane.cancelAllAndWait(), this.#cloudLane.cancelAllAndWait()]);
+      const preparations = this.lifecycle.cancelPreparations();
+      let releaseError: unknown;
+      try { await releaseLocalRuntime?.(); }
+      catch (error) { releaseError = error; }
+      await Promise.all([drains, preparations]);
       await this.lifecycle.stop(reason, "force");
+      if (releaseError !== undefined) throw releaseError;
     })();
     this.#quiesceTask = task;
     try { await task; }
@@ -231,7 +313,7 @@ export class InferenceScheduler {
     }
   }
 
-  #enqueue(routeId: string, input: Omit<InferenceRequest, "id" | "routeId">, externalSignal: AbortSignal | undefined, recipeId: string | undefined, unloadAfterCompletion: boolean | undefined, context: WorkContext): ScheduledStream {
+  #enqueue(routeId: string, input: Omit<InferenceRequest, "id" | "routeId">, externalSignal: AbortSignal | undefined, recipeId: string | undefined, unloadAfterCompletion: boolean | undefined, context: WorkContext, reservationId?: string): ScheduledStream {
     let lane: InferenceLane = "gpu";
     let recipe: Recipe | undefined;
     try {
@@ -243,7 +325,8 @@ export class InferenceScheduler {
     }
     const id = randomUUID();
     const output = this.#outputChannel<InferenceDelta>();
-    const job: QueueJob = { kind: "chat", id, routeId, lane, enqueuedAt: new Date().toISOString(), context, request: { ...input, id, routeId }, output, controller: new AbortController(), ...(recipeId ? { recipeId } : {}), ...(unloadAfterCompletion ? { unloadAfterCompletion: true } : {}) };
+    const effectiveReservationId = reservationId ?? context.reservationId;
+    const job: QueueJob = { kind: "chat", id, routeId, lane, enqueuedAt: new Date().toISOString(), context: withDefaultPriority(context, "foreground"), request: { ...input, id, routeId }, output, controller: new AbortController(), ...(recipeId ? { recipeId } : {}), ...(unloadAfterCompletion ? { unloadAfterCompletion: true } : {}), ...(effectiveReservationId ? { reservationId: effectiveReservationId } : {}) };
     this.#attachAbort(job, externalSignal);
     // Persist admission intent before touching the live lane. This preserves
     // a forensic fact even when the request is rejected for a full/closed
@@ -276,6 +359,7 @@ export class InferenceScheduler {
       },
       onStateChange: (job, status, position, depth) => this.#publishQueue(job, status, position, depth),
       ownerOf: (job) => job.context.ownerUserId ?? "local",
+      priorityOf: (job) => queuePriority(job.context.priority),
     });
   }
 
@@ -312,6 +396,7 @@ export class InferenceScheduler {
         const execution = job.lane === "cloud" ? this.#remoteText : this.lifecycle;
         for await (const delta of execution.run(chatRecipe, job.request, job.controller.signal, {
           onInferenceStarted: () => { localTelemetry.inferenceStarted = new Date(); },
+          ...(job.reservationId ? { reservationId: job.reservationId } : {}),
         })) {
           if (!firstOutput && (delta.text || delta.reasoning || delta.toolCalls?.length)) firstOutput = new Date();
           const generated = generatedDeltaText(delta);
@@ -326,28 +411,60 @@ export class InferenceScheduler {
         }
         if (job.unloadAfterCompletion && job.lane === "gpu") {
           await this.lifecycle.stop(`recipe-test:${chatRecipe.id}`, "graceful");
-          if (!this.#quiescing) await this.lifecycle.restorePinned();
+          if (!this.#quiescing) {
+            try { await this.lifecycle.restorePinned(); }
+            catch {
+              // The tested recipe already completed and was unloaded. A
+              // best-effort re-warm of the unrelated pinned Default must not
+              // turn that successful test into a false negative. Lifecycle
+              // state/events retain the restore failure for diagnostics, and
+              // the next Default request can retry the load normally.
+            }
+          }
         }
       } else if (job.kind === "media") {
         const recipe = job.recipeId ? this.routes.resolveRecipe(job.recipeId) : this.routes.resolve(job.routeId).recipe;
         const events = job.lane === "cloud"
           ? this.#remoteMedia.run(recipe, job.mediaRequest, job.controller.signal)
-          : this.lifecycle.runMedia(recipe, job.mediaRequest, job.controller.signal);
+          : this.lifecycle.runMedia(recipe, job.mediaRequest, job.controller.signal, job.reservationId ? { reservationId: job.reservationId } : {});
         let generationError: unknown;
+        let generationCompleted = false;
         try {
-          for await (const event of events) await job.output.push(event, job.controller.signal);
+          for await (const event of events) {
+            if (event.type === "completed") generationCompleted = true;
+            await job.output.push(event, job.controller.signal);
+          }
         } catch (error) {
           generationError = error;
           throw error;
         } finally {
           if (job.lane === "gpu" && !this.#quiescing) {
-            try { await this.lifecycle.restorePinned(); }
-            catch (error) { if (!generationError) throw error; }
+            try {
+              this.lifecycle.suspendMediaEviction(recipe);
+              const outcome = generationError
+                ? isAbort(generationError) ? "cancelled" : "failed"
+                : generationCompleted ? "completed" : "failed";
+              const pressure = await this.lifecycle.resourcePressure();
+              if (pressure === "critical" && this.lifecycle.residencyPolicy.pressure.cancelBackgroundPrewarming) {
+                this.cancelBackgroundWarmups();
+              }
+              const action = mediaGenerationResidencyAction(this.lifecycle.residencyPolicy, outcome, true, pressure);
+              if (action.type === "retain") await this.lifecycle.retainAfterGeneration(recipe, action.durationMs);
+              else if (action.type === "restore-pinned") await this.lifecycle.restorePinned();
+            } catch (error) { if (!generationError) throw error; }
           }
         }
       } else if (job.kind === "warm") {
         const recipe = this.routes.resolveRecipe(job.recipeId);
-        job.result.resolve(await this.lifecycle.warm(recipe, job.controller.signal));
+        if (job.reservationTtlMs !== undefined) {
+          job.result.resolve(await this.lifecycle.reserve(recipe, job.controller.signal, { ttlMs: job.reservationTtlMs }));
+        } else if (this.lifecycle.hasReservationForOtherRecipe(recipe.id)) {
+          // A committed intent already owns another runtime. Treat this
+          // speculative warm as satisfied without switching away from it.
+          job.result.resolve(this.lifecycle.snapshot());
+        } else {
+          job.result.resolve(await this.lifecycle.warm(recipe, job.controller.signal));
+        }
       }
       if (job.kind === "chat") {
         await this.#evidenceDeltas.flush(job.id);
@@ -400,7 +517,7 @@ export class InferenceScheduler {
     return {
       id: job.id, kind: "chat", status, routeId: job.routeId,
       ...(recipe ? { recipeId: recipe.id, playbookId: recipe.playbookId, adapter: recipe.adapter, modelId: recipe.modelId } : {}),
-      ...job.context, executionLane: job.lane, enqueuedAt: job.enqueuedAt,
+      ...visibleContext(job.context), executionLane: job.lane, enqueuedAt: job.enqueuedAt,
       startedAt: started.toISOString(), ...(firstOutput ? { firstOutputAt: firstOutput.toISOString() } : {}),
       completedAt: completed.toISOString(), queueWaitMs: Math.max(0, started.getTime() - enqueued.getTime()),
       ...(firstOutput ? { ttftMs: Math.max(0, firstOutput.getTime() - ttftOrigin.getTime()), generationMs: Math.max(0, completed.getTime() - firstOutput.getTime()) } : {}),
@@ -478,7 +595,7 @@ export class InferenceScheduler {
   }
 
   #publishQueue(job: QueueJob, status: WorkLaneStatus, position: number, depth: number): void {
-    this.events.queueUpdated({ requestId: job.id, routeId: job.routeId, kind: job.kind, lane: job.lane, position, depth, status, ...job.context });
+    this.events.queueUpdated({ requestId: job.id, routeId: job.routeId, kind: job.kind, lane: job.lane, position, depth, status, ...visibleContext(job.context) });
   }
 }
 
@@ -487,7 +604,16 @@ function deferred<T>(): Deferred<T> { let resolve!: (value: T) => void; let reje
 function failJob(job: QueueJob, error: unknown): void { if (job.kind === "warm") job.result.reject(error); else job.output.fail(error) }
 function closeJob(job: QueueJob): void { if (job.kind === "chat" || job.kind === "media") job.output.close() }
 function abortError(): Error { const error = new Error("Inference request was cancelled"); error.name = "AbortError"; return error }
-function queueItem(job: QueueJob, status: "running" | "queued", position: number): InferenceQueueItem { return { id: job.id, routeId: job.routeId, kind: job.kind, lane: job.lane, status, position, enqueuedAt: job.enqueuedAt, context: job.context } }
+function queueItem(job: QueueJob, status: "running" | "queued", position: number): InferenceQueueItem { return { id: job.id, routeId: job.routeId, kind: job.kind, lane: job.lane, status, position, enqueuedAt: job.enqueuedAt, context: visibleContext(job.context) } }
+function visibleContext(context: WorkContext): WorkContext { const { reservationId: _reservationId, ...visible } = context; return visible; }
+function withDefaultPriority(context: WorkContext | undefined, fallback: ExecutionIntentPriority): WorkContext {
+  return { ...(context ?? {}), priority: context?.priority ?? fallback };
+}
+function queuePriority(priority: ExecutionIntentPriority | undefined): number {
+  // Keep ordinary foreground/background FIFO behavior stable. A committed
+  // intent is the only class that must jump ahead of speculative warming.
+  return priority === "committed" ? 2 : 1;
+}
 function serializedSize(value: unknown): number { return Buffer.byteLength(JSON.stringify(value), "utf8") }
 function isAbort(error: unknown): boolean { return error instanceof Error && error.name === "AbortError" }
 function serializeError(error: unknown): Record<string, unknown> {

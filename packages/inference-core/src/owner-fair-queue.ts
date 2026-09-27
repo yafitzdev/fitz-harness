@@ -1,14 +1,19 @@
 /**
  * A deterministic round-robin queue across owners, with FIFO ordering inside
- * each owner's bucket. It prevents one client burst from monopolizing a shared
- * resource while keeping every individual client's work in submission order.
+ * each priority band. When a priority function is supplied, the highest
+ * priority eligible item wins globally; equal-priority owners remain fair and
+ * equal-priority items remain FIFO. This lets committed work outrank
+ * speculative work without allowing one owner to monopolize a lane.
  */
 export class OwnerFairQueue<T> {
   readonly #buckets = new Map<string, T[]>();
   readonly #owners: string[] = [];
   #lastServedOwner: string | undefined;
 
-  constructor(readonly ownerOf: (item: T) => string) {}
+  constructor(
+    readonly ownerOf: (item: T) => string,
+    readonly priorityOf: (item: T) => number = () => 0,
+  ) {}
 
   get length(): number {
     let total = 0;
@@ -20,7 +25,10 @@ export class OwnerFairQueue<T> {
     const owner = this.#owner(item);
     const existing = this.#buckets.get(owner);
     if (existing) {
-      existing.push(item);
+      const priority = this.priorityOf(item);
+      const index = existing.findIndex((candidate) => this.priorityOf(candidate) < priority);
+      if (index < 0) existing.push(item);
+      else existing.splice(index, 0, item);
       return;
     }
     this.#buckets.set(owner, [item]);
@@ -44,24 +52,36 @@ export class OwnerFairQueue<T> {
   /** Dequeue the next fair item whose owner is currently eligible. Owners
    * that cannot run yet retain their place in the round-robin order. */
   dequeueWhere(predicate: (item: T) => boolean): T | undefined {
-    const ownersToInspect = this.#owners.length;
-    for (let inspected = 0; inspected < ownersToInspect; inspected += 1) {
-      const owner = this.#owners.shift();
-      if (owner === undefined) return undefined;
+    let selectedOwner: string | undefined;
+    let selectedIndex = -1;
+    let selectedPriority = Number.NEGATIVE_INFINITY;
+    for (const owner of this.#owners) {
       const bucket = this.#buckets.get(owner);
-      const item = bucket?.[0];
-      if (!bucket || item === undefined) throw new Error(`Fair queue bucket disappeared: ${owner}`);
-      if (!predicate(item)) {
-        this.#owners.push(owner);
-        continue;
+      if (!bucket || bucket.length === 0) throw new Error(`Fair queue bucket disappeared: ${owner}`);
+      const index = bucket.findIndex(predicate);
+      if (index < 0) continue;
+      const candidate = bucket[index];
+      if (candidate === undefined) continue;
+      const priority = this.priorityOf(candidate);
+      // The owner array is already in round-robin order, so retaining the first
+      // equal-priority owner preserves the previous fairness behavior.
+      if (selectedOwner === undefined || priority > selectedPriority) {
+        selectedOwner = owner;
+        selectedIndex = index;
+        selectedPriority = priority;
       }
-      bucket.shift();
-      this.#lastServedOwner = owner;
-      if (bucket.length > 0) this.#owners.push(owner);
-      else this.#buckets.delete(owner);
-      return item;
     }
-    return undefined;
+    if (selectedOwner === undefined) return undefined;
+    const ownerIndex = this.#owners.indexOf(selectedOwner);
+    if (ownerIndex < 0) throw new Error(`Fair queue owner disappeared: ${selectedOwner}`);
+    this.#owners.splice(ownerIndex, 1);
+    const bucket = this.#buckets.get(selectedOwner);
+    if (!bucket) throw new Error(`Fair queue bucket disappeared: ${selectedOwner}`);
+    const [item] = bucket.splice(selectedIndex, 1);
+    this.#lastServedOwner = selectedOwner;
+    if (bucket.length > 0) this.#owners.push(selectedOwner);
+    else this.#buckets.delete(selectedOwner);
+    return item;
   }
 
   remove(item: T): boolean {
@@ -86,12 +106,29 @@ export class OwnerFairQueue<T> {
     const owners = [...this.#owners];
     const result: T[] = [];
     while (owners.length > 0) {
-      const owner = owners.shift()!;
-      const bucket = buckets.get(owner);
-      const item = bucket?.shift();
-      if (!bucket || item === undefined) throw new Error(`Fair queue snapshot bucket disappeared: ${owner}`);
+      let selectedOwner: string | undefined;
+      let selectedIndex = -1;
+      let selectedPriority = Number.NEGATIVE_INFINITY;
+      for (const owner of owners) {
+        const bucket = buckets.get(owner);
+        if (!bucket || bucket.length === 0) throw new Error(`Fair queue snapshot bucket disappeared: ${owner}`);
+        const item = bucket[0];
+        if (item === undefined) continue;
+        const priority = this.priorityOf(item);
+        if (selectedOwner === undefined || priority > selectedPriority) {
+          selectedOwner = owner;
+          selectedIndex = 0;
+          selectedPriority = priority;
+        }
+      }
+      if (selectedOwner === undefined) break;
+      const ownerIndex = owners.indexOf(selectedOwner);
+      owners.splice(ownerIndex, 1);
+      const bucket = buckets.get(selectedOwner)!;
+      const item = bucket.splice(selectedIndex, 1)[0];
+      if (item === undefined) throw new Error(`Fair queue snapshot bucket disappeared: ${selectedOwner}`);
       result.push(item);
-      if (bucket.length > 0) owners.push(owner);
+      if (bucket.length > 0) owners.push(selectedOwner);
     }
     return result;
   }

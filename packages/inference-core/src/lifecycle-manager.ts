@@ -9,8 +9,11 @@ import type {
   MediaJobEvent,
   Recipe,
   ResolvedAgentTopology,
+  ExecutionResidencyPolicy,
+  ExecutionResidencyPolicyOverrides,
+  ResourcePressure,
 } from "@fitz/protocol";
-import { resolveLocalAgentTopology } from "@fitz/protocol";
+import { classifyResidencyPressure, resolveLocalAgentTopology, DEFAULT_EXECUTION_RESIDENCY_POLICY, resolveExecutionResidencyPolicy } from "@fitz/protocol";
 import type { EngineAdapter, EngineInstanceHandle, MediaEngineAdapter, MediaJobHandle } from "./adapter.js";
 import { EngineAdapterRegistry, InferenceRequestRejectedError, isMediaEngineAdapter } from "./adapter.js";
 import type { Clock, ScheduledTask } from "./clock.js";
@@ -21,7 +24,8 @@ import { ResourceGovernor, SystemResourceMonitor } from "./resources.js";
 import { GpuThermalGuard, ThermalSafetyError } from "./thermal.js";
 import { createAvailablePortAllocator } from "./port-allocator.js";
 
-const MAX_MODEL_IDLE_TTL_MS = 10 * 60 * 1_000;
+/** @deprecated Read the central policy from @fitz/protocol instead. */
+export const DEFAULT_MEDIA_POST_GENERATION_RESIDENCY_MS = DEFAULT_EXECUTION_RESIDENCY_POLICY.lifecycle.successfulLocalMediaResidencyMs;
 
 export interface LifecycleManagerOptions {
   adapters: EngineAdapterRegistry;
@@ -30,11 +34,34 @@ export interface LifecycleManagerOptions {
   allocatePort?: () => number | Promise<number>;
   resources?: ResourceGovernor;
   thermalGuard?: GpuThermalGuard;
+  /** Central semantic residency rules shared by host, scheduler, and lifecycle. */
+  residencyPolicy?: ExecutionResidencyPolicyOverrides;
+  /** Called after a media runtime is evicted by its residency timer. The host
+   * uses this to enqueue the pinned Default through the normal scheduler. */
+  onResidencyExpired?: (recipe: Recipe) => void | Promise<void>;
 }
 
 export interface LifecycleRunHooks {
   /** Fires after the model is ready and immediately before the adapter request. */
   onInferenceStarted?: () => void;
+  /** Optional prepared-resource reservation to adopt before the request. */
+  reservationId?: string;
+}
+
+/** A short-lived hold on a ready engine instance. Domain jobs adopt the hold
+ * when they start; releasing it allows the normal recipe eviction policy to
+ * resume. */
+export interface LifecycleReservation {
+  id: string;
+  recipeId: string;
+  expiresAt: string;
+}
+
+interface ReservationRecord {
+  reservation: LifecycleReservation;
+  recipe: Recipe;
+  expiresAtMs: number;
+  task: ScheduledTask;
 }
 
 export class LifecycleManager {
@@ -44,6 +71,8 @@ export class LifecycleManager {
   readonly adapters: EngineAdapterRegistry;
   readonly #clock: Clock;
   readonly #allocatePort: () => number | Promise<number>;
+  readonly #residencyPolicy: ExecutionResidencyPolicy;
+  readonly #onResidencyExpired: LifecycleManagerOptions["onResidencyExpired"];
   #state: InstanceState = "UNLOADED";
   #instanceId: string | undefined;
   #recipe: Recipe | undefined;
@@ -56,17 +85,34 @@ export class LifecycleManager {
   #loadedSharedContextTokens: number | undefined;
   #pinnedRecipe: Recipe | undefined;
   #evictionTask: ScheduledTask | undefined;
+  #postGenerationResidencyUntil = 0;
   #admissionTail: Promise<void> = Promise.resolve();
   readonly #leaseWaiters = new Set<() => void>();
   readonly #preparationTasks = new Map<string, { promise: Promise<void>; controller: AbortController }>();
+  readonly #reservations = new Map<string, ReservationRecord>();
 
   constructor(options: LifecycleManagerOptions) {
     this.adapters = options.adapters;
     this.events = options.events ?? new LifecycleEventBus();
     this.#clock = options.clock ?? new SystemClock();
     this.#allocatePort = options.allocatePort ?? createAvailablePortAllocator();
+    this.#residencyPolicy = resolveExecutionResidencyPolicy(options.residencyPolicy);
+    this.#onResidencyExpired = options.onResidencyExpired;
     this.resources = options.resources ?? new ResourceGovernor(new SystemResourceMonitor());
     this.thermalGuard = options.thermalGuard ?? new GpuThermalGuard(this.resources.monitor);
+  }
+
+  /** Resolved rule set used by scheduler and host diagnostics. */
+  get residencyPolicy(): ExecutionResidencyPolicy { return this.#residencyPolicy; }
+
+  /** Read current pressure without making missing/failed telemetry fatal. */
+  async resourcePressure(): Promise<ResourcePressure> {
+    try {
+      const snapshot = await this.resources.snapshot();
+      return classifyResidencyPressure(this.#residencyPolicy, snapshot.freeVramMiB);
+    } catch {
+      return "normal";
+    }
   }
 
   snapshot(): InstanceSnapshot {
@@ -111,6 +157,11 @@ export class LifecycleManager {
     const active = this.#recipe;
     return {
       algorithm: "single-local-default-v1",
+      policy: {
+        startupDefault: "pinned",
+        successfulLocalMediaResidencyMs: this.#residencyPolicy.lifecycle.successfulLocalMediaResidencyMs,
+        rules: structuredClone(this.#residencyPolicy),
+      },
       ...(pinned ? {
         pinned: {
           recipeId: pinned.id,
@@ -138,7 +189,13 @@ export class LifecycleManager {
   }
 
   async restorePinned(signal: AbortSignal = new AbortController().signal): Promise<InstanceSnapshot> {
-    if (!this.#pinnedRecipe) return this.snapshot();
+    if (!this.#pinnedRecipe) {
+      // A standalone lifecycle can run media without a host-owned Default.
+      // Preserve the ordinary media eviction rule when a terminal failure or
+      // cancellation asks for a restore that has nothing to restore to.
+      if (this.#state === "READY" && this.#adapter && isMediaEngineAdapter(this.#adapter)) this.#scheduleEviction();
+      return this.snapshot();
+    }
     await this.#ensureReady(this.#pinnedRecipe, signal);
     return this.snapshot();
   }
@@ -149,6 +206,7 @@ export class LifecycleManager {
     signal: AbortSignal,
     hooks: LifecycleRunHooks = {},
   ): AsyncIterable<InferenceDelta> {
+    if (hooks.reservationId) await this.adoptReservation(hooks.reservationId, recipe);
     const { adapter, handle } = await this.#acquireLease(recipe, signal);
     if (isMediaEngineAdapter(adapter)) {
       await this.#releaseLease(false, signal.aborted ? "generation-cancelled" : "generation-rejected");
@@ -175,13 +233,15 @@ export class LifecycleManager {
   }
 
   /** Job-oriented generation (submit/poll/cancel). A generation holds its lease
-   *  until its terminal state; local media engines are evicted immediately after
-   *  the lease ends so the next chat model can reclaim VRAM. */
+   *  until its terminal state; successful local media runtimes receive the
+   *  post-generation residency rule through the scheduler. */
   async *runMedia(
     recipe: Recipe,
     request: MediaGenerationRequest,
     signal: AbortSignal,
+    options: { reservationId?: string } = {},
   ): AsyncIterable<MediaJobEvent> {
+    if (options.reservationId) await this.adoptReservation(options.reservationId, recipe);
     const lease = await this.#acquireLease(recipe, signal);
     const adapter = this.#mediaAdapter(recipe, lease.adapter);
     const handle = lease.handle;
@@ -234,6 +294,119 @@ export class LifecycleManager {
     await this.#ensureReady(recipe, signal);
     this.#scheduleEviction();
     return this.snapshot();
+  }
+
+  /** Retain a completed local media runtime without changing the pinned
+   * Default. The scheduler calls this only after a successful terminal media
+   * event; failed and cancelled generations use the ordinary restore/eviction
+   * path. Keeping the timer here makes residency a single lifecycle policy,
+   * not another scheduler or engine-specific timer. */
+  async retainAfterGeneration(
+    recipe: Recipe,
+    durationMs = this.#residencyPolicy.lifecycle.successfulLocalMediaResidencyMs,
+  ): Promise<void> {
+    await this.#withAdmissionLock(() => {
+      if (
+        !this.#adapter ||
+        !isMediaEngineAdapter(this.#adapter) ||
+        !sameRuntimeRecipe(this.#recipe, recipe) ||
+        this.#state !== "READY"
+      ) return;
+      const duration = clampMediaResidency(
+        durationMs,
+        this.#residencyPolicy.lifecycle.maxModelIdleTtlMs,
+        this.#residencyPolicy.lifecycle.successfulLocalMediaResidencyMs,
+      );
+      this.#postGenerationResidencyUntil = Math.max(
+        this.#postGenerationResidencyUntil,
+        this.#clock.now() + duration,
+      );
+      this.#cancelEviction();
+      this.#scheduleEviction();
+    });
+  }
+
+  /** Close the small release-to-terminal-decision race for scheduled media.
+   * `runMedia` releases its lease before the scheduler can inspect the terminal
+   * event; without this synchronous hold the media idle timer (which is zero
+   * by default) could unload the engine while pressure telemetry is awaited. */
+  suspendMediaEviction(recipe: Recipe): void {
+    if (
+      this.#adapter &&
+      isMediaEngineAdapter(this.#adapter) &&
+      sameRuntimeRecipe(this.#recipe, recipe) &&
+      this.#state === "READY"
+    ) this.#cancelEviction();
+  }
+
+  /** Load a recipe and hold it past its ordinary eviction policy until the
+   * returned reservation is adopted, released, or expires. */
+  async reserve(
+    recipe: Recipe,
+    signal: AbortSignal = new AbortController().signal,
+    options: { ttlMs?: number } = {},
+  ): Promise<LifecycleReservation> {
+    await this.#ensureReady(recipe, signal);
+    return this.#withAdmissionLock(() => {
+      if (signal.aborted) throw abortError();
+      if (!this.#recipe || !sameRuntimeRecipe(this.#recipe, recipe) || (this.#state !== "READY" && this.#state !== "BUSY")) {
+        throw new Error(`Engine instance is not ready for reservation: ${recipe.id}`);
+      }
+      const ttlMs = clampReservationTtl(options.ttlMs, this.#residencyPolicy);
+      this.#cancelEviction();
+      const id = randomUUID();
+      const expiresAtMs = this.#clock.now() + ttlMs;
+      const reservation: LifecycleReservation = {
+        id,
+        recipeId: recipe.id,
+        expiresAt: new Date(expiresAtMs).toISOString(),
+      };
+      const task = this.#clock.schedule(ttlMs, () => this.#expireReservation(id));
+      this.#reservations.set(id, { reservation, recipe: structuredClone(recipe), expiresAtMs, task });
+      return reservation;
+    });
+  }
+
+  /** Consume a reservation immediately before a domain job acquires its normal
+   * execution lease. A false result means it expired or was displaced; the
+   * caller should continue with ordinary cold activation. */
+  async adoptReservation(id: string, recipe: Recipe): Promise<boolean> {
+    return this.#withAdmissionLock(() => {
+      const record = this.#reservations.get(id);
+      if (!record) return false;
+      if (record.expiresAtMs <= this.#clock.now() || record.recipe.id !== recipe.id || !sameRuntimeRecipe(record.recipe, recipe)) {
+        record.task.cancel();
+        this.#reservations.delete(id);
+        this.#scheduleEviction();
+        return false;
+      }
+      record.task.cancel();
+      this.#reservations.delete(id);
+      this.#cancelEviction();
+      return true;
+    });
+  }
+
+  async releaseReservation(id: string): Promise<boolean> {
+    return this.#withAdmissionLock(() => {
+      const record = this.#reservations.get(id);
+      if (!record) return false;
+      record.task.cancel();
+      this.#reservations.delete(id);
+      this.#scheduleEviction();
+      return true;
+    });
+  }
+
+  hasReservation(id: string): boolean {
+    const record = this.#reservations.get(id);
+    return Boolean(record && record.expiresAtMs > this.#clock.now());
+  }
+
+  /** Whether a committed reservation currently protects a different recipe.
+   * Speculative warmups must not switch the runtime out from under that hold. */
+  hasReservationForOtherRecipe(recipeId: string): boolean {
+    return [...this.#reservations.values()].some((record) => record.recipe.id !== recipeId && record.expiresAtMs > this.#clock.now());
   }
 
   async #acquireLease(recipe: Recipe, signal: AbortSignal): Promise<{ adapter: EngineAdapter | MediaEngineAdapter; handle: EngineInstanceHandle }> {
@@ -334,6 +507,7 @@ export class LifecycleManager {
 
   async #stopUnlocked(reason: string, mode: "graceful" | "force"): Promise<void> {
     this.#cancelEviction();
+    this.#clearReservations();
     if (this.#state === "UNLOADED") return;
     if (this.#state === "BUSY" && mode !== "force") {
       throw new Error("Cannot stop a busy instance without force mode");
@@ -477,21 +651,29 @@ export class LifecycleManager {
   #scheduleEviction(): void {
     const recipe = this.#recipe;
     if (!recipe || !this.#adapter || this.#state !== "READY") return;
+    if (this.#reservations.size > 0) return;
     const policy = recipe.lifecycle.evictionPolicy;
     const media = isMediaEngineAdapter(this.#adapter);
     if (!media && this.#pinnedRecipe && sameRuntimeRecipe(recipe, this.#pinnedRecipe)) return;
     if (!media && (policy === "never" || policy === "manual")) return;
     const idleDelay = media || policy === "immediate"
       ? 0
-      : Math.min(recipe.lifecycle.idleTtlSeconds * 1_000, MAX_MODEL_IDLE_TTL_MS);
+      : Math.min(recipe.lifecycle.idleTtlSeconds * 1_000, this.#residencyPolicy.lifecycle.maxModelIdleTtlMs);
+    const postGenerationResidency = media
+      ? Math.max(0, this.#postGenerationResidencyUntil - this.#clock.now())
+      : 0;
     const residencyRemaining = Math.max(
       0,
-      Math.min(recipe.lifecycle.minimumResidencySeconds * 1_000, MAX_MODEL_IDLE_TTL_MS) -
+      Math.min(recipe.lifecycle.minimumResidencySeconds * 1_000, this.#residencyPolicy.lifecycle.maxModelIdleTtlMs) -
         (this.#clock.now() - (this.#startedAt ?? this.#clock.now())),
     );
-    this.#evictionTask = this.#clock.schedule(Math.max(idleDelay, residencyRemaining), async () => {
+    this.#evictionTask = this.#clock.schedule(Math.max(idleDelay, residencyRemaining, postGenerationResidency), async () => {
       if (this.#activeLeases === 0 && this.#state === "READY") {
         await this.#withAdmissionLock(() => this.#stopUnlocked("idle-ttl-expired", "graceful"));
+        if (media && this.#pinnedRecipe) {
+          try { await this.#onResidencyExpired?.(recipe); }
+          catch { /* recovery is best effort; the next request can warm Default */ }
+        }
       }
     });
   }
@@ -499,6 +681,20 @@ export class LifecycleManager {
   #cancelEviction(): void {
     this.#evictionTask?.cancel();
     this.#evictionTask = undefined;
+  }
+
+  async #expireReservation(id: string): Promise<void> {
+    await this.#withAdmissionLock(() => {
+      const record = this.#reservations.get(id);
+      if (!record || record.expiresAtMs > this.#clock.now()) return;
+      this.#reservations.delete(id);
+      this.#scheduleEviction();
+    });
+  }
+
+  #clearReservations(): void {
+    for (const record of this.#reservations.values()) record.task.cancel();
+    this.#reservations.clear();
   }
 
   #transition(next: InstanceState, reason?: string): void {
@@ -524,6 +720,7 @@ export class LifecycleManager {
     this.#lastActivityAt = undefined;
     this.#activeLeases = 0;
     this.#failureReason = undefined;
+    this.#postGenerationResidencyUntil = 0;
   }
 
 }
@@ -589,6 +786,11 @@ function preparationKey(recipe: Recipe): string {
   return runtimeRecipeKey(recipe);
 }
 
+function clampMediaResidency(value: number | undefined, maximum: number, fallback: number): number {
+  if (value === undefined || !Number.isFinite(value)) return fallback;
+  return Math.min(Math.max(0, Math.floor(value)), maximum);
+}
+
 function sameRuntimeRecipe(current: Recipe | undefined, requested: Recipe): boolean {
   return current !== undefined
     && current.id === requested.id
@@ -606,4 +808,9 @@ function runtimeRecipeKey(recipe: Recipe): string {
     contextTokens: recipe.contextTokens,
     configuration: recipe.configuration,
   });
+}
+
+function clampReservationTtl(value: number | undefined, policy: ExecutionResidencyPolicy): number {
+  if (value === undefined || !Number.isFinite(value)) return policy.intents.defaultTtlMs;
+  return Math.min(policy.intents.maxTtlMs, Math.max(policy.intents.reservationMinTtlMs, Math.floor(value)));
 }

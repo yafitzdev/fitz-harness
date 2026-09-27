@@ -380,6 +380,7 @@ export function buildCurrentNInferRecipe(
       chatCompletions: true,
       streaming: true,
       toolCalls: true,
+      strictToolSchemas: false,
       responseFormat: false,
       minP: false,
       maxConcurrentGenerations: maxConcurrency,

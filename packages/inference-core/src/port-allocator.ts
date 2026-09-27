@@ -32,7 +32,7 @@ export function createAvailablePortAllocator(options: AvailablePortAllocatorOpti
   };
 }
 
-async function canBindPort(host: string, port: number): Promise<boolean> {
+export async function canBindPort(host: string, port: number): Promise<boolean> {
   return new Promise<boolean>((resolve, reject) => {
     const server = createServer();
     const finish = (value: boolean, error?: Error) => {

@@ -3,6 +3,28 @@ import { describe, expect, it } from "vitest";
 import { OpenAICompatibleClient, supportsChatCompletions } from "./openai-compatible-client.js";
 
 describe("OpenAICompatibleClient model discovery", () => {
+  it("requires configured health JSON fields before declaring an engine ready", async () => {
+    let maintenance = "loading";
+    const client = new OpenAICompatibleClient({
+      fetch: async () => new Response(JSON.stringify({ status: "ok", maintenance, model: "qwen" }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      }),
+    });
+
+    await expect(client.healthy("http://127.0.0.1:1919", "/health", undefined, {
+      status: "ok",
+      maintenance: "serving",
+      model: "qwen",
+    })).resolves.toBe(false);
+    maintenance = "serving";
+    await expect(client.healthy("http://127.0.0.1:1919", "/health", undefined, {
+      status: "ok",
+      maintenance: "serving",
+      model: "qwen",
+    })).resolves.toBe(true);
+  });
+
   it("preserves optional provider capability metadata", async () => {
     const client = new OpenAICompatibleClient({
       fetch: async () => new Response(JSON.stringify({

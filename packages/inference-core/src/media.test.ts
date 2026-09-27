@@ -206,7 +206,7 @@ describe("MediaEngineAdapter registry", () => {
 });
 
 describe("InferenceScheduler media jobs", () => {
-  it("temporarily displaces local Default for media and restores it before releasing the GPU lane", async () => {
+  it("temporarily displaces local Default and retains successful media for the residency window", async () => {
     const chatAdapter = new FakeEngineAdapter();
     const mediaAdapter = new MediaFakeEngineAdapter();
     const defaultRecipe = recipe("local-default", 1);
@@ -233,12 +233,13 @@ describe("InferenceScheduler media jobs", () => {
     ).events);
 
     expect(mediaAdapter.starts).toHaveLength(1);
-    expect(mediaAdapter.stops).toEqual([expect.objectContaining({ mode: "graceful" })]);
-    expect(chatAdapter.starts).toHaveLength(2);
-    expect(lifecycle.snapshot()).toMatchObject({ state: "READY", recipeId: defaultRecipe.id, activeLeases: 0 });
+    expect(mediaAdapter.stops).toHaveLength(0);
+    expect(chatAdapter.starts).toHaveLength(1);
+    expect(lifecycle.snapshot()).toMatchObject({ state: "READY", recipeId: "image-recipe", activeLeases: 0 });
     expect(lifecycle.residencySnapshot()).toEqual(expect.objectContaining({
       algorithm: "single-local-default-v1",
-      pinned: expect.objectContaining({ recipeId: defaultRecipe.id, state: "ready" }),
+      pinned: expect.objectContaining({ recipeId: defaultRecipe.id, state: "displaced" }),
+      policy: expect.objectContaining({ successfulLocalMediaResidencyMs: 300_000 }),
     }));
   });
 
@@ -460,6 +461,7 @@ describe("InferenceScheduler media jobs", () => {
       adapters: new EngineAdapterRegistry([mediaAdapter]),
       events,
       thermalGuard: safeThermalGuard(),
+      residencyPolicy: { lifecycle: { successfulLocalMediaResidencyMs: 0 } },
     });
     const scheduler = new InferenceScheduler(
       new RouteResolver([route("video", "media-recipe", "video")], [mediaRecipe("media-recipe", 60, "video")]),
@@ -485,6 +487,7 @@ describe("InferenceScheduler media jobs", () => {
       adapters: new EngineAdapterRegistry([mediaAdapter]),
       events,
       thermalGuard: safeThermalGuard(),
+      residencyPolicy: { lifecycle: { successfulLocalMediaResidencyMs: 0 } },
     });
     const scheduler = new InferenceScheduler(
       new RouteResolver([route("video", "media-recipe", "video")], [mediaRecipe("media-recipe", 60, "video")]),
@@ -549,7 +552,7 @@ describe("InferenceScheduler media jobs", () => {
     expect(lifecycle.snapshot()).toMatchObject({ state: "UNLOADED", activeLeases: 0 });
   });
 
-  it("evicts media immediately even when the recipe declares an idle TTL", async () => {
+  it("retains successful media for five minutes even when the recipe declares an idle TTL", async () => {
     const clock = new ManualClock(Date.UTC(2026, 6, 31));
     const mediaAdapter = new MediaFakeEngineAdapter();
     const lifecycle = new LifecycleManager({
@@ -569,9 +572,41 @@ describe("InferenceScheduler media jobs", () => {
     expect(lifecycle.snapshot()).toMatchObject({ state: "READY", activeLeases: 0 });
     expect(mediaAdapter.starts).toHaveLength(1);
 
-    await clock.advanceBy(0);
+    await clock.advanceBy(299_999);
+    expect(lifecycle.snapshot().state).toBe("READY");
+    expect(mediaAdapter.stops).toHaveLength(0);
+
+    await clock.advanceBy(1);
     expect(lifecycle.snapshot().state).toBe("UNLOADED");
     expect(mediaAdapter.stops).toHaveLength(1);
+  });
+
+  it("restores the pinned Default when media residency expires", async () => {
+    const clock = new ManualClock(Date.UTC(2026, 6, 31));
+    const chatAdapter = new FakeEngineAdapter();
+    const mediaAdapter = new MediaFakeEngineAdapter();
+    let lifecycle!: LifecycleManager;
+    const defaultRecipe = recipe("local-default", 1);
+    lifecycle = new LifecycleManager({
+      adapters: new EngineAdapterRegistry([chatAdapter, mediaAdapter]),
+      clock,
+      thermalGuard: safeThermalGuard(),
+      onResidencyExpired: () => lifecycle.restorePinned(),
+    });
+    const scheduler = new InferenceScheduler(
+      new RouteResolver(
+        [route("default", defaultRecipe.id), route("video", "media-recipe", "video")],
+        [defaultRecipe, mediaRecipe("media-recipe", 5, "video")],
+      ),
+      lifecycle,
+    );
+    lifecycle.pin(defaultRecipe);
+    await scheduler.enqueueWarm("default").result;
+    await collectMedia(scheduler.enqueueMedia("video", mediaInput("video", "restore me"), undefined, mediaOptions()).events);
+    expect(lifecycle.snapshot()).toMatchObject({ state: "READY", recipeId: "media-recipe" });
+
+    await clock.advanceBy(300_000);
+    expect(lifecycle.snapshot()).toMatchObject({ state: "READY", recipeId: defaultRecipe.id });
   });
 });
 

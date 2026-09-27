@@ -70,12 +70,20 @@ export class OpenAICompatibleClient {
     }
   }
 
-  async healthy(baseUrl: string, healthPath: string, signal?: AbortSignal): Promise<boolean> {
+  async healthy(
+    baseUrl: string,
+    healthPath: string,
+    signal?: AbortSignal,
+    expected?: Readonly<Record<string, string | number | boolean>>,
+  ): Promise<boolean> {
     const response = await this.#fetch(joinUrl(baseUrl, healthPath), {
       headers: this.headers(),
       ...(signal ? { signal } : {}),
     });
-    return response.ok;
+    if (!response.ok) return false;
+    if (!expected || Object.keys(expected).length === 0) return true;
+    const payload = await response.json().catch(() => undefined);
+    return isRecord(payload) && Object.entries(expected).every(([key, value]) => payload[key] === value);
   }
 
   async listModels(baseUrl: string, signal?: AbortSignal): Promise<OpenAICompatibleModel[]> {

@@ -19,6 +19,7 @@ export interface BoundedWorkLaneOptions<T extends LaneWorkItem> {
   settleQueuedCancellation(item: T): void;
   onStateChange(item: T, status: WorkLaneStatus, position: number, depth: number): void;
   ownerOf?(item: T): string;
+  priorityOf?(item: T): number;
 }
 
 export type WorkLaneEnqueueResult = "accepted" | "full" | "closed";
@@ -40,7 +41,7 @@ export class BoundedWorkLane<T extends LaneWorkItem> {
       throw new TypeError("Work-lane queue capacity must be a positive integer");
     }
     this.#options = options;
-    this.#queued = new OwnerFairQueue(options.ownerOf ?? (() => "shared"));
+    this.#queued = new OwnerFairQueue(options.ownerOf ?? (() => "shared"), options.priorityOf ?? (() => 0));
   }
 
   get depth(): number {
