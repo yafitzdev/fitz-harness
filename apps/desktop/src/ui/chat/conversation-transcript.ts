@@ -168,6 +168,11 @@ export class ConversationTranscript {
   }
 
   #restoreEntry(entry: Json, tools: Map<string, { row: HTMLElement; toolName: string; input: unknown }>, planToolCalls: Set<string>): void {
+    if (entry.kind === "message" && entry.role === "assistant" && entry.content?.streaming === true) {
+      const row = this.#options.appendMessage("assistant", String(entry.content.text ?? ""), entry.createdAt, entry.content.runId);
+      row.dataset.streamRun = String(entry.content.runId); row.dataset.streamKind = "message"; row.dataset.streamText = String(entry.content.text ?? "");
+      return;
+    }
     if (entry.kind === "message") {
       const text = String(entry.content?.text ?? "");
       if (entry.role === "assistant" && entry.content?.phase === "commentary") this.#options.appendCommentary(text, entry.createdAt);
@@ -211,7 +216,7 @@ export class ConversationTranscript {
         planToolCalls.delete(toolCallId);
         return;
       }
-      const input = existing?.input;
+      const input = existing?.input ?? entry.content?.input;
       const row = existing?.row ?? this.#options.activity.appendTool(toolName, undefined, toolCallId, true, entry.createdAt);
       this.#options.activity.completeTool(row, toolName, input, entry.content?.result, Boolean(entry.content?.isError), entry.createdAt);
       const generatedPath = input && typeof input === "object" ? (input as Record<string, unknown>).path : undefined;
@@ -221,9 +226,10 @@ export class ConversationTranscript {
       return;
     }
     if (entry.kind === "reasoning") {
-      const row = this.#options.activity.appendReasoning(false, entry.createdAt);
+      const row = this.#options.activity.appendReasoning(entry.content?.streaming === true, entry.createdAt);
       this.#options.activity.appendReasoningDelta(row, String(entry.content?.text ?? ""));
-      this.#options.activity.completeReasoning(row);
+      if (entry.content?.streaming === true) { row.dataset.streamRun = String(entry.content.runId); row.dataset.streamKind = "reasoning"; }
+      else this.#options.activity.completeReasoning(row);
       return;
     }
     if (entry.kind === "startup") {

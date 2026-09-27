@@ -82,6 +82,11 @@ export class AgentEventProjector {
     this.#runState = options.initialRunState?.runId === options.runId
       ? options.initialRunState
       : initialConversationRunState(options.runId, new Date(options.startedAt).toISOString());
+    for (const row of options.messages.querySelectorAll<HTMLElement>("[data-stream-run]")) {
+      if (row.dataset.streamRun !== options.runId) continue;
+      if (row.dataset.streamKind === "message") { this.#assistant = row; this.#assistantText = row.dataset.streamText ?? ""; }
+      if (row.dataset.streamKind === "reasoning") this.#reasoning = row;
+    }
     this.#startupCompletionRendered = this.#runState.startup.status !== "running";
     this.#startupReported = this.#runState.eventSequence > 0 || this.#runState.startup.steps.length > 0 || this.#runState.startup.phase !== "engine";
   }
@@ -96,6 +101,7 @@ export class AgentEventProjector {
 
   async apply(event: Json): Promise<void> {
     if (this.#done || this.#options.isCurrent?.() === false) return;
+    if (Number.isSafeInteger(event.sequence) && event.sequence <= this.#runState.eventSequence) return;
     const startupWasRunning = !this.startupComplete;
     this.#advanceRunState(event);
     const data = event.data as Json | undefined;

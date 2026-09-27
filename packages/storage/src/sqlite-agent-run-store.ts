@@ -9,6 +9,7 @@ import type {
   TranscriptEntryRecord,
   JobEvent,
 } from "@fitz/protocol";
+import { projectAgentEvent } from "./sqlite-workspace-store.js";
 import { SqliteJobStore } from "./sqlite-job-store.js";
 
 interface AgentRunRow {
@@ -52,7 +53,8 @@ export class SqliteAgentRunStore {
   constructor(private readonly database: DatabaseSync, private readonly jobs = new SqliteJobStore(database)) {}
 
   createRun(run: AgentRunRecord, request?: AgentRunRequest, resumeOfRunId?: string): void {
-    this.database.exec("BEGIN IMMEDIATE");
+    const ownsTransaction = !this.database.isTransaction;
+    if (ownsTransaction) this.database.exec("BEGIN IMMEDIATE");
     try {
       this.database
         .prepare(`INSERT INTO agent_runs (${RUN_COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) `)
@@ -91,9 +93,9 @@ export class SqliteAgentRunStore {
         createdAt: run.createdAt,
         updatedAt: run.updatedAt,
       });
-      this.database.exec("COMMIT");
+      if (ownsTransaction) this.database.exec("COMMIT");
     } catch (error) {
-      this.database.exec("ROLLBACK");
+      if (ownsTransaction) this.database.exec("ROLLBACK");
       throw error;
     }
   }
@@ -221,7 +223,8 @@ export class SqliteAgentRunStore {
   }
 
   appendEvent(event: AgentEventEnvelope): void {
-    this.database.exec("BEGIN IMMEDIATE");
+    const ownsTransaction = !this.database.isTransaction;
+    if (ownsTransaction) this.database.exec("BEGIN IMMEDIATE");
     try {
       this.database
         .prepare("INSERT INTO agent_events (run_id, sequence, timestamp, type, event_json) VALUES (?, ?, ?, ?, ?)")
@@ -232,11 +235,12 @@ export class SqliteAgentRunStore {
         .prepare("UPDATE agent_runs SET last_sequence = ?, updated_at = ?, status = COALESCE(?, status), error = CASE WHEN ? IS NOT NULL THEN ? WHEN ? IN ('completed', 'cancelled', 'running') THEN NULL ELSE error END WHERE id = ?")
         .run(event.sequence, event.timestamp, status ?? null, eventError, eventError, status ?? null, event.runId);
       this.advanceCheckpoint(event);
+      projectAgentEvent(this.database, event);
       const jobEvent = normalizeAgentJobEvent(event);
       if (jobEvent) this.jobs.appendEvent(event.runId, jobEvent, event.timestamp);
-      this.database.exec("COMMIT");
+      if (ownsTransaction) this.database.exec("COMMIT");
     } catch (error) {
-      this.database.exec("ROLLBACK");
+      if (ownsTransaction) this.database.exec("ROLLBACK");
       throw error;
     }
   }
@@ -378,12 +382,14 @@ export class SqliteAgentRunStore {
   private materializeUncommittedEvents(runId: string): void {
     const run = this.getRun(runId);
     if (!run?.sessionId) return;
+    const projected = this.database.prepare("SELECT content_json FROM transcript_entries WHERE id = ?").get(`agent-run:${runId}:startup`) as { content_json: string } | undefined;
+    if (projected && JSON.parse(projected.content_json).projectionVersion === 1) return;
     const represented = new Set<number>();
     let transcriptSequence = 0;
     while (true) {
       const page = this.transcriptAfter(run.sessionId, transcriptSequence, 1_000);
       for (const entry of page) {
-        if (entry.content.runId === runId && Number.isFinite(Number(entry.content.eventSequence))) {
+        if (entry.kind !== "startup" && entry.content.runId === runId && Number.isFinite(Number(entry.content.eventSequence))) {
           represented.add(Number(entry.content.eventSequence));
         }
       }

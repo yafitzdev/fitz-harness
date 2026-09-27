@@ -1,5 +1,5 @@
 import type { DatabaseSync } from "node:sqlite";
-import { withChatContentDocument, type ArtifactRecord, type ProjectRecord, type SessionRecord, type TranscriptEntryRecord } from "@fitz/protocol";
+import { advanceConversationRunState, conversationRunState, initialConversationRunState, withChatContentDocument, type AgentEventEnvelope, type ArtifactRecord, type ProjectRecord, type SessionRecord, type TranscriptEntryRecord } from "@fitz/protocol";
 
 interface ProjectRow { id: string; owner_user_id: string | null; name: string; root_path: string | null; created_at: string; updated_at: string }
 interface SessionRow { id: string; project_id: string | null; workspace_root: string | null; owner_user_id: string | null; title: string; status: SessionRecord["status"]; connection_id: string; route_id: "default" | "fast" | "smart"; created_at: string; updated_at: string }
@@ -79,3 +79,59 @@ function mapProject(row: ProjectRow): ProjectRecord { return { id: row.id, name:
 function mapSession(row: SessionRow): SessionRecord { return { id: row.id, title: row.title, status: row.status, connectionId: row.connection_id, routeId: row.route_id, createdAt: row.created_at, updatedAt: row.updated_at, ...(row.project_id ? { projectId: row.project_id } : {}), ...(row.workspace_root ? { workspaceRoot: row.workspace_root } : {}), ...(row.owner_user_id ? { ownerUserId: row.owner_user_id } : {}) }; }
 function mapTranscript(row: TranscriptRow): TranscriptEntryRecord { return { id: row.id, sessionId: row.session_id, sequence: row.sequence, kind: row.kind, content: JSON.parse(row.content_json) as Record<string, unknown>, createdAt: row.created_at, ...(row.role ? { role: row.role } : {}) }; }
 function mapArtifact(row: ArtifactRow): ArtifactRecord { return { id: row.id, sessionId: row.session_id, name: row.name, mimeType: row.mime_type, kind: row.kind, byteSize: row.byte_size, sha256: row.sha256, createdAt: row.created_at, metadata: JSON.parse(row.metadata_json) as Record<string, unknown>, ...(row.created_by_user_id ? { createdByUserId: row.created_by_user_id } : {}) }; }
+
+/** All durable conversation projections are written in their source mutation's
+ * transaction. UI and history consume these same stable entries. */
+export function inTransaction<T>(database: DatabaseSync, operation: () => T): T {
+  const owns = !database.isTransaction;
+  if (owns) database.exec("BEGIN IMMEDIATE");
+  try { const result = operation(); if (owns) database.exec("COMMIT"); return result; }
+  catch (error) { if (owns) database.exec("ROLLBACK"); throw error; }
+}
+
+export function projectAgentEvent(database: DatabaseSync, event: AgentEventEnvelope): void {
+  const run = database.prepare("SELECT session_id, created_at FROM agent_runs WHERE id = ?").get(event.runId) as { session_id: string | null; created_at: string } | undefined;
+  if (!run?.session_id) return;
+  const workspace = new SqliteWorkspaceStore(database);
+  const sessionId = run.session_id;
+  const startupId = `agent-run:${event.runId}:startup`;
+  const startup = workspace.getTranscriptEntry(startupId);
+  const current = conversationRunState(startup?.content) ?? initialConversationRunState(event.runId, run.created_at);
+  workspace.upsertTranscriptEntry({ id: startupId, sessionId, kind: "startup", role: "system",
+    content: { ...advanceConversationRunState(current, event), projectionVersion: 1 }, createdAt: startup?.createdAt ?? run.created_at });
+  const open = (kind: "message" | "reasoning") => {
+    const row = database.prepare(`SELECT id FROM transcript_entries WHERE session_id = ? AND kind = ?
+      AND json_extract(content_json, '$.runId') = ? AND json_extract(content_json, '$.streaming') = 1 ORDER BY sequence DESC LIMIT 1`)
+      .get(sessionId, kind, event.runId) as { id: string } | undefined;
+    return row ? workspace.getTranscriptEntry(row.id) : undefined;
+  };
+  const close = (kind: "message" | "reasoning", phase?: string) => {
+    const entry = open(kind);
+    if (entry) workspace.upsertTranscriptEntry({ ...entry, content: { ...entry.content, streaming: false, ...(phase ? { phase } : {}) } });
+  };
+  const boundary = ["tool.started", "tool.approval.requested", "user.steer"].includes(event.type);
+  if (boundary) { close("message", "commentary"); close("reasoning"); }
+  if (event.type === "reasoning.completed") close("reasoning");
+  if (event.type === "assistant.completed" || ["run.completed", "run.failed", "run.cancelled", "run.interrupted"].includes(event.type)) {
+    close("message", "final"); close("reasoning");
+  }
+  const content = { ...event.data, runId: event.runId, eventSequence: event.sequence };
+  if (event.type === "assistant.delta" || event.type === "reasoning.delta") {
+    if (!event.data.text) return;
+    const kind = event.type === "assistant.delta" ? "message" : "reasoning";
+    const existing = open(kind);
+    workspace.upsertTranscriptEntry({ id: existing?.id ?? `agent-event:${event.runId}:${kind}:${event.sequence}`, sessionId, kind, role: "assistant",
+      content: { ...existing?.content, ...content, text: String(existing?.content.text ?? "") + String(event.data.text), streaming: true, ...(kind === "message" ? { phase: "final" } : {}) },
+      createdAt: existing?.createdAt ?? event.timestamp });
+  } else if (event.type === "tool.started" || event.type === "tool.completed") {
+    const call = event.type === "tool.completed" ? database.prepare(`SELECT content_json FROM transcript_entries WHERE session_id = ? AND kind = 'tool-call' AND json_extract(content_json, '$.toolCallId') = ? ORDER BY sequence DESC LIMIT 1`).get(sessionId, String(event.data.toolCallId)) as { content_json: string } | undefined : undefined;
+    const input = call ? JSON.parse(call.content_json).input : undefined;
+    workspace.upsertTranscriptEntry({ id: `agent-event:${event.runId}:${event.type}:${event.sequence}`, sessionId,
+      kind: event.type === "tool.started" ? "tool-call" : "tool-result", role: "tool", content: { ...(input !== undefined ? { input } : {}), ...content }, createdAt: event.timestamp });
+  } else if (event.type === "user.steer" && event.data.text) {
+    workspace.upsertTranscriptEntry({ id: `agent-event:${event.runId}:user-steer:${event.sequence}`, sessionId, kind: "message", role: "user", content, createdAt: event.timestamp });
+  } else if (event.type === "run.retry" || event.type === "run.failed" || event.type === "run.interrupted") {
+    workspace.upsertTranscriptEntry({ id: `agent-event:${event.runId}:${event.type}:${event.sequence}`, sessionId, kind: "run-notice", role: "system",
+      content: { ...content, type: event.type === "run.retry" ? "retry" : "failure" }, createdAt: event.timestamp });
+  }
+}

@@ -1,5 +1,5 @@
 import type { AgentEventEnvelope, AgentEventType, AgentQueueItem, AgentRunRecord, AgentRunRequest, ArtifactRecord, QueueUpdatedEvent, SubagentRoleDefinition } from "@fitz/protocol";
-import { advanceConversationRunState, AGENT_PROTOCOL_VERSION, conversationRunState, initialConversationRunState } from "@fitz/protocol";
+import { AGENT_PROTOCOL_VERSION } from "@fitz/protocol";
 import type { RequestStartupEvent } from "@fitz/protocol";
 import type { ExecutionIntentPriority } from "@fitz/protocol";
 import { OwnerFairQueue, type InferenceScheduler, type ScheduledStream } from "@fitz/inference-core";
@@ -69,20 +69,14 @@ export class AgentRunCoordinator {
     // Claim the client request identity before adding canonical messages. A
     // concurrent retry then fails at the unique run-state boundary and cannot
     // duplicate the user's prompt in the transcript.
-    this.store.createAgentRun(run, durableRequest, resumeOfRunId);
     try {
+      this.store.withImmediateTransaction(() => {
+      this.store.createAgentRun(run, durableRequest, resumeOfRunId);
       const attachmentMessageIndex = canonicalMessages.findLastIndex((message) => message.role === "user");
       if (request.sessionId) for (const [index, message] of canonicalMessages.entries()) this.store.appendTranscriptEntry({ id: randomUUID(), sessionId: request.sessionId, kind: "message", role: message.role, content: { text: message.content, ...(message.name ? { name: message.name } : {}), ...(index === attachmentMessageIndex && transcriptAttachments.length ? { attachments: transcriptAttachments.map(transcriptAttachment) } : {}) }, createdAt: now });
-      if (request.sessionId) this.store.appendTranscriptEntry({
-        id: startupTranscriptId(id),
-        sessionId: request.sessionId,
-        kind: "startup",
-        role: "system",
-        content: { ...initialConversationRunState(id, now) },
-        createdAt: now,
-      });
       this.#emit(id, "run.created", { routeId: request.model, ...(resumeOfRunId ? { resumeOfRunId } : {}) });
       if (request.clientRetryCount) this.#emit(id, "run.retry", { attempt: request.clientRetryCount + 1, reason: "The desktop lost contact while submitting this message." });
+      });
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       try { this.#emit(id, "run.failed", { error: message }); }
@@ -297,8 +291,8 @@ export class AgentRunCoordinator {
     this.#emit(id, "run.started", {});
     let assistantText = ""; let reasoningText = ""; let assistantRequestId: string | undefined; let reasoningRequestId: string | undefined;
     let assistantFrom = 0; let assistantThrough = 0; let reasoningFrom = 0; let reasoningThrough = 0;
-    const flushAssistant = (phase: "commentary" | "final") => { const emitted = Boolean(assistantText); if (assistantText) this.#appendAssistantTranscript(id, assistantText, phase, assistantFrom, assistantThrough, assistantRequestId); assistantText = ""; assistantFrom = 0; assistantThrough = 0; assistantRequestId = undefined; return emitted; };
-    const flushReasoning = () => { if (reasoningText) this.#appendReasoningTranscript(id, reasoningText, reasoningFrom, reasoningThrough, reasoningRequestId); reasoningText = ""; reasoningFrom = 0; reasoningThrough = 0; reasoningRequestId = undefined; };
+    const flushAssistant = (phase: "commentary" | "final") => { const emitted = Boolean(assistantText); assistantText = ""; assistantFrom = 0; assistantThrough = 0; assistantRequestId = undefined; return emitted; };
+    const flushReasoning = () => { reasoningText = ""; reasoningFrom = 0; reasoningThrough = 0; reasoningRequestId = undefined; };
     try {
       for await (const delta of stream) {
         const normalized = normalizeRuntimeEvent(delta);
@@ -309,8 +303,6 @@ export class AgentRunCoordinator {
         if (event.type === "reasoning.delta") { if (!reasoningFrom) { reasoningFrom = event.sequence; reasoningRequestId = stringValue(event.data.requestId); } reasoningThrough = event.sequence; reasoningText += String(event.data.text ?? ""); }
         if (event.type === "tool.started" || event.type === "tool.approval.requested" || event.type === "user.steer") { flushAssistant("commentary"); flushReasoning(); }
         if (event.type === "reasoning.completed") flushReasoning();
-        if (event.type === "user.steer") { const text = String(event.data.text ?? ""); const sessionId = this.store.getAgentRun(id)?.sessionId; if (sessionId && text) this.store.appendTranscriptEntry({ id: `agent-event:${id}:user-steer:${event.sequence}`, sessionId, kind: "message", role: "user", content: { text, runId: id, eventSequence: event.sequence }, createdAt: event.timestamp }); }
-        this.#appendToolTranscript(id, event);
       }
       const completedNormally = !job.shutdownRequested && !job.cancelRequested;
       if (completedNormally) this.#emit(id, "assistant.completed", { ...(assistantRequestId ? { requestId: assistantRequestId } : {}) });
@@ -359,33 +351,10 @@ export class AgentRunCoordinator {
     if (!run) throw new Error(`Agent run ${runId} disappeared`);
     const event: AgentEventEnvelope = { protocolVersion: AGENT_PROTOCOL_VERSION, runId, sequence: run.lastSequence + 1, timestamp: new Date().toISOString(), type, data };
     this.store.appendAgentEvent(event);
-    this.#persistConversationRunState(runId, event);
-    if (type === "run.retry" || type === "run.failed") this.#appendRunNotice(runId, event);
     for (const listener of this.#listeners.get(runId) ?? []) listener(event);
     return event;
   }
-  #persistConversationRunState(runId: string, event: AgentEventEnvelope): void {
-    const run = this.store.getAgentRun(runId);
-    if (!run?.sessionId) return;
-    const id = startupTranscriptId(runId);
-    const existing = this.store.getTranscriptEntry(id);
-    const current = conversationRunState(existing?.content) ?? initialConversationRunState(runId, run.createdAt);
-    const next = advanceConversationRunState(current, event);
-    if (next === current) return;
-    this.store.upsertTranscriptEntry({
-      id,
-      sessionId: run.sessionId,
-      kind: "startup",
-      role: "system",
-      content: { ...next },
-      createdAt: existing?.createdAt ?? run.createdAt,
-    });
-  }
-  #appendAssistantTranscript(runId: string, text: string, phase: "commentary" | "final", fromSequence: number, eventSequence: number, requestId?: string): void { const sessionId = this.store.getAgentRun(runId)?.sessionId; if (sessionId && text) this.store.appendTranscriptEntry({ id: `agent-event:${runId}:message:${fromSequence}-${eventSequence}`, sessionId, kind: "message", role: "assistant", content: { text, runId, phase, eventSequence, ...(requestId ? { requestId } : {}) }, createdAt: new Date().toISOString() }); }
-  /** Reasoning is stored under its own transcript kind so it never round-trips into model context or renders as a chat message. */
-  #appendReasoningTranscript(runId: string, text: string, fromSequence: number, eventSequence: number, requestId?: string): void { const sessionId = this.store.getAgentRun(runId)?.sessionId; if (sessionId && text) this.store.appendTranscriptEntry({ id: `agent-event:${runId}:reasoning:${fromSequence}-${eventSequence}`, sessionId, kind: "reasoning", role: "assistant", content: { text, runId, eventSequence, ...(requestId ? { requestId } : {}) }, createdAt: new Date().toISOString() }); }
-  #appendToolTranscript(runId: string, event: AgentEventEnvelope): void { const sessionId = this.store.getAgentRun(runId)?.sessionId; if (!sessionId || (event.type !== "tool.started" && event.type !== "tool.completed")) return; this.store.appendTranscriptEntry({ id: `agent-event:${runId}:${event.type}:${event.sequence}`, sessionId, kind: event.type === "tool.started" ? "tool-call" : "tool-result", role: "tool", content: { ...event.data, runId, eventSequence: event.sequence }, createdAt: event.timestamp }); }
-  #appendRunNotice(runId: string, event: AgentEventEnvelope): void { const sessionId = this.store.getAgentRun(runId)?.sessionId; if (!sessionId) return; this.store.appendTranscriptEntry({ id: `agent-event:${runId}:${event.type}:${event.sequence}`, sessionId, kind: "run-notice", role: "system", content: { type: event.type === "run.retry" ? "retry" : "failure", ...event.data, runId, eventSequence: event.sequence }, createdAt: event.timestamp }); }
+
 }
 
 function transcriptAttachment(artifact: ArtifactRecord) {
@@ -398,7 +367,7 @@ function transcriptAttachment(artifact: ArtifactRecord) {
   };
 }
 
-function startupTranscriptId(runId: string): string { return `agent-run:${runId}:startup`; }
+
 
 function abortError(): Error {
   return Object.assign(new Error("Subagent run cancelled"), { name: "AbortError" });

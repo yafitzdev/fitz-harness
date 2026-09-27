@@ -68,7 +68,7 @@ describe("SqliteStore agent-run persistence", () => {
       expect.objectContaining({ kind: "reasoning", content: expect.objectContaining({ text: "durable thought", eventSequence: 2, requestId: "request-1" }) }),
       expect.objectContaining({ kind: "tool-call", content: expect.objectContaining({ toolCallId: "call-1", eventSequence: 3, requestId: "request-1" }) }),
     ]));
-    expect(store.getSessionProjection("s")).toMatchObject({ sourceRevision: 2, transcriptEntryCount: 2, reasoningCount: 1, toolCallCount: 1 });
+    expect(store.getSessionProjection("s")).toMatchObject({ sourceRevision: 8, transcriptEntryCount: 4, reasoningCount: 1, toolCallCount: 1 });
     expect(store.claimAgentRunResume("run-1")).toBe(true);
     expect(store.claimAgentRunResume("run-1")).toBe(false);
     store.createAgentRun({ id: "run-2", routeId: "fast", sessionId: "s", status: "queued", createdAt: now, updatedAt: now, lastSequence: 0 }, request, "run-1");
@@ -142,5 +142,30 @@ describe("SqliteStore agent-run persistence", () => {
     }));
     expect(store.agentEventsAfter("atomic-run", 1).map((event) => event.type)).toEqual(["run.completed"]);
     store.close();
+  });
+});
+
+describe("atomic conversation projection", () => {
+  it("makes partial output durable immediately, keeps its identity, and rolls it back with the event", () => {
+    const store = SqliteStore.memory();
+    const timestamp = new Date(0).toISOString();
+    try {
+      store.createSession({ id: "s", title: "S", status: "active", createdAt: timestamp, updatedAt: timestamp });
+      store.createAgentRun({ id: "r", sessionId: "s", routeId: "default", status: "running", lastSequence: 0, createdAt: timestamp, updatedAt: timestamp });
+      const emit = (sequence: number, text: string) => store.appendAgentEvent({ protocolVersion: "1", runId: "r", sequence, timestamp, type: "assistant.delta", data: { text } });
+      emit(1, "hello");
+      const first = store.transcriptAfter("s", 0).find(entry => entry.kind === "message")!;
+      expect(first.content).toMatchObject({ text: "hello", streaming: true });
+      emit(2, " world");
+      expect(store.getTranscriptEntry(first.id)?.content.text).toBe("hello world");
+      expect(() => store.withImmediateTransaction(() => { emit(3, " lost"); throw new Error("crash"); })).toThrow("crash");
+      expect(store.getAgentRun("r")?.lastSequence).toBe(2);
+      expect(store.agentEventsAfter("r", 2)).toEqual([]);
+      expect(store.getTranscriptEntry(first.id)?.content.text).toBe("hello world");
+      store.recoverInterruptedAgentRuns();
+      const messages = store.transcriptAfter("s", 0).filter(entry => entry.kind === "message");
+      expect(messages).toHaveLength(1);
+      expect(messages[0]).toMatchObject({ id: first.id, content: { text: "hello world", streaming: false } });
+    } finally { store.close(); }
   });
 });
