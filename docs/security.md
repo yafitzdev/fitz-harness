@@ -24,7 +24,7 @@ Users retain isolated projects, sessions, cloud connections, route bindings, quo
 Removing a user is a soft removal: the account is disabled and every active key is revoked, while
 usage/audit history remains available to the administrator.
 
-Agent shell commands require bubblewrap. Windows uses the existing `Fitz-Inference` WSL runtime;
+Agent shell commands require bubblewrap. Windows uses the existing `wsl-inference` WSL runtime;
 Linux runs bubblewrap directly. The workspace, configured runtime directories and temporary
 directories are writable, while the remaining host filesystem is mounted read-only. The sandbox
 hides SSH directories and host IPC, and disables Windows executable interoperability. A missing or

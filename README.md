@@ -48,6 +48,12 @@ In a second terminal:
 pnpm --filter @fitz/desktop start
 ```
 
+To use the same GUI in a local browser instead of Electron, run
+`pnpm dev:web:fake` and open [http://127.0.0.1:8787/](http://127.0.0.1:8787/).
+Use `pnpm dev:web` with the configured NInfer environment. The browser and
+desktop share the renderer bundle and the host database; the browser pairs as
+its own local device when authentication is enabled.
+
 You need Git, Node.js `22.19` or newer, and pnpm `11.9.0`. Replace
 `pnpm dev:fake` with `pnpm dev` when the local NInfer environment and Default
 model are configured.
@@ -67,7 +73,7 @@ recovery.
 
 Local inference can stay on the machine. When configured, owner-scoped
 OpenAI-compatible connections add optional Smart and Fast routes without
-changing the agent or desktop contract. NInfer, llama.cpp, vLLM, ComfyUI, and
+changing the agent or desktop contract. NInfer, llama.cpp, vLLM, FreeToken, ComfyUI, and
 future runtimes sit behind adapters rather than leaking engine-specific details
 into the user experience.
 
@@ -99,7 +105,7 @@ Yan Fitzner — ([LinkedIn](https://www.linkedin.com/in/yan-fitzner/), [GitHub](
 > temporarily displaces it.
 
 **Private first, remote when invited 🔐**
-> Engines bind to loopback, credentials stay outside renderer JavaScript, and
+> Engines bind to loopback, desktop credentials stay outside renderer JavaScript, and
 > remote access is opt-in and authenticated. Public consumers cannot reach host
 > administration or host tools.
 
@@ -156,12 +162,29 @@ a separate bounded lane.
 | `pnpm check` | Run TypeScript typechecking and the complete test suite |
 | `pnpm dev:fake` | Start the development host with deterministic fake inference |
 | `pnpm dev` | Start the development host with the real NInfer configuration |
+| `pnpm dev:web:fake` | Serve the shared GUI at `http://127.0.0.1:8787/` with fake inference |
+| `pnpm dev:web` | Serve the shared GUI with the real NInfer configuration |
 | `pnpm --filter @fitz/desktop start` | Build and open the Electron desktop |
 | `pnpm smoke` | Build and smoke-test the host |
 | `pnpm desktop:dist:win` | Build and smoke-test the Windows NSIS installer |
 
 The development host binds to `127.0.0.1:8787` by default. Set `FITZ_PORT` to
 use another port. Development keeps mutable state inside the repository:
+
+The default localhost browser view is local only. Its device token and any cloud connection keys
+entered there live in that browser's local storage; the Electron desktop keeps
+its credentials in encrypted OS storage. Native window controls, the embedded
+browser, local file previews, and Git workspace actions require Electron.
+
+To share the web UI, turn on HTTPS Hosting, create a consumer under
+Administration → Users, then use **Create web invite** on that user and send
+the copied link. The link is single-use, expires after ten minutes, and is
+invalidated by a host restart. It pairs
+the recipient's browser to that consumer account; their chats and media are
+separate from yours, while inference hardware is shared. Consumer accounts
+cannot run tools on the host PC. Removing the user revokes their browser
+credential. Hosting uses an internet-reachable HTTPS URL, not a Wi-Fi-only
+listener; the raw administrative host remains bound to loopback.
 
 ```text
 data/
@@ -174,8 +197,8 @@ data/
 ```
 
 Production stores mutable application state beneath
-`%LOCALAPPDATA%Fitz Harness`. The canonical local inference registry lives at
-`/opt/fitz/llm` inside the managed `Fitz-Inference` WSL distribution.
+`%LOCALAPPDATA%\Fitz Harness` for new installs, or the existing `%LOCALAPPDATA%\Fitz Codex` when it holds the registered WSL disk. The canonical local inference registry lives at
+`/llm` inside the managed `wsl-inference` WSL distribution.
 
 </details>
 

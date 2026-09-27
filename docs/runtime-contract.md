@@ -75,7 +75,7 @@ Python/API initialization or ModelOpt-to-Marlin materialization is instantaneous
   stops the scheduler, lifecycle manager, subscriptions, and SQLite. `SIGINT` and `SIGTERM` invoke this
   same bounded close path.
 - Closing the local desktop force-stops the engine and terminates only Fitz's dedicated
-  `Fitz-Inference` distribution, releasing its Linux page cache and Windows VM commit. Reopening the
+  `wsl-inference` distribution, releasing its Linux page cache and Windows VM commit. Reopening the
   desktop immediately queues a new Default warm-up against the persistent runtime filesystem.
 
 ## Desktop host boundary
@@ -138,7 +138,7 @@ modules receive explicit capabilities; they do not reach back into host bootstra
 
 - Mutable application state lives below the configured Fitz data root.
 - Every local engine, environment, model payload, registration, and inference log lives below
-  `/opt/fitz/llm` in the managed `Fitz-Inference` WSL distribution. Windows sees the registry through
-  `\\wsl.localhost\Fitz-Inference\opt\fitz\llm`; the VHDX is infrastructure below the Fitz data root.
+  `/llm` in the managed `wsl-inference` WSL distribution. Windows sees the registry through
+  `\\wsl.localhost\wsl-inference\llm`; the VHDX is infrastructure below the Fitz data root.
 - Recipe configuration stores adapter-specific typed fields. The UI does not expose arbitrary JSON or
   hidden adapter aliases.

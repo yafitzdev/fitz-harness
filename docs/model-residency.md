@@ -52,7 +52,7 @@ Remote media uses the cloud lane and does not affect Default.
 
 ## Shutdown and failure
 
-- The desktop is the hosting plane. Closing it quiesces both work lanes, cancels active work, cancels preparation, force-stops the active local process, and terminates the dedicated `Fitz-Inference` distribution so its page cache and VM commit are released. A pinned target is desired state, not permission to restart during shutdown.
+- The desktop is the hosting plane. Closing it quiesces both work lanes, cancels active work, cancels preparation, force-stops the active local process, and terminates the dedicated `wsl-inference` distribution so its page cache and VM commit are released. A pinned target is desired state, not permission to restart during shutdown.
 - A failed local generation marks the active instance failed. The next local request replaces it safely.
 - An exact local recipe test may temporarily displace Default, but Default is restored before the test completes.
 - Resource admission runs before every local activation. Fitz never keeps an extra engine process merely because its files or runtime were previously used.

@@ -71,7 +71,7 @@ Key behaviors baked in (from the design doc §5):
 
 - Host DB: `C:\Users\yanfi\AppData\Local\Fitz Harness\database\fitz.db` (via `resolveRuntimePaths`). **Currently at schema v7** — the host that last wrote it predates media. No `media_jobs` / `media_job_events` / `engines` tables; only ninfer Qwen recipes/routes.
 - Bundled host binary: `release/host/dist/server.js` built **2026-08-06 01:05** — stale, pre-media. Source `apps/host/src/server.ts` was modified 2026-08-08 23:01. **The installed app does not have the media code yet.**
-- The host always supplies the canonical WSL engine root, so any historical `engineRoot` value in the DB is overwritten with `\\wsl.localhost\Fitz-Inference\opt\fitz\llm\engines` at startup.
+- The host always supplies the canonical WSL engine root, so any historical `engineRoot` value in the DB is overwritten with `\\wsl.localhost\wsl-inference\llm\engines` at startup.
 - Engine roots are **read-only engine repositories** (see `docs/engine-adapters.md`); the settings UI and catalog target GGUF models only.
 - Dev runs use a repo-contained data root (`FITZ_DATA_ROOT` → `data/` in the repo) via `scripts/dev.mjs`, which builds first, guards port 8787, and supports **only** `--fake` and ninfer modes (no `--comfyui` flag — run the host directly for that).
 

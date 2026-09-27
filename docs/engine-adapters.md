@@ -5,28 +5,29 @@ Fitz can host different inference engines without giving each engine its own pro
 The distinction is deliberate:
 
 - `packages/adapter-*` contains small, Fitz-owned TypeScript integration code and belongs in Git.
-- `/opt/fitz/llm/engines/*` contains third-party engine checkouts or builds and never belongs in the Fitz repository.
-- models, environments, logs, and generated output are runtime state and never belong in either source checkout.
+- `/llm/engines/*` contains third-party engine checkouts or builds and never belongs in the Fitz repository.
+- models, logs, and generated output are runtime state and never belong in either source checkout.
 
 ## Canonical inference registry
 
-All local engines, environments, registrations, and model payloads live in the managed `Fitz-Inference` WSL distribution beneath `/opt/fitz/llm`:
+All Fitz-owned engines, registrations, and model payloads live in the managed `wsl-inference` WSL distribution beneath `/llm`:
 
 ```text
-/opt/fitz/llm/
+/llm/
   engines/         # independent engine repositories or builds
-  environments/    # engine-specific Python/runtime environments
   models/          # small registration JSON plus model payload trees
   config/          # shared engine configuration and extensions
   logs/            # engine logs and generated runtime output
   README.md        # machine-level onboarding and placement rules
 ```
 
-Windows accesses the same tree at `\\wsl.localhost\Fitz-Inference\opt\fitz\llm`. There is no second Windows model or engine registry.
+Windows accesses the same tree at `\\wsl.localhost\wsl-inference\llm`. There is no second Windows model or engine registry.
 
-`FITZ_LLM_ROOT` is the only supported registry-location override. Fitz derives `engines/`, `environments/`, and `models/` from it as one unit and refuses to start when the registry is inside the Fitz Harness application tree. Engine placement is infrastructure configuration, not a mutable application setting.
+FreeToken's registration lives under models/freetoken/. On this machine it uses the canonical inference-linux runtime in wsl-inference, with its engine code under /llm/engines/freetoken, Python/CUDA dependencies and CLI under /llm/engines/freetoken/.venv, and model payload under /llm/models/freetoken. Fitz validates those paths, launches FreeToken as root, checks /health and /v1/models, and owns process shutdown. Explicit external WSL registrations remain supported for other installations.
 
-Engine repositories under `engines/` are treated as read-only by Fitz. Installation and upstream Git updates remain independent of the app. Generated environments, model payloads, configuration, and mutable runtime output do not live inside an engine checkout.
+`FITZ_LLM_ROOT` is the only supported registry-location override. Fitz derives `engines/` and `models/` from it as one unit and refuses to start when the registry is inside the Fitz Harness application tree. Engine placement is infrastructure configuration, not a mutable application setting.
+
+Engine repositories under `engines/` are treated as read-only by Fitz. Installation and upstream Git updates remain independent of the app. Engine-specific environments and libraries live under their engine directory. Model payloads, shared configuration, and logs remain outside engine checkouts.
 
 ## Engine registration
 
@@ -35,6 +36,10 @@ The Playbooks workspace discovers immediate children beneath `engines/`. Discove
 Onboarding has four explicit phases: provision an engine into the external registry, verify its executable and payloads, register its launch metadata, and reconcile runnable recipes. Specialized provisioners may automate the first phase, but adapters never own engine source or model payloads.
 
 Specialized reconcilers may materialize recipes from registration JSON—for example vLLM registrations under `models/vllm/` and GGUF registrations beneath `models/gguf/`. A registration describes a runnable recipe; it does not assign a route. Missing payloads dematerialize the recipe instead of leaving an unusable route behind.
+
+FreeToken registrations use engine: "freetoken" and format: "ftw-nvfp4". The inference-linux runtime id is accepted only for the canonical wsl-inference root-owned installation beneath /llm. Conflicting declarations for an external runtime are ignored rather than resolved by file ordering.
+
+FreeToken registrations may set recipe.serving.pinBudgetGb to a positive number of GiB. Fitz passes it as FREETOKEN_PIN_BUDGET_GB to the managed WSL process; omission retains FreeToken's default. This is a measured machine setting, not a universal WSL limit. This PC's Qwen3.8 registration uses 64 with moeStrategy: "offload", matching the tested 128K configuration. Fitz invokes the registered ft executable directly, so environment settings in separate shell launchers do not apply.
 
 ## Common local policy
 
@@ -68,6 +73,7 @@ Credentials are stored by the desktop using Electron safe storage and are regist
 - **NInfer**: managed local text engine optimized for its supported model set.
 - **llama.cpp**: managed local GGUF text/VLM server.
 - **vLLM**: managed local Linux text server materialized from strict registration JSON.
+- **FreeToken**: managed OpenAI-compatible FTW/NVFP4 server, including explicit external-WSL registrations for large existing payloads.
 - **OpenAI-compatible**: remote text endpoints used for consumer-owned Smart/Fast roles.
 - **ComfyUI and media providers**: local or remote media engines using the shared job pipeline.
 - **Fake test support**: deterministic in-process text and media doubles used by tests and `dev:fake`; these are not installable engine packages.
