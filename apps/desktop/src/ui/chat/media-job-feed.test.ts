@@ -40,6 +40,16 @@ function setup() {
 beforeEach(() => document.body.replaceChildren());
 
 describe("MediaJobFeed", () => {
+  it("shows engine preparation before media submission changes the queued status", () => {
+    const { feed, messages } = setup();
+    feed.render({ id: "job-loading", modality: "image", status: "queued", startupSteps: [
+      { id: "weights-0", label: "Loading model weights", status: "running" },
+    ] });
+    expect(messages.querySelector(".progress-card-copy small")?.textContent).toBe("Loading model weights");
+    expect(messages.querySelector('[data-step-id="weights-0"]')?.getAttribute("data-status")).toBe("running");
+    expect(messages.querySelector(".progress-card-progress")).not.toBeNull();
+  });
+
   it("restores media results beside their prompts rather than below every prompt", () => {
     const { feed, messages } = setup();
     const prompt = (id: string, createdAt: string) => {
@@ -108,7 +118,7 @@ describe("MediaJobFeed", () => {
     const row = messages.querySelector<HTMLElement>(".media-result-message .media-job-notice.failed")!;
     expect(row).not.toBeNull();
     expect(row.classList.contains("media-card")).toBe(true);
-    expect(row.querySelector(".media-job-actions .media-job-open")?.textContent).toBe("Retry");
+    expect(row.querySelector(".progress-card-actions .media-job-open")?.textContent).toBe("Retry");
     expect(row.querySelector(".media-job-specification")).not.toBeNull();
     expect([...row.querySelectorAll(":scope > .media-job-specification > .media-job-section")].map((section) => section.className)).toEqual([
       "media-job-section media-job-settings",
@@ -162,7 +172,7 @@ describe("MediaJobFeed", () => {
     for (const [modality, artifactId, name] of media) {
       feed.render({ id: `job-${modality}`, modality, status: "completed" }, undefined, { id: artifactId, name });
       const card = messages.querySelector<HTMLElement>(`[data-media-job-id='job-${modality}']`)!;
-      const download = [...card.querySelectorAll<HTMLButtonElement>(".media-job-actions .media-job-open")]
+      const download = [...card.querySelectorAll<HTMLButtonElement>(".progress-card-actions .media-job-open")]
         .find((button) => button.textContent === "Download")!;
       expect(download).not.toBeNull();
       expect(download.getAttribute("aria-label")).toBe(`Download ${modality}`);

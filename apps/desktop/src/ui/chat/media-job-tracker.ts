@@ -1,4 +1,4 @@
-import { isTerminalMediaJobStatus } from "@fitz/protocol";
+import { isTerminalMediaJobStatus, type EngineStartupStep } from "@fitz/protocol";
 
 type Json = Record<string, any>;
 
@@ -11,6 +11,7 @@ export interface MediaJobSummary extends Json {
   errorCode?: string;
   /** 0..1 diffusion progress reported by the engine (persisted on the job). */
   progress?: number;
+  startupSteps?: EngineStartupStep[];
 }
 
 export interface MediaJobTrackerOptions {
@@ -31,7 +32,7 @@ export interface MediaJobTrackerOptions {
 export class MediaJobTracker {
   readonly #options: MediaJobTrackerOptions;
   readonly #watched = new Map<string, number>();
-  readonly #state = new Map<string, { status: string; progress?: number }>();
+  readonly #state = new Map<string, { status: string; progress?: number; startupKey?: string }>();
   readonly #activeOrder: string[] = [];
   #generation = 0;
 
@@ -98,6 +99,13 @@ export class MediaJobTracker {
             if (generation === this.#generation) await this.#options.onTerminal(job, failure);
             return;
           }
+          if (["queued", "started"].includes(job.status) && job.progress === undefined && typeof job.execution?.recipeId === "string") {
+            try {
+              const health = await this.#options.api("/health");
+              if (generation !== this.#generation) return;
+              if (health.engine?.startupRecipeId === job.execution.recipeId) job.startupSteps = health.engine.startupSteps;
+            } catch { /* The job endpoint remains the authority for failures. */ }
+          }
           this.#observe(job);
         } catch (error) {
           failures += 1;
@@ -121,9 +129,10 @@ export class MediaJobTracker {
     const status = String(job.status);
     const progress = typeof job.progress === "number" ? job.progress : undefined;
     const previous = this.#state.get(job.id);
-    const changed = !previous || status !== previous.status
+    const startupKey = JSON.stringify(job.startupSteps ?? []);
+    const changed = !previous || status !== previous.status || startupKey !== previous.startupKey
       || (progress !== undefined && (previous.progress === undefined || Math.abs(progress - previous.progress) >= 0.01));
-    const next: { status: string; progress?: number } = { status };
+    const next: { status: string; progress?: number; startupKey: string } = { status, startupKey };
     if (progress !== undefined) next.progress = progress;
     this.#state.set(job.id, next);
     if (changed) this.#options.onProgress?.(job);

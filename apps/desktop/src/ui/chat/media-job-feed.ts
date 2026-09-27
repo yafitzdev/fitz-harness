@@ -1,6 +1,5 @@
 import { isTerminalMediaJobStatus, type MediaGenerationReference, type MediaModality, type MediaPromptProposal, type MediaPromptProvenance } from "@fitz/protocol";
-import { svgIcon } from "../primitives/dom.js";
-import { updateProgressCard } from "../primitives/progress-card.js";
+import { renderProgressCard, setProgressCardExpanded } from "../primitives/progress-card.js";
 import type { ActionFeedback } from "../primitives/action-status.js";
 import type { MediaJobSummary } from "./media-job-tracker.js";
 import { scrollToLatestIfFollowing } from "./conversation-scroll.js";
@@ -49,6 +48,8 @@ export class MediaJobFeed {
   }
 
   render(job: MediaJobSummary, failure?: string, artifact?: Json): void {
+    const previousSteps = this.#jobsById.get(job.id)?.startupSteps;
+    if (!job.startupSteps && previousSteps) job = { ...job, startupSteps: previousSteps };
     const { messages } = this.#options;
     if (messages.querySelector(".landing, .new-chat-landing")) messages.replaceChildren();
     const completed = job.status === "completed";
@@ -60,80 +61,45 @@ export class MediaJobFeed {
     if (!row) {
       row = createMediaCard("media-job-notice");
       row.dataset.mediaJobId = job.id;
-      row.tabIndex = 0;
-      row.setAttribute("role", "button");
-      row.setAttribute("aria-expanded", "false");
-      row.addEventListener("click", (event) => {
-        if ((event.target as Element).closest("button, input, textarea, select, label, form")) return;
-        this.#toggleDetails(row!);
-      });
-      row.addEventListener("keydown", (event) => {
-        if (event.key !== "Enter" && event.key !== " ") return;
-        if ((event.target as Element).closest("button, input, textarea, select, label, form")) return;
-        event.preventDefault();
-        this.#toggleDetails(row!);
-      });
       this.#rows.set(job.id, row);
       // Media jobs are durable chat messages, not agent-work details. Keep
       // the creation card visible in the normal conversation while the model
       // and media queue run in the background.
       insertMediaCard(messages, row, job.enqueuedAt);
     }
-    const wasOpen = row.classList.contains("open");
-    row.className = `message progress-card media-card media-job-notice ${job.status}${wasOpen ? " open" : ""}`;
-    row.setAttribute("aria-expanded", String(wasOpen));
-    const previousProgress = row.querySelector<HTMLElement>(".media-job-progress");
-    row.replaceChildren();
-
-    const icon = document.createElement("span");
-    icon.className = "media-job-icon";
-    icon.append(svgIcon(job.status === "completed"
-      ? '<path d="m4 10 4 4 8-9"></path>'
-      : job.status === "failed" || job.status === "interrupted"
-        ? '<path d="m5 5 10 10M15 5 5 15"></path>'
-        : '<circle cx="10" cy="10" r="7"></circle>'));
-    const copy = document.createElement("span");
-    copy.className = "media-job-copy";
-    const title = document.createElement("strong");
-    title.textContent = presentation.title;
-    const detail = document.createElement("small");
+    for (const status of ["queued", "started", "progressing", "completed", "failed", "cancelled", "interrupted"]) row.classList.toggle(status, job.status === status);
     const displayProgress = typeof job.progress === "number" && Number.isFinite(job.progress)
-      ? Math.round(Math.min(1, Math.max(0, job.progress)) * 100)
-      : undefined;
-    if (!this.#terminal(job.status) && displayProgress !== undefined) {
-      detail.textContent = `Generating… ${displayProgress}%`;
-    } else {
-      detail.textContent = presentation.detail;
-    }
-    copy.append(title, detail);
-    row.append(icon, copy);
-
-    const chevron = document.createElement("span");
-    chevron.className = "media-job-chevron";
-    chevron.append(svgIcon('<path d="m8 5.5 4.5 4.5L8 14.5"></path>'));
-    row.append(chevron);
-
-    const actions = document.createElement("span");
-    actions.className = "media-job-actions";
+      ? Math.round(Math.min(1, Math.max(0, job.progress)) * 100) : undefined;
+    const actions: HTMLElement[] = [];
     if (artifact) {
-      actions.append(this.#action("Open", () => this.#options.openArtifact(artifact)));
-      if (artifact.id && this.#options.downloadArtifact) actions.append(this.#action("Download", (button) => this.#download(artifact, button), `Download ${job.modality}`));
-    }
-    else if (["failed", "cancelled", "interrupted"].includes(job.status)) actions.append(this.#action("Retry", (button) => this.#retry(job, button)));
-    row.append(actions);
-
-    // The same progress indicator is used for model startup. A queued or
-    // preparing job remains indeterminate until the provider reports progress.
-    if (!this.#terminal(job.status)) {
-      if (previousProgress) row.append(previousProgress);
-      const bar = updateProgressCard(row, { label: job.status === "started" && displayProgress === undefined ? "Preparing model" : "Generating media", fraction: job.progress });
-      bar.classList.add("media-job-progress");
-    }
-
-    const imageActions = completed && job.modality === "image" && Boolean(artifact?.id);
-    const specification = this.#specification(job, imageActions);
-    specification.hidden = !wasOpen;
-    row.append(specification);
+      actions.push(this.#action("Open", () => this.#options.openArtifact(artifact)));
+      if (artifact.id && this.#options.downloadArtifact) actions.push(this.#action("Download", (button) => this.#download(artifact, button), `Download ${job.modality}`));
+    } else if (["failed", "cancelled", "interrupted"].includes(job.status)) actions.push(this.#action("Retry", (button) => this.#retry(job, button)));
+    const terminal = this.#terminal(job.status);
+    const generating = displayProgress !== undefined || completed;
+    const startupSteps = (job.startupSteps ?? []).map((step) => ({ ...step,
+      status: step.status === "running" ? generating ? "completed" as const : terminal ? "failed" as const : step.status : step.status,
+    }));
+    renderProgressCard(row, {
+      title: presentation.title,
+      detail: failure ?? (artifact ? presentation.detail : terminal ? presentation.detail
+        : displayProgress !== undefined ? `Generating… ${displayProgress}%`
+          : startupSteps.findLast((step) => step.status === "running")?.label ?? (job.status === "queued" ? "Waiting for execution" : "Preparing model")),
+      status: completed ? "completed" : job.status === "cancelled" ? "cancelled" : terminal ? "failed" : job.status === "queued" ? "queued" : "running",
+      fraction: job.progress,
+      actions,
+      steps: [
+        { id: "accepted", label: "Request received", status: "completed" },
+        { id: "queue", label: "Waiting for execution", status: job.status === "queued" ? "running" : "completed" },
+        ...startupSteps,
+        ...(!startupSteps.length ? [{ id: "model", label: "Preparing model", status: generating ? "completed" as const : job.status === "queued" ? "pending" as const : terminal ? "failed" as const : "running" as const }] : []),
+        { id: "generation", label: "Generating media", status: completed ? "completed" : terminal ? "failed" : generating ? "running" : "pending" },
+        { id: "result", label: "Saving result", status: completed ? "completed" : "pending" },
+      ],
+      content: this.#specification(job, completed && job.modality === "image" && Boolean(artifact?.id)),
+      onExpand: () => this.#revealRow(row!),
+    });
+    row.querySelector(".progress-card-progress")?.classList.add("media-job-progress");
 
     if (this.#terminal(job.status) && !row.closest(".media-result-message")) {
       const parent = row.parentElement;
@@ -198,20 +164,8 @@ export class MediaJobFeed {
 
   #capitalized(value: string): string { return `${value[0]?.toUpperCase() ?? ""}${value.slice(1)}`; }
 
-  #toggleDetails(row: HTMLElement): void {
-    const details = row.querySelector<HTMLElement>(":scope > .media-job-specification");
-    if (!details) return;
-    const open = details.hasAttribute("hidden");
-    this.#setDetailsOpen(row, open, true);
-  }
-
   #setDetailsOpen(row: HTMLElement, open: boolean, reveal: boolean): void {
-    const details = row.querySelector<HTMLElement>(":scope > .media-job-specification");
-    if (!details) return;
-    details.hidden = !open;
-    row.classList.toggle("open", open);
-    row.setAttribute("aria-expanded", String(open));
-    if (open && reveal) this.#revealRow(row);
+    setProgressCardExpanded(row, open, reveal);
   }
 
   /** After expanding a card, scroll the chat so the card's bottom edge is

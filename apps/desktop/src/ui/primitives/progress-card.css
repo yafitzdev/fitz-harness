@@ -1,2 +1,27 @@
 .progress-card { border: 1px solid var(--border-soft); border-radius: var(--radius-lg); background: var(--tint-2); color: var(--muted); }
 .progress-card-progress { position: absolute; left: 0; right: 0; bottom: 0; }
+.progress-card-view { display: grid; grid-template-columns: 26px minmax(0, 1fr) 18px auto; align-items: center; gap: 9px; min-height: 52px; padding: 8px 10px; cursor: pointer; position: relative; overflow: hidden; }
+.progress-card-view:focus-visible { outline: 1px solid var(--focus); outline-offset: 2px; }
+.progress-card-icon { width: 24px; height: 24px; display: grid; place-items: center; border-radius: 50%; background: var(--tint-5); color: var(--subtle); }
+.progress-card-icon svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
+.progress-card-view[data-progress-status="running"] .progress-card-icon svg, .progress-card-view[data-progress-status="queued"] .progress-card-icon svg { animation: progress-card-spin 900ms linear infinite; transform-origin: center; stroke-dasharray: 30 14; }
+@keyframes progress-card-spin { to { transform: rotate(1turn); } }
+.progress-card-copy { min-width: 0; display: grid; gap: 2px; }
+.progress-card-copy strong, .progress-card-copy small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.progress-card-copy strong { color: var(--text); font-size: 13px; font-weight: 550; }
+.progress-card-copy small { color: var(--subtle); font-size: 11px; }
+.progress-card-chevron { width: 18px; height: 18px; display: grid; place-items: center; color: var(--subtle); transition: transform 120ms ease; }
+.progress-card-chevron svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
+.progress-card-view.open > .progress-card-chevron { transform: rotate(90deg); }
+.progress-card-actions { min-width: 0; display: flex; justify-content: flex-end; gap: 6px; }
+.progress-card-details { grid-column: 1 / -1; min-width: 0; }
+.progress-card-details[hidden] { display: none; }
+.progress-card-steps { list-style: none; margin: 4px 0 4px 35px; padding: 9px 0 0; border-top: 1px solid var(--border-soft); cursor: default; }
+.progress-card-steps li { display: grid; grid-template-columns: 16px minmax(0, 1fr); gap: 4px 7px; padding: 4px 0; font-size: 12px; color: var(--subtle); }
+.progress-card-steps li small { grid-column: 2; font-size: 11px; overflow-wrap: anywhere; }
+.progress-card-steps li[data-depth="1"] { margin-left: 23px; }
+.progress-card-steps li[data-status="running"] { color: var(--text); }
+.progress-card-steps li[data-status="pending"] { opacity: .55; }
+.progress-card-view[data-progress-status="failed"] { border-color: var(--status-danger); background: var(--status-danger-tint); }
+.progress-card-view[data-progress-status="failed"] > .progress-card-icon, .progress-card-steps li[data-status="failed"] { color: var(--status-danger); }
+@media (prefers-reduced-motion: reduce) { .progress-card-view[data-progress-status] .progress-card-icon svg { animation: none; } }

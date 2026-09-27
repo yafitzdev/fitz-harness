@@ -6,6 +6,24 @@ import { MediaJobTracker, mediaJobIdFromToolResult } from "./media-job-tracker.j
 afterEach(() => vi.useRealTimers());
 
 describe("MediaJobTracker", () => {
+  it("reports model preparation while the durable job is still queued, only for its recipe", async () => {
+    vi.useFakeTimers();
+    const onProgress = vi.fn();
+    let recipeId = "other-model";
+    const steps = [{ id: "weights-0", label: "Loading model weights", status: "running" }];
+    const api = vi.fn(async (path: string) => path === "/health"
+      ? { engine: { startupRecipeId: recipeId, startupSteps: steps } }
+      : { data: { id: "job-1", modality: "image", status: "queued", execution: { recipeId: "image-model" } } });
+    const tracker = new MediaJobTracker({ api, onProgress, onTerminal: vi.fn(), pollIntervalMs: 10 });
+    tracker.watch("job-1");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(onProgress.mock.lastCall?.[0].startupSteps).toBeUndefined();
+    recipeId = "image-model";
+    await vi.advanceTimersByTimeAsync(10);
+    expect(onProgress).toHaveBeenLastCalledWith(expect.objectContaining({ status: "queued", startupSteps: steps }));
+    tracker.reset();
+  });
+
   it("extracts only media job tool metadata", () => {
     expect(mediaJobIdFromToolResult({ content: [], details: { mediaJobId: "job-1", status: "queued" } })).toBe("job-1");
     expect(mediaJobIdFromToolResult({ content: [{ type: "text", text: "ordinary result" }] })).toBeUndefined();
