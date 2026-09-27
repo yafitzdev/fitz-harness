@@ -286,7 +286,7 @@ export class ActivityTimeline {
     if (status) status.textContent = decision === "approved" ? "Approved" : "Denied";
   }
 
-  appendRun(text: string, runId?: string): HTMLElement {
+  appendRun(text: string, runId?: string, createdAt?: string): HTMLElement {
     const existing = runId ? this.#startupsByRun.get(runId) : undefined;
     if (existing && this.#options.messages.contains(existing)) return existing;
     const value = createProgressCard("run-startup-card");
@@ -297,7 +297,7 @@ export class ActivityTimeline {
     const startup = new StartupTimeline(value);
     this.#startups.set(value, startup);
     startup.label(text);
-    this.appendWork(value, undefined, { level: 0, ordinal: 0 });
+    this.appendWork(value, createdAt, { level: 0, ordinal: 0 });
     this.#setWorkStatus("Preparing response");
     return value;
   }

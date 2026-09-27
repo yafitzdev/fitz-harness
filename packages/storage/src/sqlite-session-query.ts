@@ -106,7 +106,7 @@ export class SqliteSessionQueryService implements SessionQueryService {
         kind: "startup",
         role: "system",
         content: { ...latest.data, runId, eventSequence: latest.sequence, status },
-        createdAt: updates[0]?.timestamp ?? run?.createdAt ?? anchor.createdAt,
+        createdAt: run?.createdAt ?? updates[0]?.timestamp ?? anchor.createdAt,
       };
       insertions.set(index, [...(insertions.get(index) ?? []), projected]);
     }

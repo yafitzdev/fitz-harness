@@ -16,7 +16,7 @@ export interface TranscriptActivity {
   appendReasoningDelta(row: HTMLElement, text: string): void;
   completeReasoning(row: HTMLElement): void;
   appendContext(label?: string, createdAt?: string): HTMLElement;
-  appendRun?(label: string, runId?: string): HTMLElement;
+  appendRun?(label: string, runId?: string, createdAt?: string): HTMLElement;
   setStartup?(activity: HTMLElement, update: StartupUpdate): void;
   finishStartup?(activity: HTMLElement, status: "completed" | "failed" | "cancelled", detail?: string): void;
 }
@@ -212,7 +212,7 @@ export class ConversationTranscript {
     if (entry.kind === "startup") {
       if (!this.#options.activity.appendRun) return;
       const runId = typeof entry.content?.runId === "string" ? entry.content.runId : undefined;
-      const row = this.#options.activity.appendRun("Preparing response", runId);
+      const row = this.#options.activity.appendRun("Preparing response", runId, entry.createdAt);
       const phase = entry.content?.phase === "prompt" || entry.content?.phase === "first-token" ? entry.content.phase : "engine";
       this.#options.activity.setStartup?.(row, {
         phase,

@@ -1,5 +1,6 @@
 // @vitest-environment happy-dom
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { ActivityTimeline } from "./activity-timeline.js";
 import { ConversationTranscript } from "./conversation-transcript.js";
 
 beforeEach(() => document.body.replaceChildren());
@@ -19,10 +20,29 @@ describe("ConversationTranscript", () => {
       steps: [{ id: "ready", label: "Model ready", status: "completed" }],
     } }]);
 
-    expect(activity.appendRun).toHaveBeenCalledWith("Preparing response", "run-1");
+    expect(activity.appendRun).toHaveBeenCalledWith("Preparing response", "run-1", "2026-09-27T00:00:00.000Z");
     expect(activity.setStartup).toHaveBeenCalledWith(card, expect.objectContaining({ phase: "first-token", steps: [expect.objectContaining({ id: "ready" })] }));
     expect(activity.finishStartup).toHaveBeenCalledWith(card, "completed", undefined);
     expect(view.eventSequenceForRun("run-1")).toBe(8);
+  });
+
+  it("restores the persisted work duration instead of restarting it at zero", () => {
+    const messages = document.createElement("main");
+    const activity = new ActivityTimeline({ messages, inspectResource: vi.fn(), decideApproval: vi.fn(async () => "approved" as const), showStatus: vi.fn() });
+    const view = new ConversationTranscript({
+      messages,
+      activity,
+      appendMessage: vi.fn(() => document.createElement("div")),
+      appendCommentary: vi.fn(),
+      rebuildHistory: vi.fn(),
+    });
+    view.restore([
+      { sequence: 1, kind: "message", role: "user", createdAt: "2026-09-27T10:00:00.000Z", content: { text: "work" } },
+      { sequence: 2, kind: "startup", role: "system", createdAt: "2026-09-27T10:00:01.000Z", content: { runId: "run-duration", eventSequence: 2, status: "completed", phase: "first-token", steps: [] } },
+      { sequence: 3, kind: "reasoning", role: "assistant", createdAt: "2026-09-27T10:00:03.000Z", content: { runId: "run-duration", eventSequence: 3, text: "thinking" } },
+      { sequence: 4, kind: "message", role: "assistant", createdAt: "2026-09-27T10:00:06.000Z", content: { runId: "run-duration", eventSequence: 4, phase: "final", text: "done" } },
+    ]);
+    expect(messages.querySelector(".work-summary-label")?.textContent).toBe("Worked for 5s");
   });
 
   it("passes a persisted typed document through when replaying an assistant message", () => {
