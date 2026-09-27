@@ -1428,8 +1428,8 @@ describe("Fitz host", () => {
     expect(replay.json().events.map((event: { type: string }) => event.type)).toEqual(["run.created", "run.queue.updated", "run.queue.updated", "run.started", "assistant.delta", "tool.started", "tool.completed", "assistant.delta", "assistant.completed", "run.completed"]);
     expect(replay.json().events.find((event: { type: string }) => event.type === "tool.started").data.input).toEqual({ path: "README.md" });
     const transcript = runtime.store.transcriptAfter(session.json().data.id, 0);
-    expect(transcript.map((entry) => [entry.kind, entry.content.phase ?? entry.content.toolName])).toEqual([
-      ["message", undefined], ["startup", "engine"], ["message", "commentary"], ["tool-call", "read"], ["tool-result", "read"], ["message", "final"],
+    expect(transcript.map((entry) => [entry.kind, entry.content.startup?.phase ?? entry.content.phase ?? entry.content.toolName])).toEqual([
+      ["message", undefined], ["startup", "first-token"], ["message", "commentary"], ["tool-call", "read"], ["tool-result", "read"], ["message", "final"],
     ]);
     expect(transcript.find((entry) => entry.kind === "tool-call")?.content.input).toEqual({ path: "README.md" });
     expect(transcript.find((entry) => entry.kind === "tool-result")?.content.result).toBe("ok");

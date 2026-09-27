@@ -34,6 +34,17 @@ describe("ActivityTimeline", () => {
     expect(messages.querySelectorAll(".run-startup-card")).toHaveLength(1);
   });
 
+  it("rehydrates tool and approval identity without reading state back from the DOM", () => {
+    const { timeline } = setup();
+    const input = { path: "README.md" };
+    const tool = timeline.appendTool("read", input, "tool-1", true, "2026-09-27T10:00:00.000Z");
+    const approval = timeline.appendApproval({ id: "approval-1", toolName: "write", request: { path: "README.md" }, status: "pending" });
+
+    expect(timeline.findTool("tool-1")).toEqual({ row: tool, toolName: "read", input });
+    expect(timeline.findApproval("approval-1")).toBe(approval);
+    expect(timeline.appendApproval({ id: "approval-1", toolName: "write", request: {}, status: "pending" })).toBe(approval);
+  });
+
   it("renders media approvals as editable typed fields and submits a safe request", async () => {
     const messages = document.createElement("main");
     const decideApproval = vi.fn(async () => "approved" as const);

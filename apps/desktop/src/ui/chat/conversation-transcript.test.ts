@@ -38,11 +38,15 @@ describe("ConversationTranscript", () => {
     });
     view.restore([
       { sequence: 1, kind: "message", role: "user", createdAt: "2026-09-27T10:00:00.000Z", content: { text: "work" } },
-      { sequence: 2, kind: "startup", role: "system", createdAt: "2026-09-27T10:00:01.000Z", content: { runId: "run-duration", eventSequence: 2, status: "completed", phase: "first-token", steps: [] } },
+      { sequence: 2, kind: "startup", role: "system", createdAt: "2026-09-27T10:00:01.000Z", content: {
+        version: 1, runId: "run-duration", startedAt: "2026-09-27T10:00:01.000Z", updatedAt: "2026-09-27T10:00:05.000Z",
+        completedAt: "2026-09-27T10:00:05.000Z", eventSequence: 4, status: "completed",
+        startup: { status: "completed", phase: "first-token", steps: [], detail: "First token received" },
+      } },
       { sequence: 3, kind: "reasoning", role: "assistant", createdAt: "2026-09-27T10:00:03.000Z", content: { runId: "run-duration", eventSequence: 3, text: "thinking" } },
       { sequence: 4, kind: "message", role: "assistant", createdAt: "2026-09-27T10:00:06.000Z", content: { runId: "run-duration", eventSequence: 4, phase: "final", text: "done" } },
     ]);
-    expect(messages.querySelector(".work-summary-label")?.textContent).toBe("Worked for 5s");
+    expect(messages.querySelector(".work-summary-label")?.textContent).toBe("Worked for 4s");
   });
 
   it("passes a persisted typed document through when replaying an assistant message", () => {

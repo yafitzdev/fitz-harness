@@ -39,7 +39,7 @@ describe("AgentRunCoordinator", () => {
     await waitFor(() => runtime.starts.includes("load"));
 
     const initial = store.transcriptAfter("startup-session", 0).find((entry) => entry.kind === "startup")!;
-    expect(initial.content).toEqual(expect.objectContaining({ runId: run.id, eventSequence: 0, status: "running" }));
+    expect(initial.content).toEqual(expect.objectContaining({ runId: run.id, status: "running", startup: expect.objectContaining({ status: "running", phase: "engine" }) }));
     coordinator.recordStartupProgress({
       sequence: 1, protocolVersion: "1", timestamp: now, type: "request.startup.updated",
       data: { requestId: "request-startup", runId: run.id, phase: "engine", steps: [{ id: "weights-0", label: "Loading model", status: "running" }] },
@@ -51,10 +51,14 @@ describe("AgentRunCoordinator", () => {
 
     const afterFirstToken = store.transcriptAfter("startup-session", 0).filter((entry) => entry.kind === "startup");
     expect(afterFirstToken).toHaveLength(1);
-    expect(afterFirstToken[0]).toEqual(expect.objectContaining({ sequence: initial.sequence, content: expect.objectContaining({ status: "completed", phase: "first-token" }) }));
+    expect(afterFirstToken[0]).toEqual(expect.objectContaining({ sequence: initial.sequence, content: expect.objectContaining({ startup: expect.objectContaining({ status: "completed", phase: "first-token" }) }) }));
     runtime.release("load");
     await waitFor(() => coordinator.get(run.id)?.status === "completed");
-    expect(store.getTranscriptEntry(initial.id)?.content.status).toBe("completed");
+    expect(store.getTranscriptEntry(initial.id)?.content).toEqual(expect.objectContaining({
+      status: "completed",
+      completedAt: expect.any(String),
+      startup: expect.objectContaining({ status: "completed", phase: "first-token" }),
+    }));
     store.close();
   });
 

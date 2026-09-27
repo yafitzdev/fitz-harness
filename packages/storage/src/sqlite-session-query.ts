@@ -8,6 +8,7 @@ import type {
   SessionQuerySnapshot,
   TranscriptEntryRecord,
 } from "@fitz/protocol";
+import { advanceConversationRunState, conversationRunState, initialConversationRunState } from "@fitz/protocol";
 import type { ArtifactRepository } from "./artifact-repository.js";
 import type { SqliteStore } from "./sqlite-store.js";
 
@@ -80,37 +81,57 @@ export class SqliteSessionQueryService implements SessionQueryService {
    * existing chats restore the same card without rewriting transcript
    * sequence numbers or compaction boundaries. */
   private withLegacyStartupEntries(entries: TranscriptEntryRecord[]): TranscriptEntryRecord[] {
-    const represented = new Set(entries
+    const normalized = entries.map((entry) => {
+      if (entry.kind !== "startup" || conversationRunState(entry.content)) return entry;
+      const runId = typeof entry.content.runId === "string" ? entry.content.runId : undefined;
+      const state = runId ? this.projectedRunState(runId, entry) : undefined;
+      return state ? { ...entry, content: { ...state }, createdAt: state.startedAt } : entry;
+    });
+    const represented = new Set(normalized
       .filter((entry) => entry.kind === "startup" && typeof entry.content.runId === "string")
       .map((entry) => String(entry.content.runId)));
     const firstByRun = new Map<string, number>();
-    entries.forEach((entry, index) => {
+    normalized.forEach((entry, index) => {
       const runId = typeof entry.content.runId === "string" ? entry.content.runId : undefined;
       if (runId && !firstByRun.has(runId)) firstByRun.set(runId, index);
     });
     const insertions = new Map<number, TranscriptEntryRecord[]>();
     for (const [runId, index] of firstByRun) {
       if (represented.has(runId)) continue;
-      const events = this.store.agentEventsAfter(runId, 0, 1_000);
-      const updates = events.filter((event) => event.type === "model.startup.updated");
-      const latest = updates.find((event) => event.data.phase === "first-token") ?? updates.at(-1);
-      if (!latest) continue;
-      const run = this.store.getAgentRun(runId);
-      const terminal = run?.status === "cancelled" ? "cancelled" : run && ["failed", "interrupted"].includes(run.status) ? "failed" : undefined;
-      const status = latest.data.phase === "first-token" ? "completed" : terminal ?? "running";
-      const anchor = entries[index]!;
+      const anchor = normalized[index]!;
+      const state = this.projectedRunState(runId, anchor);
+      if (!state) continue;
       const projected: TranscriptEntryRecord = {
         id: `legacy-agent-run:${runId}:startup`,
         sessionId: anchor.sessionId,
         sequence: anchor.sequence,
         kind: "startup",
         role: "system",
-        content: { ...latest.data, runId, eventSequence: latest.sequence, status },
-        createdAt: run?.createdAt ?? updates[0]?.timestamp ?? anchor.createdAt,
+        content: { ...state },
+        createdAt: state.startedAt,
       };
       insertions.set(index, [...(insertions.get(index) ?? []), projected]);
     }
-    return entries.flatMap((entry, index) => [...(insertions.get(index) ?? []), entry]);
+    return normalized.flatMap((entry, index) => [...(insertions.get(index) ?? []), entry]);
+  }
+
+  private projectedRunState(runId: string, anchor: TranscriptEntryRecord) {
+    const events = this.store.agentEventsAfter(runId, 0, 1_000);
+    const firstStartup = events.find((event) => event.type === "model.startup.updated");
+    if (!firstStartup) return undefined;
+    const run = this.store.getAgentRun(runId);
+    let state = initialConversationRunState(runId, run?.createdAt ?? firstStartup.timestamp ?? anchor.createdAt);
+    for (const event of events) state = advanceConversationRunState(state, event);
+    if (run && !state.completedAt && (run.status === "completed" || run.status === "failed" || run.status === "cancelled" || run.status === "interrupted")) {
+      state = advanceConversationRunState(state, {
+        runId,
+        sequence: run.lastSequence,
+        timestamp: run.updatedAt,
+        type: `run.${run.status}`,
+        data: run.error ? { error: run.error } : {},
+      });
+    }
+    return state;
   }
 
   private pageFor(sessionId: string, section: SessionQuerySection, request: SessionQueryRequest, entries: TranscriptEntryRecord[], limit: number): SessionQueryPage {

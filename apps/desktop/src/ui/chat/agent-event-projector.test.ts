@@ -15,6 +15,8 @@ function setup(overrides: Partial<AgentEventProjectorOptions> = {}) {
   const activity: AgentRunActivity = {
     appendRun: vi.fn(() => activityRoot),
     setRun: vi.fn(),
+    setStartup: vi.fn(),
+    finishStartup: vi.fn(),
     appendContext: vi.fn(() => document.createElement("div")),
     markAssistantAsCommentary: vi.fn(),
     appendReasoning: vi.fn(() => reasoning),
@@ -56,6 +58,26 @@ function setup(overrides: Partial<AgentEventProjectorOptions> = {}) {
 }
 
 describe("AgentEventProjector", () => {
+  it("continues from the restored canonical lifecycle instead of reconstructing state from DOM", async () => {
+    const initialRunState = {
+      version: 1 as const,
+      runId: "run-1",
+      startedAt: "2026-09-27T10:00:00.000Z",
+      updatedAt: "2026-09-27T10:00:03.000Z",
+      eventSequence: 5,
+      status: "running" as const,
+      startup: { status: "completed" as const, phase: "first-token" as const, steps: [], detail: "First token received" },
+    };
+    const { projector, activity } = setup({ initialRunState });
+
+    await projector.apply({ sequence: 6, timestamp: "2026-09-27T10:00:04.000Z", type: "model.startup.updated", data: { phase: "engine", steps: [{ id: "stale", label: "Stale", status: "failed" }] } });
+    await projector.apply({ sequence: 10, timestamp: "2026-09-27T10:00:10.000Z", type: "run.completed", data: {} });
+
+    expect(activity.setStartup).not.toHaveBeenCalled();
+    expect(activity.finishStartup).not.toHaveBeenCalled();
+    expect(activity.finishWork).toHaveBeenCalledWith("2026-09-27T10:00:10.000Z");
+  });
+
   it("applies completed final usage from the terminal event", async () => {
     const onFinalUsage = vi.fn();
     const { projector } = setup({ onFinalUsage });

@@ -464,6 +464,7 @@ const agentRuns = new AgentRunController({
     const text = typeof entry?.content?.text === "string" ? entry.content.text : "";
     return text ? { text, ...(typeof entry?.createdAt === "string" ? { createdAt: entry.createdAt } : {}), ...(typeof entry?.content?.requestId === "string" ? { requestId: entry.content.requestId } : {}) } : undefined;
   },
+  runStateForRun: (runId) => conversationTranscript.runStateForRun(runId),
   appendSystem: appendSystemOrReconnect,
   appendChangeSummary: (files) => appendChangeSummary(files),
   registerGeneratedFile: (path, action) => inspectorPanel.registerGeneratedFile(path, action),

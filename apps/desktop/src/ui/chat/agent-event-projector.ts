@@ -1,6 +1,6 @@
 import { mediaJobIdFromToolResult } from "./media-job-tracker.js";
 import { scrollToLatestIfFollowing } from "./conversation-scroll.js";
-import type { EngineStartupProgress, RequestUsageRecord } from "@fitz/protocol";
+import { advanceConversationRunState, initialConversationRunState, type AgentEventType, type ConversationRunState, type EngineStartupProgress, type RequestUsageRecord } from "@fitz/protocol";
 import type { StartupUpdate } from "./startup-timeline.js";
 
 export type Json = Record<string, any>;
@@ -17,8 +17,10 @@ export interface AgentRunActivity {
   completeReasoning(row: HTMLElement): void;
   appendApproval(approval: Json): HTMLElement;
   resolveApproval(row: HTMLElement, decision: "approved" | "denied"): void;
+  findApproval?(approvalId: string): HTMLElement | undefined;
   appendTool(toolName: string, input: unknown, toolCallId: string, running: boolean, createdAt?: string): HTMLElement;
   completeTool(row: HTMLElement, toolName: string, input: unknown, result: unknown, isError: boolean, completedAt?: string): void;
+  findTool?(toolCallId: string): { row: HTMLElement; toolName: string; input: unknown } | undefined;
   finishWork(completedAt?: string): void;
 }
 
@@ -28,6 +30,7 @@ export interface AgentEventProjectorOptions {
   activityRoot: HTMLElement;
   messages: HTMLElement;
   activity: AgentRunActivity;
+  initialRunState?: ConversationRunState;
   appendAssistant: (runId: string, createdAt?: string, requestId?: string) => HTMLElement;
   appendAssistantDelta: (target: HTMLElement, delta: string) => void;
   replaceAssistant: (target: HTMLElement, text: string) => void;
@@ -68,33 +71,46 @@ export class AgentEventProjector {
   readonly #approvals = new Map<string, HTMLElement>();
   readonly #changedFiles = new Map<string, "edited" | "created">();
   #done = false;
-  #queued = true;
   #mediaHandedOff = false;
   #inlineUsageHandled = false;
-  #startupComplete = false;
+  #startupCompletionRendered = false;
   #startupReported = false;
+  #runState: ConversationRunState;
 
-  constructor(options: AgentEventProjectorOptions) { this.#options = options; }
+  constructor(options: AgentEventProjectorOptions) {
+    this.#options = options;
+    this.#runState = options.initialRunState?.runId === options.runId
+      ? options.initialRunState
+      : initialConversationRunState(options.runId, new Date(options.startedAt).toISOString());
+    this.#startupCompletionRendered = this.#runState.startup.status !== "running";
+    this.#startupReported = this.#runState.eventSequence > 0 || this.#runState.startup.steps.length > 0 || this.#runState.startup.phase !== "engine";
+  }
 
   get done(): boolean { return this.#done; }
-  get queued(): boolean { return this.#queued; }
+  get queued(): boolean { return this.#runState.status === "queued"; }
   get hasOpenOutput(): boolean { return Boolean(this.#assistant || this.#reasoning); }
   get mediaHandedOff(): boolean { return this.#mediaHandedOff; }
   get hasInlineUsage(): boolean { return this.#inlineUsageHandled; }
   get startupReported(): boolean { return this.#startupReported; }
-  get startupComplete(): boolean { return this.#startupComplete; }
+  get startupComplete(): boolean { return this.#runState.startup.status !== "running"; }
 
   async apply(event: Json): Promise<void> {
     if (this.#done || this.#options.isCurrent?.() === false) return;
+    const startupWasRunning = !this.startupComplete;
+    this.#advanceRunState(event);
     const data = event.data as Json | undefined;
-    if (event.type === "model.request.updated" && !this.#startupComplete) {
+    if (event.type === "model.request.updated" && !this.startupComplete) {
       this.#startupReported = true;
       if (data?.status === "queued") this.#options.activity.setRun(this.#options.activityRoot, `Queued for model execution · ${Math.max(1, Number(data.position ?? 1))}`, this.#options.startedAt);
     }
-    if (event.type === "model.startup.updated" && !this.#startupComplete) {
+    if (event.type === "model.startup.updated" && startupWasRunning) {
       this.#startupReported = true;
-      this.#options.activity.setStartup?.(this.#options.activityRoot, data as StartupUpdate);
-      if (data?.phase === "first-token") this.#finishStartup();
+      this.#options.activity.setStartup?.(this.#options.activityRoot, {
+        phase: this.#runState.startup.phase,
+        steps: this.#runState.startup.steps,
+        ...(this.#runState.startup.progress ? { progress: this.#runState.startup.progress } : {}),
+      });
+      if (this.#runState.startup.status === "completed") this.#finishStartup();
     }
     if (event.type === "run.queue.updated") this.#queueUpdated(data);
     if (event.type === "run.retry") this.#options.appendSystem(`Retry ${Number(data?.attempt ?? 2)}: ${String(data?.reason ?? "The request is being submitted again.")}`);
@@ -111,8 +127,7 @@ export class AgentEventProjector {
   }
 
   #queueUpdated(data: Json | undefined): void {
-    this.#queued = data?.status === "queued";
-    if (!this.#queued) return;
+    if (!this.queued) return;
     const position = Math.max(1, Number(data?.position ?? 1));
     this.#options.setStatus(`Queued ${position}`, "loading");
     this.#options.setEngineState("QUEUED");
@@ -120,7 +135,6 @@ export class AgentEventProjector {
   }
 
   #runStarted(): void {
-    this.#queued = false;
     this.#options.setStatus("Working", "active");
     this.#options.setEngineState("WORKING");
     if (!this.#startupReported) this.#options.activity.setRun(this.#options.activityRoot, "Working", this.#options.startedAt);
@@ -272,8 +286,8 @@ export class AgentEventProjector {
     }
     this.#options.setStatus(success ? "Ready" : event.type.slice(4), success ? "idle" : "error");
     this.#options.setEngineState(success || event.type === "run.cancelled" ? "READY" : event.type.slice(4).toUpperCase());
-    if (!this.#startupComplete) {
-      if (this.#options.activity.finishStartup) this.#options.activity.finishStartup(this.#options.activityRoot, event.type === "run.cancelled" ? "cancelled" : "failed", String(data?.error ?? "No token was returned"));
+    if (!this.#startupCompletionRendered) {
+      if (this.#options.activity.finishStartup) this.#options.activity.finishStartup(this.#options.activityRoot, this.#runState.startup.status === "cancelled" ? "cancelled" : "failed", this.#runState.startup.detail);
       else this.#options.activityRoot.remove();
     }
     if (!success && data?.error && event.type !== "run.cancelled") {
@@ -287,7 +301,7 @@ export class AgentEventProjector {
     if (success && this.#changedFiles.size > 0) {
       this.#options.appendChangeSummary([...this.#changedFiles.entries()].map(([path, action]) => ({ path, action })));
     }
-    if (!this.#mediaHandedOff) this.#options.activity.finishWork(typeof event.timestamp === "string" ? event.timestamp : undefined);
+    if (!this.#mediaHandedOff) this.#options.activity.finishWork(this.#runState.completedAt ?? (typeof event.timestamp === "string" ? event.timestamp : undefined));
     this.#options.clearPlan();
     if (!success || this.#mediaHandedOff) return;
 
@@ -323,10 +337,23 @@ export class AgentEventProjector {
   }
 
   #finishStartup(): void {
-    if (this.#startupComplete) return;
-    this.#startupComplete = true;
+    if (this.#startupCompletionRendered) return;
+    this.#startupCompletionRendered = true;
     if (this.#options.activity.finishStartup) this.#options.activity.finishStartup(this.#options.activityRoot, "completed");
     else this.#options.activityRoot.remove();
+  }
+
+  #advanceRunState(event: Json): void {
+    const type = String(event.type ?? "") as AgentEventType;
+    const sequence = Number(event.sequence);
+    const timestamp = typeof event.timestamp === "string" ? event.timestamp : this.#runState.updatedAt;
+    this.#runState = advanceConversationRunState(this.#runState, {
+      runId: this.#options.runId,
+      sequence: Number.isSafeInteger(sequence) ? sequence : this.#runState.eventSequence,
+      timestamp,
+      type,
+      data: event.data && typeof event.data === "object" ? event.data : {},
+    });
   }
 }
 

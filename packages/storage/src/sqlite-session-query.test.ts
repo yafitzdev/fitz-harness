@@ -19,7 +19,34 @@ describe("SqliteSessionQueryService", () => {
     expect(result?.transcript.map((entry) => entry.kind)).toEqual(["message", "startup", "reasoning"]);
     expect(result?.transcript[1]).toEqual(expect.objectContaining({
       id: "legacy-agent-run:legacy-run:startup",
-      content: expect.objectContaining({ runId: "legacy-run", eventSequence: 1, status: "completed", phase: "first-token" }),
+      content: expect.objectContaining({
+        runId: "legacy-run",
+        eventSequence: 2,
+        status: "completed",
+        completedAt: now,
+        startup: expect.objectContaining({ status: "completed", phase: "first-token" }),
+      }),
+    }));
+    store.close();
+  });
+
+  it("normalizes an older persisted startup payload into the canonical lifecycle shape", async () => {
+    const store = SqliteStore.memory();
+    const now = new Date(0).toISOString();
+    store.createSession({ id: "old-startup", title: "Old", status: "active", createdAt: now, updatedAt: now });
+    store.createAgentRun({ id: "old-run", sessionId: "old-startup", routeId: "default", status: "running", createdAt: now, updatedAt: now, lastSequence: 0 }, { model: "default", sessionId: "old-startup", messages: [{ role: "user", content: "load" }] });
+    store.appendTranscriptEntry({ id: "old-user", sessionId: "old-startup", kind: "message", role: "user", content: { text: "load" }, createdAt: now });
+    store.appendTranscriptEntry({ id: "old-card", sessionId: "old-startup", kind: "startup", role: "system", content: { runId: "old-run", eventSequence: 1, status: "completed", phase: "first-token", steps: [] }, createdAt: now });
+    store.appendTranscriptEntry({ id: "old-answer", sessionId: "old-startup", kind: "message", role: "assistant", content: { text: "done", runId: "old-run", eventSequence: 2 }, createdAt: now });
+    store.appendAgentEvent({ protocolVersion: "1", runId: "old-run", sequence: 1, timestamp: now, type: "model.startup.updated", data: { requestId: "request-1", runId: "old-run", phase: "first-token", steps: [] } });
+    store.appendAgentEvent({ protocolVersion: "1", runId: "old-run", sequence: 2, timestamp: now, type: "run.completed", data: {} });
+
+    const result = await new SqliteSessionQueryService(store).query({ sessionId: "old-startup", section: "transcript" });
+    const startup = result?.transcript.find((entry) => entry.kind === "startup");
+    expect(startup?.id).toBe("old-card");
+    expect(startup?.content).toEqual(expect.objectContaining({
+      version: 1, runId: "old-run", status: "completed", completedAt: now,
+      startup: expect.objectContaining({ status: "completed", phase: "first-token" }),
     }));
     store.close();
   });

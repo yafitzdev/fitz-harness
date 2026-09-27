@@ -56,6 +56,8 @@ export class ActivityTimeline {
   readonly #approvalRequests = new WeakMap<HTMLElement, Json>();
   readonly #startups = new WeakMap<HTMLElement, StartupTimeline>();
   readonly #startupsByRun = new Map<string, HTMLElement>();
+  readonly #toolsByCall = new Map<string, { row: HTMLElement; toolName: string; input: unknown }>();
+  readonly #approvalsById = new Map<string, HTMLElement>();
   #work: WorkSummary | undefined;
   #burst: ActivityBurst | undefined;
 
@@ -68,6 +70,8 @@ export class ActivityTimeline {
     this.#burst = undefined;
     this.#searchRoots.clear();
     this.#startupsByRun.clear();
+    this.#toolsByCall.clear();
+    this.#approvalsById.clear();
   }
 
   /** Renders restored history without letting it join or replace the live run's
@@ -149,6 +153,7 @@ export class ActivityTimeline {
     row.dataset.toolCallId = toolCallId;
     row.dataset.toolName = toolName;
     this.#toolStartedAt.set(row, this.#timestamp(createdAt));
+    this.#toolsByCall.set(toolCallId, { row, toolName, input });
     const summary = document.createElement("button");
     summary.type = "button";
     summary.className = "agent-activity-summary";
@@ -250,11 +255,15 @@ export class ActivityTimeline {
 
   appendApproval(approval: Json): HTMLElement {
     this.#burst = undefined;
+    const approvalId = String(approval.id ?? "");
+    const existing = approvalId ? this.#approvalsById.get(approvalId) : undefined;
+    if (existing && this.#options.messages.contains(existing)) return existing;
     const row = document.createElement("section");
     row.className = "message tool-approval";
     row.dataset.approvalId = String(approval.id ?? "");
     row.dataset.toolName = String(approval.toolName ?? "tool");
     this.#approvalRequests.set(row, { ...(approval.request ?? {}) });
+    if (approvalId) this.#approvalsById.set(approvalId, row);
     const heading = document.createElement("div");
     heading.className = "tool-approval-heading";
     heading.append(svgIcon(iconPathFor(String(approval.toolName ?? "tool"))), Object.assign(document.createElement("span"), { textContent: `Allow ${String(approval.toolName ?? "tool")}?` }));
@@ -285,6 +294,9 @@ export class ActivityTimeline {
     const status = row.querySelector<HTMLElement>(".tool-approval-status");
     if (status) status.textContent = decision === "approved" ? "Approved" : "Denied";
   }
+
+  findApproval(approvalId: string): HTMLElement | undefined { return this.#approvalsById.get(approvalId); }
+  findTool(toolCallId: string): { row: HTMLElement; toolName: string; input: unknown } | undefined { return this.#toolsByCall.get(toolCallId); }
 
   appendRun(text: string, runId?: string, createdAt?: string): HTMLElement {
     const existing = runId ? this.#startupsByRun.get(runId) : undefined;

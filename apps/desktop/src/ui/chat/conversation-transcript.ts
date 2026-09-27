@@ -1,7 +1,7 @@
 import { estimateTranscriptContext } from "../../context-estimate.js";
 import { TranscriptWindow } from "./transcript-window.js";
 import type { MessageAttachment, TranscriptMessageMetadata } from "./conversation-message-feed.js";
-import { chatContentDocument } from "@fitz/protocol";
+import { chatContentDocument, conversationRunState, type ConversationRunState } from "@fitz/protocol";
 import type { StartupUpdate } from "./startup-timeline.js";
 
 type Json = Record<string, any>;
@@ -38,6 +38,7 @@ export interface TranscriptPageState { hasEarlier?: boolean; estimatedContextTok
 export class ConversationTranscript {
   readonly #options: ConversationTranscriptOptions;
   readonly #runSequences = new Map<string, number>();
+  readonly #runStates = new Map<string, ConversationRunState>();
   readonly #window = new TranscriptWindow();
   #hasServerHistory = false;
   #estimatedContextTokens: number | undefined;
@@ -58,9 +59,11 @@ export class ConversationTranscript {
     this.#generation += 1;
     this.#loadingEarlierGeneration = undefined;
     this.#runSequences.clear();
+    this.#runStates.clear();
     this.#hasServerHistory = page.hasEarlier === true;
     this.#estimatedContextTokens = Number.isFinite(Number(page.estimatedContextTokens)) ? Number(page.estimatedContextTokens) : undefined;
     this.#recordSequences(entries);
+    this.#recordRunStates(entries);
     this.#render(this.#window.reset(entries));
     this.#rebuildHistory();
     return this.#estimatedContextTokens ?? estimateTranscriptContext(entries);
@@ -76,13 +79,16 @@ export class ConversationTranscript {
   }
 
   eventSequenceForRun(runId: string): number { return this.#runSequences.get(runId) ?? 0; }
+  runStateForRun(runId: string): ConversationRunState | undefined { return this.#runStates.get(runId); }
 
   /** Removes a discarded branch from the given transcript sequence onward. */
   truncateFrom(sequence: number): void {
     if (!Number.isFinite(sequence)) return;
     this.#window.truncateFrom(sequence);
     this.#runSequences.clear();
+    this.#runStates.clear();
     this.#recordSequences(this.#window.entries);
+    this.#recordRunStates(this.#window.entries);
     this.#rebuildHistory();
   }
 
@@ -100,6 +106,7 @@ export class ConversationTranscript {
         if (generation !== this.#generation) return;
         this.#hasServerHistory = response.page?.hasEarlier === true;
         this.#recordSequences(response.data);
+        this.#recordRunStates(response.data);
         this.#window.prepend(response.data);
         this.#prepend(response.data);
       }
@@ -139,9 +146,18 @@ export class ConversationTranscript {
 
   #recordSequences(entries: readonly Json[]): void {
     for (const entry of entries) {
-      const runId = typeof entry.content?.runId === "string" ? entry.content.runId : undefined;
-      const eventSequence = Number(entry.content?.eventSequence);
+      const state = entry.kind === "startup" ? conversationRunState(entry.content) : undefined;
+      const runId = state?.runId ?? (typeof entry.content?.runId === "string" ? entry.content.runId : undefined);
+      const eventSequence = Number(state?.eventSequence ?? entry.content?.eventSequence);
       if (runId && Number.isFinite(eventSequence)) this.#runSequences.set(runId, Math.max(this.#runSequences.get(runId) ?? 0, eventSequence));
+    }
+  }
+
+  #recordRunStates(entries: readonly Json[]): void {
+    for (const entry of entries) {
+      if (entry.kind !== "startup") continue;
+      const state = conversationRunState(entry.content);
+      if (state) this.#runStates.set(state.runId, state);
     }
   }
 
@@ -156,8 +172,9 @@ export class ConversationTranscript {
       const text = String(entry.content?.text ?? "");
       if (entry.role === "assistant" && entry.content?.phase === "commentary") this.#options.appendCommentary(text, entry.createdAt);
       else {
-        this.#options.activity.finishWork?.(entry.createdAt, entry.role === "user" ? "next-message" : "completed");
         const runId = typeof entry.content?.runId === "string" ? entry.content.runId : undefined;
+        const completedAt = runId ? this.#runStates.get(runId)?.completedAt : undefined;
+        this.#options.activity.finishWork?.(completedAt ?? entry.createdAt, entry.role === "user" ? "next-message" : "completed");
         const attachments = Array.isArray(entry.content?.attachments) ? entry.content.attachments as MessageAttachment[] : [];
         const document = entry.role === "assistant" ? chatContentDocument(entry.content ?? {}) : undefined;
         const metadata: TranscriptMessageMetadata = {
@@ -211,17 +228,19 @@ export class ConversationTranscript {
     }
     if (entry.kind === "startup") {
       if (!this.#options.activity.appendRun) return;
-      const runId = typeof entry.content?.runId === "string" ? entry.content.runId : undefined;
-      const row = this.#options.activity.appendRun("Preparing response", runId, entry.createdAt);
-      const phase = entry.content?.phase === "prompt" || entry.content?.phase === "first-token" ? entry.content.phase : "engine";
+      const state = conversationRunState(entry.content);
+      const runId = state?.runId ?? (typeof entry.content?.runId === "string" ? entry.content.runId : undefined);
+      const startup = state?.startup ?? entry.content;
+      const row = this.#options.activity.appendRun("Preparing response", runId, state?.startedAt ?? entry.createdAt);
+      const phase = startup?.phase === "prompt" || startup?.phase === "first-token" ? startup.phase : "engine";
       this.#options.activity.setStartup?.(row, {
         phase,
-        steps: Array.isArray(entry.content?.steps) ? entry.content.steps : [],
-        ...(entry.content?.progress && typeof entry.content.progress === "object" ? { progress: entry.content.progress } : {}),
+        steps: Array.isArray(startup?.steps) ? startup.steps : [],
+        ...(startup?.progress && typeof startup.progress === "object" ? { progress: startup.progress } : {}),
       });
-      const status = entry.content?.status;
+      const status = startup?.status;
       if (status === "completed" || status === "failed" || status === "cancelled") {
-        this.#options.activity.finishStartup?.(row, status, typeof entry.content?.detail === "string" ? entry.content.detail : undefined);
+        this.#options.activity.finishStartup?.(row, status, typeof startup?.detail === "string" ? startup.detail : undefined);
       }
       return;
     }

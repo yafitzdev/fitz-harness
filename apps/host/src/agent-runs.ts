@@ -1,5 +1,5 @@
 import type { AgentEventEnvelope, AgentEventType, AgentQueueItem, AgentRunRecord, AgentRunRequest, ArtifactRecord, QueueUpdatedEvent, SubagentRoleDefinition } from "@fitz/protocol";
-import { AGENT_PROTOCOL_VERSION } from "@fitz/protocol";
+import { advanceConversationRunState, AGENT_PROTOCOL_VERSION, conversationRunState, initialConversationRunState } from "@fitz/protocol";
 import type { RequestStartupEvent } from "@fitz/protocol";
 import type { ExecutionIntentPriority } from "@fitz/protocol";
 import { OwnerFairQueue, type InferenceScheduler, type ScheduledStream } from "@fitz/inference-core";
@@ -78,7 +78,7 @@ export class AgentRunCoordinator {
         sessionId: request.sessionId,
         kind: "startup",
         role: "system",
-        content: { runId: id, eventSequence: 0, status: "running", phase: "engine", steps: [] },
+        content: { ...initialConversationRunState(id, now) },
         createdAt: now,
       });
       this.#emit(id, "run.created", { routeId: request.model, ...(resumeOfRunId ? { resumeOfRunId } : {}) });
@@ -359,47 +359,26 @@ export class AgentRunCoordinator {
     if (!run) throw new Error(`Agent run ${runId} disappeared`);
     const event: AgentEventEnvelope = { protocolVersion: AGENT_PROTOCOL_VERSION, runId, sequence: run.lastSequence + 1, timestamp: new Date().toISOString(), type, data };
     this.store.appendAgentEvent(event);
-    if (type === "model.startup.updated") this.#persistStartup(runId, event, data);
-    if (type === "run.failed" || type === "run.cancelled" || type === "run.interrupted" || type === "run.completed") this.#finishPersistedStartup(runId, event);
+    this.#persistConversationRunState(runId, event);
     if (type === "run.retry" || type === "run.failed") this.#appendRunNotice(runId, event);
     for (const listener of this.#listeners.get(runId) ?? []) listener(event);
     return event;
   }
-  #persistStartup(runId: string, event: AgentEventEnvelope, data: Record<string, unknown>): void {
+  #persistConversationRunState(runId: string, event: AgentEventEnvelope): void {
     const run = this.store.getAgentRun(runId);
     if (!run?.sessionId) return;
     const id = startupTranscriptId(runId);
     const existing = this.store.getTranscriptEntry(id);
-    if (existing?.content.status === "completed") return;
+    const current = conversationRunState(existing?.content) ?? initialConversationRunState(runId, run.createdAt);
+    const next = advanceConversationRunState(current, event);
+    if (next === current) return;
     this.store.upsertTranscriptEntry({
       id,
       sessionId: run.sessionId,
       kind: "startup",
       role: "system",
-      content: { ...data, runId, eventSequence: event.sequence, status: data.phase === "first-token" ? "completed" : "running" },
+      content: { ...next },
       createdAt: existing?.createdAt ?? run.createdAt,
-    });
-  }
-  #finishPersistedStartup(runId: string, event: AgentEventEnvelope): void {
-    const run = this.store.getAgentRun(runId);
-    if (!run?.sessionId) return;
-    const id = startupTranscriptId(runId);
-    const existing = this.store.getTranscriptEntry(id);
-    if (!existing || existing.content.status === "completed") return;
-    const cancelled = event.type === "run.cancelled";
-    this.store.upsertTranscriptEntry({
-      id,
-      sessionId: run.sessionId,
-      kind: "startup",
-      role: "system",
-      content: {
-        ...existing.content,
-        runId,
-        eventSequence: event.sequence,
-        status: cancelled ? "cancelled" : "failed",
-        detail: String(event.data.error ?? (event.type === "run.completed" ? "No token was returned" : "Response preparation failed")),
-      },
-      createdAt: existing.createdAt,
     });
   }
   #appendAssistantTranscript(runId: string, text: string, phase: "commentary" | "final", fromSequence: number, eventSequence: number, requestId?: string): void { const sessionId = this.store.getAgentRun(runId)?.sessionId; if (sessionId && text) this.store.appendTranscriptEntry({ id: `agent-event:${runId}:message:${fromSequence}-${eventSequence}`, sessionId, kind: "message", role: "assistant", content: { text, runId, phase, eventSequence, ...(requestId ? { requestId } : {}) }, createdAt: new Date().toISOString() }); }

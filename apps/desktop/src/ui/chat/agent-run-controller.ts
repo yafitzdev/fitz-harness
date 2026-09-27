@@ -1,6 +1,6 @@
 import { reconnectDelay } from "@fitz/connectivity/reconnect";
 import type { ActionFeedback } from "../primitives/action-status.js";
-import type { AgentEffort, RequestUsageRecord } from "@fitz/protocol";
+import type { AgentEffort, ConversationRunState, RequestUsageRecord } from "@fitz/protocol";
 import { AgentEventProjector, type AgentRunActivity, type Json } from "./agent-event-projector.js";
 
 export type { AgentRunActivity } from "./agent-event-projector.js";
@@ -36,6 +36,7 @@ export interface AgentRunControllerOptions {
   /** Reads the host's durable final transcript when the live relay reaches
    * completion so the rendered answer can be reconciled with durable state. */
   loadFinalAssistant?: (runId: string) => Promise<{ text: string; createdAt?: string; requestId?: string } | undefined>;
+  runStateForRun?: (runId: string) => ConversationRunState | undefined;
   appendSystem: (message: string) => void;
   appendChangeSummary: (files: Array<{ path: string; action: "edited" | "created" }>) => void;
   registerGeneratedFile?: (path: string, action: "edited" | "created") => void;
@@ -317,6 +318,7 @@ export class AgentRunController {
 
   async #follow(runId: string, activity: HTMLElement, startedAt: number, generation: number): Promise<void> {
     const sessionId = this.#sessionId;
+    const initialRunState = this.#options.runStateForRun?.(runId);
     let reconnectAttempt = 0;
     let recoverableTermination = false;
     let nextEnginePoll = 0;
@@ -332,6 +334,7 @@ export class AgentRunController {
       appendAssistantDelta: this.#options.appendAssistantDelta,
       replaceAssistant: this.#options.replaceAssistant,
       ...(this.#options.loadFinalAssistant ? { loadFinalAssistant: this.#options.loadFinalAssistant } : {}),
+      ...(initialRunState ? { initialRunState } : {}),
       appendSystem: this.#options.appendSystem,
       appendChangeSummary: this.#options.appendChangeSummary,
       ...(this.#options.registerGeneratedFile ? { registerGeneratedFile: this.#options.registerGeneratedFile } : {}),
@@ -340,11 +343,8 @@ export class AgentRunController {
       setEngineState: this.#options.setEngineState,
       updatePlan: this.#options.updatePlan,
       clearPlan: this.#options.clearPlan,
-      findApproval: (approvalId) => this.#options.messages.querySelector<HTMLElement>(`[data-approval-id="${CSS.escape(approvalId)}"]`) ?? undefined,
-      findTool: (toolCallId) => {
-        const row = this.#options.messages.querySelector<HTMLElement>(`[data-tool-call-id="${CSS.escape(toolCallId)}"]`);
-        return row ? { row, toolName: row.dataset.toolName ?? "tool", input: undefined } : undefined;
-      },
+      findApproval: (approvalId) => this.#options.activity.findApproval?.(approvalId),
+      findTool: (toolCallId) => this.#options.activity.findTool?.(toolCallId),
       ...(this.#options.onMediaJobSubmitted ? { onMediaJobSubmitted: this.#options.onMediaJobSubmitted } : {}),
       ...(this.#options.applyAssistantPerformance ? { onFinalUsage: this.#options.applyAssistantPerformance } : {}),
       yieldToPaint: () => this.#yieldToPaint(),
