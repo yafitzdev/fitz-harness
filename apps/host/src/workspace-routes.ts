@@ -325,7 +325,13 @@ export function registerWorkspaceRoutes(options: WorkspaceRouteOptions): void {
         sessionId: session.id,
         kind: "message",
         role: "user",
-        content: { text, source: "desktop", ...(attachments.length ? { attachments } : {}) },
+        content: { text, source: "desktop", ...(attachments.length ? { attachments } : {}), ...(body.runRequest ? { runRequest: {
+          ...requireRecord(body.runRequest), sessionId: session.id, clientRequestId: clientMessageId, persistedMessageId: id,
+          messages: [{ role: "user", content: text }],
+          // Reservation/browser capabilities expire; recovery revalidates and
+          // admits through the same endpoint as an ordinary desktop send.
+          executionIntentId: undefined, browserContext: undefined,
+        } } : {}) },
         createdAt: new Date().toISOString(),
       });
       security?.audit("session.message-created", principal?.user.id, "session", session.id, { transcriptEntryId: entry.id });

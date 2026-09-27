@@ -347,7 +347,7 @@ describe("SqliteStore", () => {
 
     const bundle = store.sessionForensics("forensic-session");
     expect(bundle).toEqual(expect.objectContaining({ schemaVersion: 1, session: expect.objectContaining({ id: "forensic-session" }) }));
-    expect(bundle?.transcript.map((entry) => entry.kind)).toEqual(["message", "reasoning"]);
+    expect(bundle?.transcript.map((entry) => entry.kind)).toEqual(["message", "reasoning", "startup", "approval"]);
     expect(bundle?.runs[0]?.events.map((event) => event.type)).toEqual(["run.started", "run.completed"]);
     expect(bundle?.runs).toHaveLength(2);
     expect(bundle?.runs.find((item) => item.run.id === "forensic-worker")?.evidence[0]?.id).toBe("forensic-worker-request");

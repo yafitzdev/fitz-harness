@@ -328,6 +328,10 @@ export class SqliteStore {
   deleteSession(id: string): boolean { return this.#workspace.deleteSession(id); }
   appendTranscriptEntry(entry: Omit<TranscriptEntryRecord, "sequence">): TranscriptEntryRecord { return this.#workspace.appendTranscriptEntry(entry); }
   upsertTranscriptEntry(entry: Omit<TranscriptEntryRecord, "sequence">): TranscriptEntryRecord { return this.#workspace.upsertTranscriptEntry(entry); }
+  pendingSubmission(sessionId: string) { return this.#workspace.pendingSubmission(sessionId); }
+
+  generatedFiles(sessionId: string, runId?: string) { return this.#workspace.generatedFiles(sessionId, runId); }
+
   getTranscriptEntry(id: string): TranscriptEntryRecord | undefined { return this.#workspace.getTranscriptEntry(id); }
   transcriptAfter(sessionId: string, sequence: number, limit = 1000): TranscriptEntryRecord[] { return this.#workspace.transcriptAfter(sessionId, sequence, limit); }
   transcriptBefore(sessionId: string, sequence: number, limit = 250): TranscriptEntryRecord[] { return this.#workspace.transcriptBefore(sessionId, sequence, limit); }

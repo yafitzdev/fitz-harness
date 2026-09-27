@@ -51,11 +51,14 @@ export class SqliteSessionQueryService implements SessionQueryService {
     }
     const project = session.projectId ? this.store.getProject(session.projectId) : undefined;
     const projection = this.store.getSessionProjection(session.id);
+    const pendingSubmission = this.store.pendingSubmission(session.id);
     const snapshot: SessionQuerySnapshot = {
       title: session.title,
       status: session.status,
       updatedAt: session.updatedAt,
       messages: transcript.flatMap(toMessages),
+      generatedFiles: this.store.generatedFiles(session.id),
+      ...(pendingSubmission ? { pendingSubmission } : {}),
       ...(projection ? { projection } : {}),
       ...(forensics ? { forensics } : {}),
     };
@@ -73,7 +76,16 @@ export class SqliteSessionQueryService implements SessionQueryService {
     const entries = request.after !== undefined
       ? this.store.transcriptAfter(sessionId, request.after, limit)
       : this.store.transcriptBefore(sessionId, request.before ?? Number.MAX_SAFE_INTEGER, limit);
-    return this.withLegacyStartupEntries(entries);
+    return this.withLegacyStartupEntries(entries).map(entry => {
+      if (entry.kind === "media-job") {
+        const job = this.store.getMediaJob(String(entry.content.jobId));
+        const references = job?.params.refs?.flatMap(ref => { const artifact = "artifactId" in ref ? this.store.getArtifact(ref.artifactId) : undefined; return artifact?.sessionId === sessionId ? [artifact] : []; }) ?? [];
+        return { ...entry, content: { ...entry.content, job, artifact: this.store.getArtifact(job?.artifactId ?? ""), references } };
+      }
+      if (entry.kind === "approval") return { ...entry, content: { ...entry.content, approval: this.store.getToolApproval(String(entry.content.approvalId)) } };
+      if (entry.kind === "plan") return { ...entry, content: { ...entry.content, plan: this.store.getAgentRunPlan(String(entry.content.runId)) } };
+      return entry;
+    });
   }
 
   /** Startup progress was durable in the run event ledger before it became a
@@ -117,6 +129,10 @@ export class SqliteSessionQueryService implements SessionQueryService {
 
   private projectedRunState(runId: string, anchor: TranscriptEntryRecord) {
     const events = this.store.agentEventsAfter(runId, 0, 1_000);
+    while (events.length && events.length % 1_000 === 0) {
+      const page = this.store.agentEventsAfter(runId, events.at(-1)!.sequence, 1_000);
+      events.push(...page); if (page.length < 1_000) break;
+    }
     const firstStartup = events.find((event) => event.type === "model.startup.updated");
     if (!firstStartup) return undefined;
     const run = this.store.getAgentRun(runId);

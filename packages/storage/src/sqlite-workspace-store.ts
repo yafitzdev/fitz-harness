@@ -14,6 +14,29 @@ export interface ArtifactStorageEntry { artifactId: string; backend: string; obj
 export class SqliteWorkspaceStore {
   constructor(private readonly database: DatabaseSync) {}
 
+  pendingSubmission(sessionId: string): Record<string, unknown> | undefined {
+    const row = this.database.prepare(`SELECT t.content_json FROM transcript_entries t
+      WHERE t.session_id = ? AND t.kind = 'message' AND t.role = 'user'
+      AND json_type(t.content_json, '$.runRequest') = 'object'
+      AND NOT EXISTS (SELECT 1 FROM transcript_entries newer WHERE newer.session_id = t.session_id AND newer.role = 'user' AND newer.sequence > t.sequence)
+      AND NOT EXISTS (SELECT 1 FROM agent_run_state r WHERE r.client_request_id = json_extract(t.content_json, '$.runRequest.clientRequestId'))
+      ORDER BY t.sequence DESC LIMIT 1`).get(sessionId) as { content_json: string } | undefined;
+    return row ? JSON.parse(row.content_json).runRequest : undefined;
+  }
+
+  generatedFiles(sessionId: string, runId?: string): Array<{ path: string; action: "created" | "edited"; createdAt: string }> {
+    const rows = this.database.prepare(`SELECT r.content_json, r.created_at,
+      (SELECT c.content_json FROM transcript_entries c WHERE c.session_id = r.session_id AND c.kind = 'tool-call' AND json_extract(c.content_json, '$.toolCallId') = json_extract(r.content_json, '$.toolCallId') ORDER BY c.sequence DESC LIMIT 1) AS call_json
+      FROM transcript_entries r WHERE r.session_id = ? AND r.kind = 'tool-result' AND (? IS NULL OR json_extract(r.content_json, '$.runId') = ?) ORDER BY r.sequence`).all(sessionId, runId ?? null, runId ?? null) as Array<{ content_json: string; call_json: string | null; created_at: string }>;
+    const files = new Map<string, { path: string; action: "created" | "edited"; createdAt: string }>();
+    for (const row of rows) {
+      const result = JSON.parse(row.content_json); const call = row.call_json ? JSON.parse(row.call_json) : {};
+      const name = result.toolName ?? call.toolName; const path = (result.input ?? call.input)?.path;
+      if (!result.isError && ["write", "edit"].includes(name) && typeof path === "string") files.set(path, { path, action: name === "write" ? "created" : "edited", createdAt: row.created_at });
+    }
+    return [...files.values()];
+  }
+
   createProject(project: ProjectRecord): void { this.database.prepare(`INSERT INTO projects (id, owner_user_id, name, root_path, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)`).run(project.id, project.ownerUserId ?? null, project.name, project.rootPath ?? null, project.createdAt, project.updatedAt); }
   getProject(id: string): ProjectRecord | undefined { const row = this.database.prepare(`SELECT id, owner_user_id, name, root_path, created_at, updated_at FROM projects WHERE id = ?`).get(id) as ProjectRow | undefined; return row ? mapProject(row) : undefined; }
   listProjects(ownerUserId?: string): ProjectRecord[] { const rows = (ownerUserId ? this.database.prepare(`SELECT id, owner_user_id, name, root_path, created_at, updated_at FROM projects WHERE owner_user_id = ? ORDER BY updated_at DESC`).all(ownerUserId) : this.database.prepare(`SELECT id, owner_user_id, name, root_path, created_at, updated_at FROM projects ORDER BY updated_at DESC`).all()) as unknown as ProjectRow[]; return rows.map(mapProject); }
@@ -32,7 +55,7 @@ export class SqliteWorkspaceStore {
     if (ownsTransaction) this.database.exec("BEGIN IMMEDIATE");
     try {
       const row = this.database.prepare(`SELECT COALESCE(MAX(sequence), 0) + 1 AS sequence FROM transcript_entries WHERE session_id = ?`).get(entry.sessionId) as { sequence: number };
-      const content = entry.kind === "message" ? withChatContentDocument(entry.content) : entry.content;
+      const content = entry.kind === "message" && entry.content.streaming !== true ? withChatContentDocument(entry.content) : entry.content;
       const complete: TranscriptEntryRecord = { ...entry, content, sequence: row.sequence };
       this.database.prepare(`INSERT INTO transcript_entries (id, session_id, sequence, kind, role, content_json, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)`).run(complete.id, complete.sessionId, complete.sequence, complete.kind, complete.role ?? null, JSON.stringify(complete.content), complete.createdAt);
       this.database.prepare(`UPDATE sessions SET updated_at = ?, transcript_revision = transcript_revision + 1 WHERE id = ?`).run(complete.createdAt, complete.sessionId);
@@ -47,7 +70,7 @@ export class SqliteWorkspaceStore {
     const existing = this.getTranscriptEntry(entry.id);
     if (!existing) return this.appendTranscriptEntry(entry);
     if (existing.sessionId !== entry.sessionId) throw new Error(`Transcript entry ${entry.id} belongs to another session`);
-    const content = entry.kind === "message" ? withChatContentDocument(entry.content) : entry.content;
+    const content = entry.kind === "message" && entry.content.streaming !== true ? withChatContentDocument(entry.content) : entry.content;
     this.database.prepare(`UPDATE transcript_entries SET kind = ?, role = ?, content_json = ? WHERE id = ?`)
       .run(entry.kind, entry.role ?? null, JSON.stringify(content), entry.id);
     this.database.prepare(`UPDATE sessions SET transcript_revision = transcript_revision + 1 WHERE id = ?`).run(entry.sessionId);
@@ -115,6 +138,10 @@ export function projectAgentEvent(database: DatabaseSync, event: AgentEventEnvel
   if (event.type === "assistant.completed" || ["run.completed", "run.failed", "run.cancelled", "run.interrupted"].includes(event.type)) {
     close("message", "final"); close("reasoning");
   }
+  if (event.type === "run.completed") {
+    const files = workspace.generatedFiles(sessionId, event.runId);
+    if (files.length) workspace.upsertTranscriptEntry({ id: `agent-run:${event.runId}:changes`, sessionId, kind: "change-summary", role: "system", content: { runId: event.runId, files }, createdAt: event.timestamp });
+  }
   const content = { ...event.data, runId: event.runId, eventSequence: event.sequence };
   if (event.type === "assistant.delta" || event.type === "reasoning.delta") {
     if (!event.data.text) return;
@@ -125,13 +152,19 @@ export function projectAgentEvent(database: DatabaseSync, event: AgentEventEnvel
       createdAt: existing?.createdAt ?? event.timestamp });
   } else if (event.type === "tool.started" || event.type === "tool.completed") {
     const call = event.type === "tool.completed" ? database.prepare(`SELECT content_json FROM transcript_entries WHERE session_id = ? AND kind = 'tool-call' AND json_extract(content_json, '$.toolCallId') = ? ORDER BY sequence DESC LIMIT 1`).get(sessionId, String(event.data.toolCallId)) as { content_json: string } | undefined : undefined;
-    const input = call ? JSON.parse(call.content_json).input : undefined;
+    const callContent = call ? JSON.parse(call.content_json) : {};
+    const input = callContent.input;
     workspace.upsertTranscriptEntry({ id: `agent-event:${event.runId}:${event.type}:${event.sequence}`, sessionId,
-      kind: event.type === "tool.started" ? "tool-call" : "tool-result", role: "tool", content: { ...(input !== undefined ? { input } : {}), ...content }, createdAt: event.timestamp });
+      kind: event.type === "tool.started" ? "tool-call" : "tool-result", role: "tool", content: { ...callContent, ...(input !== undefined ? { input } : {}), ...content }, createdAt: event.timestamp });
   } else if (event.type === "user.steer" && event.data.text) {
     workspace.upsertTranscriptEntry({ id: `agent-event:${event.runId}:user-steer:${event.sequence}`, sessionId, kind: "message", role: "user", content, createdAt: event.timestamp });
   } else if (event.type === "run.retry" || event.type === "run.failed" || event.type === "run.interrupted") {
     workspace.upsertTranscriptEntry({ id: `agent-event:${event.runId}:${event.type}:${event.sequence}`, sessionId, kind: "run-notice", role: "system",
       content: { ...content, type: event.type === "run.retry" ? "retry" : "failure" }, createdAt: event.timestamp });
   }
+}
+
+export function ensureTimelineReference(database: DatabaseSync, entry: Omit<TranscriptEntryRecord, "sequence">): void {
+  const workspace = new SqliteWorkspaceStore(database);
+  if (!workspace.getTranscriptEntry(entry.id)) workspace.appendTranscriptEntry(entry);
 }

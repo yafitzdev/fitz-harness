@@ -99,7 +99,7 @@ export class ConversationTurnService {
   }
 
   #appendReplacement(sessionId: string, target: TranscriptEntryRecord, prompt: string, attachments?: TranscriptAttachment[]): TranscriptEntryRecord {
-    const { runId: _runId, eventSequence: _eventSequence, ...retainedContent } = target.content;
+    const { runId: _runId, eventSequence: _eventSequence, runRequest: _runRequest, ...retainedContent } = target.content;
     return this.store.appendTranscriptEntry({
       id: target.id,
       sessionId,

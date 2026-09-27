@@ -71,7 +71,14 @@ export function registerAgentRoutes(options: RegisterAgentRoutesOptions): void {
         return reply.code(403).send({ error: "Route access denied" });
       }
       const persistedMessage = persistedMessageId ? requirePersistedUserMessage(persistedMessageId, body, store) : undefined;
-      if (persistedMessage) requireNoActiveReplacementRun(store, persistedMessage);
+      if (persistedMessage) {
+        requireNoActiveReplacementRun(store, persistedMessage);
+        if (body.clientRequestId) store.upsertTranscriptEntry({ ...persistedMessage, content: { ...persistedMessage.content, runRequest: {
+          model: body.model, effort: body.effort, max_tokens: body.maxTokens, temperature: body.temperature,
+          accessMode: body.accessMode, sessionId: body.sessionId, clientRequestId: body.clientRequestId,
+          persistedMessageId: persistedMessage.id, messages: body.messages,
+        } } });
+      }
       const transcriptAttachments = attachmentRecords(body, store);
       const hydratedMessages = await hydrateAttachments(body, store, artifacts);
       if (principal) {

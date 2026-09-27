@@ -902,4 +902,36 @@ export const MIGRATIONS: readonly Migration[] = [
     // artifact without expanding the provider-facing params JSON.
     sql: `ALTER TABLE media_jobs ADD COLUMN resolution_json TEXT;`,
   },
+  {
+    version: 38,
+    // Backfill first-class timeline references once. Rebase sequence cursors
+    // and compaction boundaries together; deleted branches are never rebuilt
+    // during ordinary reads. Subsequent entity creation writes its own row.
+    sql: `
+      CREATE TEMP TABLE timeline_backfill AS
+        SELECT 'media-job:' || id AS id, session_id, 'media-job' AS kind, json_object('jobId', id) AS content_json, enqueued_at AS created_at FROM media_jobs WHERE session_id IS NOT NULL
+        UNION ALL SELECT 'approval:' || id, session_id, 'approval', json_object('approvalId', id, 'runId', run_id), requested_at FROM tool_approvals
+        UNION ALL SELECT 'plan:' || p.run_id, r.session_id, 'plan', json_object('runId', p.run_id), p.created_at FROM agent_run_plans p JOIN agent_runs r ON r.id = p.run_id WHERE r.session_id IS NOT NULL AND EXISTS (SELECT 1 FROM transcript_entries t WHERE t.session_id = r.session_id AND json_extract(t.content_json, '$.runId') = r.id);
+      INSERT INTO timeline_backfill (id, session_id, kind, content_json, created_at)
+        SELECT 'agent-run:' || r.id || ':changes', r.session_id, 'change-summary', json_object('runId', r.id, 'files', json_group_array(json_object('path', json_extract(c.content_json, '$.input.path'), 'action', CASE json_extract(c.content_json, '$.toolName') WHEN 'write' THEN 'created' ELSE 'edited' END))), r.updated_at
+        FROM agent_runs r JOIN transcript_entries t ON t.session_id = r.session_id AND t.kind = 'tool-result' AND json_extract(t.content_json, '$.runId') = r.id
+        JOIN transcript_entries c ON c.session_id = t.session_id AND c.kind = 'tool-call' AND json_extract(c.content_json, '$.toolCallId') = json_extract(t.content_json, '$.toolCallId')
+        WHERE r.status = 'completed' AND COALESCE(json_extract(t.content_json, '$.isError'), 0) = 0 AND json_extract(c.content_json, '$.toolName') IN ('write', 'edit') AND json_type(c.content_json, '$.input.path') = 'text' GROUP BY r.id;
+      DELETE FROM timeline_backfill WHERE id IN (SELECT id FROM transcript_entries) OR session_id NOT IN (SELECT id FROM sessions);
+      CREATE TEMP TABLE timeline_order AS
+        SELECT id, session_id, sequence AS old_sequence, sequence AS anchor, 1 AS existing, created_at FROM transcript_entries
+        UNION ALL SELECT b.id, b.session_id, NULL, COALESCE((SELECT MIN(t.sequence) FROM transcript_entries t WHERE t.session_id = b.session_id AND t.created_at > b.created_at), (SELECT COALESCE(MAX(t.sequence), 0) + 1 FROM transcript_entries t WHERE t.session_id = b.session_id)), 0, b.created_at FROM timeline_backfill b;
+      CREATE TEMP TABLE timeline_mapping AS SELECT *, ROW_NUMBER() OVER (PARTITION BY session_id ORDER BY anchor, existing, created_at, id) AS new_sequence FROM timeline_order;
+      UPDATE transcript_entries SET content_json = json_set(content_json, '$.throughSequence', COALESCE((SELECT MAX(m.new_sequence) FROM timeline_mapping m WHERE m.session_id = transcript_entries.session_id AND m.old_sequence <= json_extract(transcript_entries.content_json, '$.throughSequence')), 0)) WHERE kind = 'compaction' AND json_type(content_json, '$.throughSequence') = 'integer';
+      UPDATE transcript_entries SET sequence = -sequence;
+      UPDATE transcript_entries SET sequence = (SELECT new_sequence FROM timeline_mapping m WHERE m.id = transcript_entries.id);
+      INSERT INTO transcript_entries (id, session_id, sequence, kind, content_json, created_at) SELECT b.id, b.session_id, m.new_sequence, b.kind, b.content_json, b.created_at FROM timeline_backfill b JOIN timeline_mapping m ON m.id = b.id;
+      UPDATE sessions SET transcript_revision = transcript_revision + 1;
+      DELETE FROM session_projections;
+      DROP TABLE timeline_mapping;
+      DROP TABLE timeline_order;
+      DROP TABLE timeline_backfill;
+    `,
+  },
+  { version: 39, sql: `ALTER TABLE media_jobs ADD COLUMN startup_steps_json TEXT;` },
 ] as const;

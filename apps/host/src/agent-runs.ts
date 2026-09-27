@@ -289,25 +289,22 @@ export class AgentRunCoordinator {
   async #consume(job: AgentQueueJob, stream: AgentRuntimeRun | ScheduledStream): Promise<void> {
     const id = job.id;
     this.#emit(id, "run.started", {});
-    let assistantText = ""; let reasoningText = ""; let assistantRequestId: string | undefined; let reasoningRequestId: string | undefined;
-    let assistantFrom = 0; let assistantThrough = 0; let reasoningFrom = 0; let reasoningThrough = 0;
-    const flushAssistant = (phase: "commentary" | "final") => { const emitted = Boolean(assistantText); assistantText = ""; assistantFrom = 0; assistantThrough = 0; assistantRequestId = undefined; return emitted; };
-    const flushReasoning = () => { reasoningText = ""; reasoningFrom = 0; reasoningThrough = 0; reasoningRequestId = undefined; };
+    let hasAssistantOutput = false;
+    let assistantRequestId: string | undefined;
+    const flushAssistant = () => { const emitted = hasAssistantOutput; hasAssistantOutput = false; assistantRequestId = undefined; return emitted; };
     try {
       for await (const delta of stream) {
         const normalized = normalizeRuntimeEvent(delta);
         const requestId = this.#latestModelRequest.get(id);
         if (requestId && (normalized.type === "assistant.delta" || normalized.type === "reasoning.delta" || normalized.type === "reasoning.completed" || normalized.type === "tool.started" || normalized.type === "tool.completed")) normalized.data.requestId = requestId;
         const event = this.#emit(id, normalized.type, normalized.data);
-        if (event.type === "assistant.delta") { if (!assistantFrom) { assistantFrom = event.sequence; assistantRequestId = stringValue(event.data.requestId); } assistantThrough = event.sequence; assistantText += String(event.data.text ?? ""); }
-        if (event.type === "reasoning.delta") { if (!reasoningFrom) { reasoningFrom = event.sequence; reasoningRequestId = stringValue(event.data.requestId); } reasoningThrough = event.sequence; reasoningText += String(event.data.text ?? ""); }
-        if (event.type === "tool.started" || event.type === "tool.approval.requested" || event.type === "user.steer") { flushAssistant("commentary"); flushReasoning(); }
-        if (event.type === "reasoning.completed") flushReasoning();
+        if (event.type === "assistant.delta" && event.data.text) { hasAssistantOutput = true; assistantRequestId ??= stringValue(event.data.requestId); }
+        if (event.type === "tool.started" || event.type === "tool.approval.requested" || event.type === "user.steer") { flushAssistant(); }
       }
       const completedNormally = !job.shutdownRequested && !job.cancelRequested;
       if (completedNormally) this.#emit(id, "assistant.completed", { ...(assistantRequestId ? { requestId: assistantRequestId } : {}) });
       const finalRequestId = assistantRequestId;
-      const emittedFinal = flushAssistant("final"); flushReasoning();
+      const emittedFinal = flushAssistant();
       if (job.shutdownRequested) this.#emit(id, "run.interrupted", { error: "host_shutdown", resumable: true });
       else if (job.cancelRequested) this.#emit(id, "run.cancelled", {});
       else {
@@ -321,7 +318,7 @@ export class AgentRunCoordinator {
         this.#emit(id, "run.completed", finalUsage ? { usage: finalUsage } : {});
       }
     } catch (error) {
-      flushAssistant("final"); flushReasoning(); const cancelled = error instanceof Error && error.name === "AbortError"; const message = error instanceof Error ? error.message : String(error);
+      flushAssistant(); const cancelled = error instanceof Error && error.name === "AbortError"; const message = error instanceof Error ? error.message : String(error);
       if (job.shutdownRequested) this.#emit(id, "run.interrupted", { error: "host_shutdown", resumable: true });
       else if (job.cancelRequested) this.#emit(id, "run.cancelled", { error: message });
       else if (cancelled) this.#emit(id, "run.interrupted", { error: "runtime_interrupted", detail: message, resumable: true });
@@ -349,6 +346,7 @@ export class AgentRunCoordinator {
   #emit(runId: string, type: AgentEventType, data: Record<string, unknown>): AgentEventEnvelope {
     const run = this.store.getAgentRun(runId);
     if (!run) throw new Error(`Agent run ${runId} disappeared`);
+    if (type === "run.completed") { const plan = this.store.getAgentRunPlan(runId); if (plan) data = { ...data, plan }; if (run.sessionId) { const files = this.store.generatedFiles(run.sessionId, runId); if (files.length) data = { ...data, changedFiles: files }; } }
     const event: AgentEventEnvelope = { protocolVersion: AGENT_PROTOCOL_VERSION, runId, sequence: run.lastSequence + 1, timestamp: new Date().toISOString(), type, data };
     this.store.appendAgentEvent(event);
     for (const listener of this.#listeners.get(runId) ?? []) listener(event);

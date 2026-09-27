@@ -455,10 +455,29 @@ export class InferenceScheduler {
         const events = job.lane === "cloud"
           ? this.#remoteMedia.run(recipe, job.mediaRequest, job.controller.signal)
           : this.lifecycle.runMedia(recipe, job.mediaRequest, job.controller.signal, job.reservationId ? { reservationId: job.reservationId } : {});
+        // Correlate progress with this queue slot and persist it through the
+        // media event stream; clients must never borrow another load's health.
+        let startupKey = "";
+        let observedMediaLoad = false;
+        const publishMediaStartup = () => {
+          if (job.lane !== "gpu") return;
+          const snapshot = this.lifecycle.snapshot();
+          if (snapshot.startupRecipeId !== recipe.id || !["PREPARING", "LOADING", "READY"].includes(snapshot.state)) return;
+          if (["PREPARING", "LOADING"].includes(snapshot.state)) observedMediaLoad = true;
+          if (!observedMediaLoad) return;
+          const steps = snapshot.startupSteps ?? [];
+          const key = JSON.stringify(steps);
+          if (!steps.length || key === startupKey) return;
+          startupKey = key;
+          void job.output.push({ type: "startup", steps }, job.controller.signal).catch(() => undefined);
+        };
+        startupTimer = setInterval(publishMediaStartup, 200);
         let generationError: unknown;
         let generationCompleted = false;
         try {
           for await (const event of events) {
+            publishMediaStartup();
+            if (startupTimer) { clearInterval(startupTimer); startupTimer = undefined; }
             if (event.type === "completed") generationCompleted = true;
             await job.output.push(event, job.controller.signal);
           }

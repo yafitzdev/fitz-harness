@@ -461,42 +461,38 @@ export class MediaJobCoordinator {
   async #consume(id: string, scheduled: ScheduledMediaJob): Promise<void> {
     try {
       for await (const event of scheduled.events) {
-        if (event.type === "started") {
+        if (event.type === "startup") {
+          this.#transition(id, { startupSteps: event.steps }, event);
+        } else if (event.type === "started") {
           // The provider job id is the durable restart link: recoverInterruptedMediaJobs
           // marks active jobs interrupted, and the host cancels orphaned provider jobs
           // whose providerJobId survives (design doc §5.3, PR 4).
           const now = new Date().toISOString();
-          this.#store.updateMediaJob(id, {
+          this.#transition(id, {
             status: "started",
             startedAt: now,
             providerJobId: event.providerJobId,
-          });
-          this.#appendEvent(id, event);
+          }, event);
         } else if (event.type === "progress") {
           const now = new Date().toISOString();
           const current = this.#store.getMediaJob(id);
-          this.#store.updateMediaJob(id, {
+          this.#transition(id, {
             status: "progressing",
             progress: event.progress,
             ...(!current?.startedAt ? { startedAt: now } : {}),
-          });
-          this.#appendEvent(id, event);
+          }, event);
         } else if (event.type === "completed") {
           try {
             const artifact = await this.#writeArtifact(id, event.result);
             const now = new Date().toISOString();
             const resolution = currentResolutionWithArtifact(this.#store.getMediaJob(id)?.resolution, artifact.metadata);
-            this.#store.updateMediaJob(id, {
+            this.#transition(id, {
               status: "completed",
               progress: 1,
               artifactId: artifact.id,
               completedAt: now,
               ...(resolution ? { resolution } : {}),
-            });
-            // Persist completion metadata, not a second JSON expansion of the
-            // complete media byte array. The external artifact object is the sole
-            // durable content copy; replay only needs terminal state + artifact id.
-            this.#appendEvent(id, {
+            }, {
               type: "completed",
               result: {
                 ...event.result,
@@ -515,8 +511,7 @@ export class MediaJobCoordinator {
       // cancellation surfaces as AbortError), so terminal states arrive here.
       if (isAbortError(error)) {
         const now = new Date().toISOString();
-        this.#store.updateMediaJob(id, { status: "cancelled", cancelledAt: now });
-        this.#appendEvent(id, { type: "cancelled" });
+        this.#transition(id, { status: "cancelled", cancelledAt: now }, { type: "cancelled" });
         this.#recordUsage(id, "cancelled", scheduled.lane);
       } else {
         this.#fail(id, errorMessage(error), "generation_failed", scheduled.lane);
@@ -623,8 +618,7 @@ export class MediaJobCoordinator {
    *  the human-readable message. */
   #fail(id: string, message: string, errorCode = "generation_failed", lane?: ScheduledMediaJob["lane"]): void {
     const now = new Date().toISOString();
-    this.#store.updateMediaJob(id, { status: "failed", errorCode, completedAt: now });
-    this.#appendEvent(id, { type: "failed", error: message });
+    this.#transition(id, { status: "failed", errorCode, completedAt: now }, { type: "failed", error: message });
     this.#recordUsage(id, "failed", lane, errorCode);
   }
 
@@ -661,8 +655,11 @@ export class MediaJobCoordinator {
     }); } catch { /* Usage accounting is fail-open and never changes job outcome. */ }
   }
 
-  #appendEvent(id: string, event: MediaJobEvent): void {
-    const envelope = this.#store.appendMediaJobEvent(id, event, new Date().toISOString());
+  #transition(id: string, patch: Partial<Omit<MediaJobRecord, "id" | "enqueuedAt">>, event: MediaJobEvent): void {
+    const envelope = this.#store.withImmediateTransaction(() => {
+      this.#store.updateMediaJob(id, patch);
+      return this.#store.appendMediaJobEvent(id, event, new Date().toISOString());
+    });
     for (const listener of this.#listeners.get(id) ?? []) listener(envelope);
   }
 }

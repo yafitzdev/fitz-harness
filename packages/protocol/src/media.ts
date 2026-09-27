@@ -1,3 +1,4 @@
+import type { EngineStartupStep } from "./index.js";
 import type { MediaModality, MediaOperation } from "./domain.js";
 
 export type ActiveMediaJobStatus = "queued" | "started" | "progressing";
@@ -136,6 +137,7 @@ export interface MediaExecutionMetadata {
 }
 
 export interface MediaJobRecord {
+  startupSteps?: EngineStartupStep[];
   id: string;
   /** Client-generated identity used to make native job submission retry-safe. */
   clientRequestId?: string;
@@ -182,6 +184,7 @@ export interface MediaCreditRecord {
  *  mirroring `agent_events` — the event DTOs carry no sequence field. SSE replay
  *  reads rows in sequence order, exactly like agent-run events. */
 export type MediaJobEvent =
+  | { type: "startup"; steps: EngineStartupStep[] }
   | { type: "started"; providerJobId: string }
   | { type: "progress"; progress: number }
   | { type: "completed"; result: MediaGenerationResult }

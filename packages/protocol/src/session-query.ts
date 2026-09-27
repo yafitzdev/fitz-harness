@@ -43,6 +43,8 @@ export interface SessionQuerySnapshot {
   status: string;
   updatedAt: string;
   messages: SessionQueryMessage[];
+  pendingSubmission?: Record<string, unknown>;
+  generatedFiles?: Array<{ path: string; action: "created" | "edited"; createdAt: string }>;
   projection?: SessionProjection;
   forensics?: SessionForensicsBundle;
 }

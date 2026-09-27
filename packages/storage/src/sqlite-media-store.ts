@@ -11,6 +11,7 @@ import type {
   JobEvent,
   MediaPromptProvenance,
 } from "@fitz/protocol";
+import { inTransaction, ensureTimelineReference } from "./sqlite-workspace-store.js";
 import { SqliteJobStore } from "./sqlite-job-store.js";
 
 export interface MediaJobEventEnvelope {
@@ -21,6 +22,7 @@ export interface MediaJobEventEnvelope {
 }
 
 interface MediaJobRow {
+  startup_steps_json: string | null;
   id: string;
   client_request_id: string | null;
   source_job_id: string | null;
@@ -56,6 +58,12 @@ export class SqliteMediaStore {
   constructor(private readonly database: DatabaseSync, private readonly jobs = new SqliteJobStore(database)) {}
 
   createJob(job: MediaJobRecord): void {
+    inTransaction(this.database, () => {
+      this.createJobRecord(job);
+      if (job.sessionId) ensureTimelineReference(this.database, { id: `media-job:${job.id}`, sessionId: job.sessionId, kind: "media-job", content: { jobId: job.id }, createdAt: job.enqueuedAt });
+    });
+  }
+  private createJobRecord(job: MediaJobRecord): void {
     this.database
       .prepare(
         `INSERT INTO media_jobs (
@@ -113,7 +121,7 @@ export class SqliteMediaStore {
         `SELECT id, client_request_id, source_job_id, session_id, route_id, modality, status, params_json, execution_json, progress,
                 artifact_id, provider_job_id, error_code, enqueued_at, started_at,
                 completed_at, cancelled_at, created_by_user_id, created_by_device_id, credit_cost_cents,
-                prompt_provenance_json, resolution_json
+                prompt_provenance_json, resolution_json, startup_steps_json
          FROM media_jobs WHERE id = ?`,
       )
       .get(id) as MediaJobRow | undefined;
@@ -126,7 +134,7 @@ export class SqliteMediaStore {
         `SELECT id, client_request_id, source_job_id, session_id, route_id, modality, status, params_json, execution_json, progress,
                 artifact_id, provider_job_id, error_code, enqueued_at, started_at,
                 completed_at, cancelled_at, created_by_user_id, created_by_device_id, credit_cost_cents,
-                prompt_provenance_json, resolution_json
+                prompt_provenance_json, resolution_json, startup_steps_json
          FROM media_jobs WHERE client_request_id = ?`,
       )
       .get(clientRequestId) as MediaJobRow | undefined;
@@ -134,6 +142,9 @@ export class SqliteMediaStore {
   }
 
   updateJob(id: string, patch: Partial<Omit<MediaJobRecord, "id" | "enqueuedAt">>): void {
+    inTransaction(this.database, () => this.updateJobRecord(id, patch));
+  }
+  private updateJobRecord(id: string, patch: Partial<Omit<MediaJobRecord, "id" | "enqueuedAt">>): void {
     const assignments: string[] = [];
     const values: SQLInputValue[] = [];
     const set = (column: string, value: SQLInputValue | undefined): void => {
@@ -159,6 +170,7 @@ export class SqliteMediaStore {
     set("created_by_device_id", patch.createdByDeviceId);
     set("credit_cost_cents", patch.creditCostCents);
     set("prompt_provenance_json", patch.promptProvenance === undefined ? undefined : JSON.stringify(patch.promptProvenance));
+    set("startup_steps_json", patch.startupSteps === undefined ? undefined : JSON.stringify(patch.startupSteps));
     set("resolution_json", patch.resolution === undefined ? undefined : JSON.stringify(patch.resolution));
     if (assignments.length === 0) return;
     this.database.prepare(`UPDATE media_jobs SET ${assignments.join(", ")} WHERE id = ?`).run(...values, id);
@@ -187,7 +199,7 @@ export class SqliteMediaStore {
         `SELECT id, client_request_id, source_job_id, session_id, route_id, modality, status, params_json, execution_json, progress,
                 artifact_id, provider_job_id, error_code, enqueued_at, started_at,
                 completed_at, cancelled_at, created_by_user_id, created_by_device_id, credit_cost_cents,
-                prompt_provenance_json, resolution_json
+                prompt_provenance_json, resolution_json, startup_steps_json
          FROM media_jobs ${where} ORDER BY enqueued_at DESC LIMIT ?`,
       )
       .all(...values, options.limit ?? 100) as unknown as MediaJobRow[];
@@ -204,7 +216,8 @@ export class SqliteMediaStore {
     return Number(row.count);
   }
 
-  recoverInterruptedJobs(): number {
+  recoverInterruptedJobs(): number { return inTransaction(this.database, () => this.recoverJobs()); }
+  private recoverJobs(): number {
     const now = new Date().toISOString();
     const result = this.database
       .prepare(
@@ -219,7 +232,8 @@ export class SqliteMediaStore {
   }
 
   appendJobEvent(jobId: string, event: MediaJobEvent, timestamp: string): MediaJobEventEnvelope {
-    this.database.exec("BEGIN IMMEDIATE");
+    const ownsTransaction = !this.database.isTransaction;
+    if (ownsTransaction) this.database.exec("BEGIN IMMEDIATE");
     try {
       const row = this.database
         .prepare("SELECT COALESCE(MAX(sequence), 0) + 1 AS sequence FROM media_job_events WHERE job_id = ?")
@@ -229,10 +243,10 @@ export class SqliteMediaStore {
         .run(jobId, row.sequence, timestamp, event.type, JSON.stringify(event));
       const envelope = { jobId, sequence: row.sequence, timestamp, event };
       this.jobs.appendEvent(jobId, mediaJobEventToJobEvent(event), timestamp);
-      this.database.exec("COMMIT");
+      if (ownsTransaction) this.database.exec("COMMIT");
       return envelope;
     } catch (error) {
-      if (this.database.isTransaction) this.database.exec("ROLLBACK");
+      if (ownsTransaction) this.database.exec("ROLLBACK");
       throw error;
     }
   }
@@ -273,6 +287,7 @@ export class SqliteMediaStore {
 
 function mapMediaJob(row: MediaJobRow): MediaJobRecord {
   return {
+    ...(row.startup_steps_json ? { startupSteps: JSON.parse(row.startup_steps_json) } : {}),
     id: row.id,
     ...(row.client_request_id ? { clientRequestId: row.client_request_id } : {}),
     ...(row.source_job_id ? { sourceJobId: row.source_job_id } : {}),
@@ -314,6 +329,7 @@ function mediaJobToJobPatch(job: MediaJobRecord): Parameters<SqliteJobStore["upd
 }
 
 function mediaJobEventToJobEvent(event: MediaJobEvent): JobEvent {
+  if (event.type === "startup") return { type: "updated", sourceType: event.type };
   if (event.type === "started") return { type: "started", status: "running", sourceType: event.type, data: { providerJobId: event.providerJobId } };
   if (event.type === "progress") return { type: "progress", status: "progressing", progress: event.progress, sourceType: event.type };
   if (event.type === "completed") return { type: "completed", status: "completed", sourceType: event.type, data: { mimeType: event.result.mimeType, byteSize: event.result.byteSize } };

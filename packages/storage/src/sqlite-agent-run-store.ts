@@ -9,7 +9,7 @@ import type {
   TranscriptEntryRecord,
   JobEvent,
 } from "@fitz/protocol";
-import { projectAgentEvent } from "./sqlite-workspace-store.js";
+import { projectAgentEvent, inTransaction, ensureTimelineReference } from "./sqlite-workspace-store.js";
 import { SqliteJobStore } from "./sqlite-job-store.js";
 
 interface AgentRunRow {
@@ -166,6 +166,14 @@ export class SqliteAgentRunStore {
   }
 
   saveRunPlan(plan: AgentRunPlan, expectedRevision?: number): boolean {
+    return inTransaction(this.database, () => {
+      const saved = this.savePlanRecord(plan, expectedRevision);
+      const run = this.getRun(plan.runId);
+      if (saved && run?.sessionId) ensureTimelineReference(this.database, { id: `plan:${plan.runId}`, sessionId: run.sessionId, kind: "plan", content: { runId: plan.runId }, createdAt: plan.createdAt });
+      return saved;
+    });
+  }
+  private savePlanRecord(plan: AgentRunPlan, expectedRevision?: number): boolean {
     const existing = this.getRunPlan(plan.runId);
     if (expectedRevision !== undefined && existing?.revision !== expectedRevision) return false;
     if (!existing) {
