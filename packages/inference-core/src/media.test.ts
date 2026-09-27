@@ -29,6 +29,7 @@ import { EngineAdapterRegistry, isMediaEngineAdapter } from "./adapter.js";
 import { ManualClock } from "./clock.js";
 import { LifecycleEventBus } from "./event-bus.js";
 import { LifecycleManager } from "./lifecycle-manager.js";
+import { ResourceGovernor } from "./resources.js";
 import { RouteNotFoundError, RouteResolver } from "./route-resolver.js";
 import { InferenceScheduler } from "./scheduler.js";
 import { GpuThermalGuard } from "./thermal.js";
@@ -555,10 +556,12 @@ describe("InferenceScheduler media jobs", () => {
   it("retains successful media for five minutes even when the recipe declares an idle TTL", async () => {
     const clock = new ManualClock(Date.UTC(2026, 6, 31));
     const mediaAdapter = new MediaFakeEngineAdapter();
+    const thermalGuard = safeThermalGuard();
     const lifecycle = new LifecycleManager({
       adapters: new EngineAdapterRegistry([mediaAdapter]),
       clock,
-      thermalGuard: safeThermalGuard(),
+      resources: new ResourceGovernor(thermalGuard.monitor),
+      thermalGuard,
     });
     const scheduler = new InferenceScheduler(
       new RouteResolver([route("video", "media-recipe", "video")], [mediaRecipe("media-recipe", 5, "video")]),

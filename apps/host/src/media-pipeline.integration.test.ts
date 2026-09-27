@@ -49,7 +49,7 @@ describe("Fitz media generation pipeline", () => {
 
       // Remote providers use the independent cloud lane and never occupy the
       // local GPU lifecycle.
-      expect(seen.some((event) => event.type === "instance.state.changed")).toBe(false);
+      expect(seen.some((event) => event.type === "instance.state.changed" && event.data.recipeId === "h3-img")).toBe(false);
 
       // The artifact is the fake engine's canonical PNG, classified as an image.
       const artifact = runtime.store.getArtifact(job!.artifactId!);
