@@ -19,8 +19,8 @@
     "typecheck": "tsc -b --pretty false"
   },
   "dependencies": {
-    "@earendil-works/pi-ai": "0.83.0",
-    "@earendil-works/pi-coding-agent": "0.83.0",
+    "@earendil-works/pi-ai": "0.86.0",
+    "@earendil-works/pi-coding-agent": "0.86.0",
     "@fitz/agent-core": "workspace:*",
     "@fitz/protocol": "workspace:*",
     "pi-web-access": "0.18.0",

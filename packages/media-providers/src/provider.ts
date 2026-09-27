@@ -1,10 +1,13 @@
-import type { MediaGenerationRequest, MediaModality, ModalityCapabilities } from "@fitz/protocol";
+import type { MediaGenerationRequest, MediaModality, MediaOperation, ModalityCapabilities } from "@fitz/protocol";
 import type { MediaJobHandle, MediaJobPoll } from "@fitz/inference-core";
 
 export interface ProviderModel {
   modelId: string;
   /** Output modalities this model can generate. */
   modalities: MediaModality[];
+  /** Semantic operations this model/provider path can execute.  Omitted
+   * means generation-only for discovered legacy catalog entries. */
+  operations?: MediaOperation[];
   limits?: ModalityCapabilities["limits"];
 }
 
@@ -13,6 +16,7 @@ export interface ProviderModel {
 export interface ProviderCatalogEntry {
   modelId: string;
   modalities: MediaModality[];
+  operations?: MediaOperation[];
   limits?: ModalityCapabilities["limits"];
 }
 

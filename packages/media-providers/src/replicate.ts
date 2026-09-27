@@ -46,6 +46,7 @@ export class ReplicateProvider implements MediaProvider {
     return entries.map((entry) => ({
       modelId: entry.modelId,
       modalities: entry.modalities,
+      ...(entry.operations ? { operations: entry.operations } : {}),
       ...(entry.limits ? { limits: entry.limits } : {}),
     }));
   }

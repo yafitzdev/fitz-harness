@@ -267,7 +267,9 @@ export class ComfyUIEngineAdapter implements MediaEngineAdapter<ComfyUIHandle> {
     const references = await this.#uploadReferences(instance, params, signal);
     const bound = request.params.operation === "reference"
       ? bindReferenceInputs(graph, references, instance.config.comfyuiReferenceBindings!)
-      : graph;
+      : request.params.operation === "edit" && instance.config.comfyuiEditReferenceBindings
+        ? bindReferenceInputs(graph, references, instance.config.comfyuiEditReferenceBindings)
+        : graph;
     const substituted = substituteWorkflow(bound, params, overrides, references.map((reference) => reference.name));
     const clientId = randomUUID();
     // Open the progress socket before POSTing so it is (likely) connected by

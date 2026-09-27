@@ -889,4 +889,17 @@ export const MIGRATIONS: readonly Migration[] = [
       CREATE INDEX idx_session_message_queue_session ON session_message_queue(session_id, position);
     `,
   },
+  {
+    version: 36,
+    // Media prompt proposals remain optional and host-owned. Keep their
+    // provenance separate from provider-facing params so retries and audits
+    // can explain the user's choice without leaking UI metadata to engines.
+    sql: `ALTER TABLE media_jobs ADD COLUMN prompt_provenance_json TEXT;`,
+  },
+  {
+    version: 37,
+    // Preserve canvas intent and the dimensions observed in the completed
+    // artifact without expanding the provider-facing params JSON.
+    sql: `ALTER TABLE media_jobs ADD COLUMN resolution_json TEXT;`,
+  },
 ] as const;

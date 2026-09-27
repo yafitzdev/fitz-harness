@@ -110,6 +110,25 @@ export class SqliteAgentRunStore {
     return rows.map((row) => this.withRunState(mapAgentRun(row)));
   }
 
+  /** Returns only safe, host-restart interruptions that are eligible for an
+   * automatic continuation. Keeping this query in the storage layer avoids
+   * making recovery depend on an arbitrary page size from the general run
+   * listing API. */
+  listResumableHostRestartRuns(limit = 1_000): AgentRunRecord[] {
+    const rows = this.database
+      .prepare(`SELECT ${RUN_COLUMNS.split(", ").map((column) => `r.${column}`).join(", ")}
+        FROM agent_runs r
+        JOIN agent_run_state s ON s.run_id = r.id
+        WHERE r.status = 'interrupted'
+          AND r.error = 'host_restarted'
+          AND r.session_id IS NOT NULL
+          AND s.resumable = 1
+        ORDER BY r.created_at ASC, r.rowid ASC
+        LIMIT ?`)
+      .all(limit) as unknown as AgentRunRow[];
+    return rows.map((row) => this.withRunState(mapAgentRun(row)));
+  }
+
   listRunsForSession(sessionId: string): AgentRunRecord[] {
     const rows = this.database.prepare(`SELECT ${RUN_COLUMNS} FROM agent_runs WHERE session_id = ? ORDER BY created_at, id`).all(sessionId) as unknown as AgentRunRow[];
     return rows.map((row) => this.withRunState(mapAgentRun(row)));

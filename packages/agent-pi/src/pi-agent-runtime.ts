@@ -1,6 +1,6 @@
 import type { AgentRuntime, AgentRuntimeEvent, AgentRuntimeRun, AgentRuntimeRunOptions } from "@fitz/agent-core";
 import type { AgentRunRequest, ChatMessage, ToolAccessMode } from "@fitz/protocol";
-import type { Message, Model } from "@earendil-works/pi-ai/compat";
+import type { JsonObject, JsonValue, Message, Model } from "@earendil-works/pi-ai/compat";
 import type { AgentToolResult, ToolDefinition } from "@earendil-works/pi-coding-agent";
 export type { ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { existsSync } from "node:fs";
@@ -104,6 +104,8 @@ export type PiSessionFactory = (options: {
   llmRoot: string;
   thinkingLevel?: ThinkingLevel;
   thinkingFormat?: ThinkingFormat;
+  /** Whether the selected model endpoint accepts strict function schemas. */
+  supportsStrictMode?: boolean;
   /** Hard cap applied after secret redaction and before a tool result enters
    * model history. The marker tells the model to request a narrower slice. */
   maxToolResultChars?: number;
@@ -142,6 +144,8 @@ export interface PiAgentRuntimeOptions {
   /** Provider wire format selected from the resolved recipe. Reasoning events
    * remain one engine-agnostic Fitz contract regardless of this transport. */
   thinkingFormat?: ThinkingFormat | ((request: AgentRunRequest, context?: AgentRuntimeRunOptions) => ThinkingFormat | undefined);
+  /** Per-route capability; the runtime never infers this from an engine name. */
+  supportsStrictMode?: boolean | ((request: AgentRunRequest, context?: AgentRuntimeRunOptions) => boolean);
   /** Maximum substantive root-agent tool calls. Planning and delegation calls
    * are exempt; delegated workers retain their versioned role budgets. */
   toolCallBudget?: number | ((request: AgentRunRequest, context?: AgentRuntimeRunOptions) => number | undefined);
@@ -213,6 +217,7 @@ export class PiAgentRuntime implements AgentRuntime {
   readonly #contextWindow: number | ((request: AgentRunRequest, context?: AgentRuntimeRunOptions) => number);
   readonly #thinkingLevel: ThinkingLevel | ((request: AgentRunRequest, context?: AgentRuntimeRunOptions) => ThinkingLevel);
   readonly #thinkingFormat: ThinkingFormat | ((request: AgentRunRequest, context?: AgentRuntimeRunOptions) => ThinkingFormat | undefined) | undefined;
+  readonly #supportsStrictMode: boolean | ((request: AgentRunRequest, context?: AgentRuntimeRunOptions) => boolean) | undefined;
   readonly #toolCallBudget: number | ((request: AgentRunRequest, context?: AgentRuntimeRunOptions) => number | undefined) | undefined;
   readonly #createSession: PiSessionFactory;
   readonly #requestToolApproval: ToolApprovalRequester | undefined;
@@ -235,6 +240,7 @@ export class PiAgentRuntime implements AgentRuntime {
     this.#contextWindow = options.contextWindow ?? 100_000;
     this.#thinkingLevel = options.thinkingLevel ?? "off";
     this.#thinkingFormat = options.thinkingFormat;
+    this.#supportsStrictMode = options.supportsStrictMode;
     this.#toolCallBudget = options.toolCallBudget;
     this.#createSession = options.createSession ?? createSdkSession;
     this.#requestToolApproval = options.requestToolApproval;
@@ -261,6 +267,7 @@ export class PiAgentRuntime implements AgentRuntime {
     const contextWindow = typeof this.#contextWindow === "function" ? this.#contextWindow(request, options) : this.#contextWindow;
     const thinkingLevel = typeof this.#thinkingLevel === "function" ? this.#thinkingLevel(request, options) : this.#thinkingLevel;
     const thinkingFormat = typeof this.#thinkingFormat === "function" ? this.#thinkingFormat(request, options) : this.#thinkingFormat;
+    const supportsStrictMode = typeof this.#supportsStrictMode === "function" ? this.#supportsStrictMode(request, options) : this.#supportsStrictMode;
     const input: Array<"text" | "image"> = request.messages.some((message) =>
       Array.isArray(message.content) && message.content.some((part) => part.type === "image_url"))
       ? ["text", "image"] : ["text"];
@@ -288,6 +295,7 @@ export class PiAgentRuntime implements AgentRuntime {
         llmRoot: this.#llmRoot,
         thinkingLevel,
         ...(thinkingFormat ? { thinkingFormat } : {}),
+        ...(supportsStrictMode !== undefined ? { supportsStrictMode } : {}),
         maxToolResultChars: request.delegation ? 8_000 : 12_000,
         ...(this.#spillToolResult ? { spillResult: (spill) => this.#spillToolResult!({ ...spill, ...(options?.runId ? { runId: options.runId } : {}), ...(request.sessionId ? { sessionId: request.sessionId } : {}) }) } : {}),
         ...(request.delegation ? { compaction: delegatedCompaction(contextWindow, request.maxTokens ?? 16_384) } : {}),
@@ -571,7 +579,7 @@ async function createSdkSession(options: Parameters<PiSessionFactory>[0]): Promi
     });
   }
   const modelRuntime = await sdk.ModelRuntime.create({ modelsPath: null });
-  await modelRuntime.setRuntimeApiKey("openrouter", options.apiKey, { allowNetwork: false });
+  await modelRuntime.setRuntimeApiKey("openrouter", options.apiKey);
   const model: Model<"openai-completions"> = {
     id: options.routeId,
     name: `Fitz ${options.routeId}`,
@@ -590,7 +598,7 @@ async function createSdkSession(options: Parameters<PiSessionFactory>[0]): Promi
       supportsReasoningEffort: false,
       supportsUsageInStreaming: true,
       maxTokensField: "max_tokens",
-      supportsStrictMode: true,
+      supportsStrictMode: options.supportsStrictMode ?? true,
       ...(options.thinkingFormat === "ninfer"
         ? { thinkingFormat: "chat-template" as const, chatTemplateKwargs: { preserve_thinking: true } }
         : options.thinkingFormat ? { thinkingFormat: options.thinkingFormat } : {}),
@@ -739,7 +747,7 @@ async function createSdkSession(options: Parameters<PiSessionFactory>[0]): Promi
     ...(options.requestInstructions ? { requestInstructions: options.requestInstructions } : {}),
     ...(options.runInstructions ? { runInstructions: options.runInstructions } : {}),
     // Extensions may declare an append-only resource contribution. Per-turn
-    // whole-prompt rewrites are constrained by prepareNextTurnWithContext below.
+    // whole-prompt rewrites are constrained by the Fitz-owned before_agent_start hook above.
     extensionInstructions: resourceLoader.getAppendSystemPrompt(),
   });
   // The Fitz inline extension runs after user extensions and rebases Pi's seed
@@ -753,18 +761,6 @@ async function createSdkSession(options: Parameters<PiSessionFactory>[0]): Promi
     for (const message of seededHistory) session.sessionManager.appendMessage(message);
   }
   const withheldAnswerToolCalls = new Set<string>();
-  const previousPrepareNextTurnWithContext = session.agent.prepareNextTurnWithContext;
-  session.agent.prepareNextTurnWithContext = async (turn, signal) => {
-    const prepared = await previousPrepareNextTurnWithContext?.(turn, signal);
-    const context = { ...turn.context, ...(prepared?.context ?? {}) };
-    return {
-      ...(prepared ?? {}),
-      context: {
-        ...context,
-        systemPrompt: constrainSystemPrompt(turn.context.systemPrompt, prepared?.context?.systemPrompt),
-      },
-    };
-  };
   const previousTransformContext = session.agent.transformContext;
   session.agent.transformContext = async (messages, signal) => {
     const transformed = previousTransformContext ? await previousTransformContext(messages, signal) : messages;
@@ -871,6 +867,8 @@ function workContextHeaders(context: PiWorkContext): Record<string, string> {
     ...(context.ownerUserId ? { "x-fitz-owner-user-id": context.ownerUserId } : {}),
     ...(context.ownerDeviceId ? { "x-fitz-owner-device-id": context.ownerDeviceId } : {}),
     ...(context.sessionId ? { "x-fitz-session-id": context.sessionId } : {}),
+    ...(context.intentId ? { "x-fitz-intent-id": context.intentId } : {}),
+    ...(context.intentReservationId ? { "x-fitz-intent-reservation-id": context.intentReservationId } : {}),
   };
 }
 
@@ -1049,10 +1047,12 @@ function imageContentFromUrl(url: string): Array<{ type: "image"; mimeType: stri
     : [{ type: "text", text: `[Historical image reference: ${url}]` }];
 }
 
-function parseToolArguments(value: string): Record<string, unknown> {
+function parseToolArguments(value: string): JsonObject {
   try {
     const parsed: unknown = JSON.parse(value);
-    return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed as Record<string, unknown> : { value: parsed };
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed)
+      ? parsed as JsonObject
+      : { value: parsed as JsonValue };
   } catch {
     return { raw: value };
   }

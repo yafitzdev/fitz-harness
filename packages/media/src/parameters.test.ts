@@ -16,6 +16,11 @@ describe("validateMediaGenerationParams", () => {
     expect(validateMediaGenerationParams({ prompt: "image" })).not.toHaveProperty("lyrics");
   });
 
+  it("normalizes explicit canvas dimensions without swapping orientation", () => {
+    expect(validateMediaGenerationParams({ prompt: "portrait", size: " 1500X2000 " })).toEqual({ prompt: "portrait", size: "1500x2000" });
+    expect(() => validateMediaGenerationParams({ prompt: "bad", size: "1500" })).toThrow("size");
+  });
+
   it.each([
     [{ prompt: "x", durationSeconds: 0 }, "durationSeconds"],
     [{ prompt: "x", fps: -1 }, "fps"],
@@ -29,7 +34,7 @@ describe("validateMediaGenerationParams", () => {
   it("requires a source image for an explicit edit", () => {
     expect(() => validateMediaGenerationParams({ prompt: "make it blue", operation: "edit" })).toThrow("source image reference");
     expect(validateMediaGenerationParams({ prompt: "make it blue", operation: "edit", refs: [{ artifactId: "source" }] })).toEqual({
-      prompt: "make it blue", operation: "edit", refs: [{ artifactId: "source" }],
+      prompt: "make it blue", operation: "edit", refs: [{ artifactId: "source", role: "source" }],
     });
   });
 
@@ -39,7 +44,7 @@ describe("validateMediaGenerationParams", () => {
       prompt: "make it move", operation: "animate", refs: [{ artifactId: "one" }, { artifactId: "two" }],
     })).toThrow("exactly one");
     expect(validateMediaGenerationParams({ prompt: "make it move", operation: "animate", refs: [{ artifactId: "source" }] })).toEqual({
-      prompt: "make it move", operation: "animate", refs: [{ artifactId: "source" }],
+      prompt: "make it move", operation: "animate", refs: [{ artifactId: "source", role: "source" }],
     });
   });
 
@@ -52,7 +57,22 @@ describe("validateMediaGenerationParams", () => {
     })).toEqual({
       prompt: "match this voice",
       operation: "reference",
-      refs: [{ artifactId: "voice", modality: "audio" }],
+      refs: [{ artifactId: "voice", modality: "audio", role: "context" }],
+    });
+  });
+
+  it("requires explicit operation semantics for references", () => {
+    expect(() => validateMediaGenerationParams({ prompt: "use this", refs: [{ artifactId: "source" }] })).toThrow("explicit operation");
+    expect(() => validateMediaGenerationParams({ prompt: "use this", operation: "generate", refs: [{ artifactId: "source" }] })).toThrow("cannot include");
+  });
+
+  it("honors an explicitly marked source even when it is not first in the legacy array", () => {
+    expect(validateMediaGenerationParams({
+      prompt: "edit this", operation: "edit",
+      refs: [{ artifactId: "context", role: "context" }, { artifactId: "source", role: "source" }],
+    })).toEqual({
+      prompt: "edit this", operation: "edit",
+      refs: [{ artifactId: "source", role: "source" }, { artifactId: "context", role: "context" }],
     });
   });
 });

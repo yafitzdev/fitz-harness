@@ -16,6 +16,7 @@ describe("SqliteStore media persistence", () => {
       status: "queued",
       execution: { recipeId: "h3", recipeDisplayName: "MiniMax H3", modelId: "minimax-h3", adapter: "media-fake" },
       params: { prompt: "a cat", durationSeconds: 5 },
+      resolution: { mode: "explicit", requestedSize: "1500x2000", effectiveSize: "1504x2016" },
       enqueuedAt: now,
       createdByUserId: "user-1",
       createdByDeviceId: "device-1",

@@ -849,6 +849,7 @@ describe("PiAgentRuntime", () => {
         cwd,
         baseUrl: `http://127.0.0.1:${address.port}/v1`,
         apiKey: "private-pi-token",
+        supportsStrictMode: false,
         spillToolResult: async ({ content }) => { const path = join(cwd, ".fitz", "tool-results", "probe.txt"); await mkdir(dirname(path), { recursive: true }); await writeFile(path, JSON.stringify(content), "utf8"); return { path }; },
       });
       const events = [];
@@ -857,6 +858,7 @@ describe("PiAgentRuntime", () => {
       expect(authorizations).toEqual(["Bearer private-pi-token", "Bearer private-pi-token"]);
       expect(requests[0].model).toBe("smart");
       expect(requests[0].tools[0]).toMatchObject({ type: "function", function: { name: "read" } });
+      expect(requests[0].tools.every((tool: any) => !("strict" in tool.function))).toBe(true);
       expect(requests[0].tools.map((tool: any) => tool.function?.name ?? tool.name)).toEqual(expect.arrayContaining([
         "read", "bash", "edit", "write", "grep", "find", "ls",
         "web_search", "source_check", "fetch_content", "get_search_content",

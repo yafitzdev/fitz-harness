@@ -7,7 +7,9 @@ import type {
   MediaJobRecord,
   MediaJobStatus,
   MediaModality,
+  MediaResolutionTrace,
   JobEvent,
+  MediaPromptProvenance,
 } from "@fitz/protocol";
 import { SqliteJobStore } from "./sqlite-job-store.js";
 
@@ -39,6 +41,8 @@ interface MediaJobRow {
   created_by_user_id: string | null;
   created_by_device_id: string | null;
   credit_cost_cents: number | null;
+  prompt_provenance_json: string | null;
+  resolution_json: string | null;
 }
 
 export interface ListMediaJobsOptions {
@@ -57,8 +61,9 @@ export class SqliteMediaStore {
         `INSERT INTO media_jobs (
           id, client_request_id, source_job_id, session_id, route_id, modality, status, params_json, execution_json, progress,
           artifact_id, provider_job_id, error_code, enqueued_at, started_at,
-          completed_at, cancelled_at, created_by_user_id, created_by_device_id, credit_cost_cents
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          completed_at, cancelled_at, created_by_user_id, created_by_device_id, credit_cost_cents,
+          prompt_provenance_json, resolution_json
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         job.id,
@@ -81,6 +86,8 @@ export class SqliteMediaStore {
         job.createdByUserId ?? null,
         job.createdByDeviceId ?? null,
         job.creditCostCents ?? null,
+        job.promptProvenance ? JSON.stringify(job.promptProvenance) : null,
+        job.resolution ? JSON.stringify(job.resolution) : null,
       );
     this.jobs.create({
       id: job.id,
@@ -105,7 +112,8 @@ export class SqliteMediaStore {
       .prepare(
         `SELECT id, client_request_id, source_job_id, session_id, route_id, modality, status, params_json, execution_json, progress,
                 artifact_id, provider_job_id, error_code, enqueued_at, started_at,
-                completed_at, cancelled_at, created_by_user_id, created_by_device_id, credit_cost_cents
+                completed_at, cancelled_at, created_by_user_id, created_by_device_id, credit_cost_cents,
+                prompt_provenance_json, resolution_json
          FROM media_jobs WHERE id = ?`,
       )
       .get(id) as MediaJobRow | undefined;
@@ -117,7 +125,8 @@ export class SqliteMediaStore {
       .prepare(
         `SELECT id, client_request_id, source_job_id, session_id, route_id, modality, status, params_json, execution_json, progress,
                 artifact_id, provider_job_id, error_code, enqueued_at, started_at,
-                completed_at, cancelled_at, created_by_user_id, created_by_device_id, credit_cost_cents
+                completed_at, cancelled_at, created_by_user_id, created_by_device_id, credit_cost_cents,
+                prompt_provenance_json, resolution_json
          FROM media_jobs WHERE client_request_id = ?`,
       )
       .get(clientRequestId) as MediaJobRow | undefined;
@@ -149,6 +158,8 @@ export class SqliteMediaStore {
     set("created_by_user_id", patch.createdByUserId);
     set("created_by_device_id", patch.createdByDeviceId);
     set("credit_cost_cents", patch.creditCostCents);
+    set("prompt_provenance_json", patch.promptProvenance === undefined ? undefined : JSON.stringify(patch.promptProvenance));
+    set("resolution_json", patch.resolution === undefined ? undefined : JSON.stringify(patch.resolution));
     if (assignments.length === 0) return;
     this.database.prepare(`UPDATE media_jobs SET ${assignments.join(", ")} WHERE id = ?`).run(...values, id);
     const current = this.getJob(id);
@@ -175,7 +186,8 @@ export class SqliteMediaStore {
       .prepare(
         `SELECT id, client_request_id, source_job_id, session_id, route_id, modality, status, params_json, execution_json, progress,
                 artifact_id, provider_job_id, error_code, enqueued_at, started_at,
-                completed_at, cancelled_at, created_by_user_id, created_by_device_id, credit_cost_cents
+                completed_at, cancelled_at, created_by_user_id, created_by_device_id, credit_cost_cents,
+                prompt_provenance_json, resolution_json
          FROM media_jobs ${where} ORDER BY enqueued_at DESC LIMIT ?`,
       )
       .all(...values, options.limit ?? 100) as unknown as MediaJobRow[];
@@ -281,6 +293,8 @@ function mapMediaJob(row: MediaJobRow): MediaJobRecord {
     ...(row.created_by_user_id ? { createdByUserId: row.created_by_user_id } : {}),
     ...(row.created_by_device_id ? { createdByDeviceId: row.created_by_device_id } : {}),
     ...(row.credit_cost_cents !== null ? { creditCostCents: row.credit_cost_cents } : {}),
+    ...(row.prompt_provenance_json ? { promptProvenance: JSON.parse(row.prompt_provenance_json) as MediaPromptProvenance } : {}),
+    ...(row.resolution_json ? { resolution: JSON.parse(row.resolution_json) as MediaResolutionTrace } : {}),
   };
 }
 

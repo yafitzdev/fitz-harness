@@ -292,6 +292,9 @@ export class SqliteStore {
   listAgentRuns(ownerUserId?: string, limit = 100): AgentRunRecord[] {
     return this.#agentRuns.listRuns(ownerUserId, limit);
   }
+  listResumableHostRestartAgentRuns(limit = 1_000): AgentRunRecord[] {
+    return this.#agentRuns.listResumableHostRestartRuns(limit);
+  }
   listAgentRunsForSession(sessionId: string): AgentRunRecord[] { return this.#agentRuns.listRunsForSession(sessionId); }
   listAgentChildRuns(parentRunId: string): AgentRunRecord[] { return this.#agentRuns.listChildRuns(parentRunId); }
   getAgentRunRequest(id: string): AgentRunRequest | undefined { return this.#agentRuns.getRunRequest(id); }

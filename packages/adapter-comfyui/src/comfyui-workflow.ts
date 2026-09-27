@@ -18,6 +18,9 @@ export interface ComfyUIReferenceBindings {
   videoInputPrefix?: string;
   videoAudioInputPrefix?: string;
   audioInputPrefix?: string;
+  /** Index used for the first input of each modality. Most ComfyUI
+   * autogrow inputs are zero-based; Qwen Image 2.1 names them image_1...10. */
+  indexBase?: number;
 }
 
 export interface ComfyUIUploadedReference {
@@ -39,6 +42,7 @@ export interface ComfyUIConfiguration {
   comfyuiWorkflow?: Readonly<Record<string, unknown>>;
   comfyuiEditWorkflow?: Readonly<Record<string, unknown>>;
   comfyuiAnimateWorkflow?: Readonly<Record<string, unknown>>;
+  comfyuiEditReferenceBindings?: ComfyUIReferenceBindings;
   comfyuiReferenceWorkflow?: Readonly<Record<string, unknown>>;
   comfyuiReferenceBindings?: ComfyUIReferenceBindings;
   comfyuiWorkflowPath?: string;
@@ -64,6 +68,7 @@ export function readComfyUIConfiguration(recipe: Recipe): ComfyUIConfiguration {
     ...(value.comfyuiWorkflow !== undefined ? { comfyuiWorkflow: parseWorkflowValue(value.comfyuiWorkflow) } : {}),
     ...(value.comfyuiEditWorkflow !== undefined ? { comfyuiEditWorkflow: parseWorkflowValue(value.comfyuiEditWorkflow) } : {}),
     ...(value.comfyuiAnimateWorkflow !== undefined ? { comfyuiAnimateWorkflow: parseWorkflowValue(value.comfyuiAnimateWorkflow) } : {}),
+    ...(value.comfyuiEditReferenceBindings !== undefined ? { comfyuiEditReferenceBindings: readReferenceBindings(value.comfyuiEditReferenceBindings, "comfyuiEditReferenceBindings") } : {}),
     ...(value.comfyuiReferenceWorkflow !== undefined ? { comfyuiReferenceWorkflow: parseWorkflowValue(value.comfyuiReferenceWorkflow) } : {}),
     ...(value.comfyuiReferenceBindings !== undefined ? { comfyuiReferenceBindings: readReferenceBindings(value.comfyuiReferenceBindings) } : {}),
     ...(value.comfyuiWorkflowPath !== undefined ? { comfyuiWorkflowPath: stringValue(value.comfyuiWorkflowPath, "comfyuiWorkflowPath") } : {}),
@@ -94,6 +99,13 @@ export function validateComfyUIConfiguration(recipe: Recipe): ValidationIssue[] 
     }
     if (config.comfyuiAnimateWorkflow !== undefined && !isComfyUIWorkflowGraph(config.comfyuiAnimateWorkflow)) {
       issues.push({ level: "error", code: "invalid_animate_workflow_graph", message: "comfyuiAnimateWorkflow must be a non-empty object of { class_type, inputs } nodes" });
+    }
+    if (config.comfyuiEditReferenceBindings && config.comfyuiEditWorkflow
+      && !(config.comfyuiEditReferenceBindings.targetNodeId in config.comfyuiEditWorkflow)) {
+      issues.push({ level: "error", code: "missing_edit_reference_target", message: "comfyuiEditReferenceBindings.targetNodeId is not present in comfyuiEditWorkflow" });
+    }
+    if (config.comfyuiEditReferenceBindings && !config.comfyuiEditWorkflow) {
+      issues.push({ level: "error", code: "incomplete_edit_reference_workflow", message: "comfyuiEditReferenceBindings requires comfyuiEditWorkflow" });
     }
     if (config.comfyuiReferenceWorkflow !== undefined && !isComfyUIWorkflowGraph(config.comfyuiReferenceWorkflow)) {
       issues.push({ level: "error", code: "invalid_reference_workflow_graph", message: "comfyuiReferenceWorkflow must be a non-empty object of { class_type, inputs } nodes" });
@@ -204,7 +216,7 @@ export function bindReferenceInputs(
   let nextId = nextWorkflowNodeId(clone);
 
   for (const reference of references) {
-    const index = counters[reference.modality]++;
+    const index = counters[reference.modality]++ + (bindings.indexBase ?? 0);
     const loadId = String(nextId++);
     if (reference.modality === "image") {
       const prefix = requiredBindingPrefix(bindings.imageInputPrefix, "image");
@@ -294,7 +306,11 @@ function parseSize(size: string | undefined): { width: number; height: number } 
   if (!size) return undefined;
   const match = /^(\d+)[xX](\d+)$/.exec(size.trim());
   if (!match) return undefined;
-  return { width: Number(match[1]), height: Number(match[2]) };
+  const width = Number(match[1]);
+  const height = Number(match[2]);
+  return Number.isSafeInteger(width) && width > 0 && Number.isSafeInteger(height) && height > 0
+    ? { width, height }
+    : undefined;
 }
 
 function parseWorkflowValue(value: unknown): Readonly<Record<string, unknown>> {
@@ -333,20 +349,21 @@ function readComfyUIOverrides(value: unknown): ComfyUIWorkflowOverrides {
   };
 }
 
-function readReferenceBindings(value: unknown): ComfyUIReferenceBindings {
-  if (!isRecord(value)) throw new TypeError("comfyuiReferenceBindings must be an object");
+function readReferenceBindings(value: unknown, name = "comfyuiReferenceBindings"): ComfyUIReferenceBindings {
+  if (!isRecord(value)) throw new TypeError(`${name} must be an object`);
   const bindings: ComfyUIReferenceBindings = {
-    targetNodeId: stringValue(value.targetNodeId, "comfyuiReferenceBindings.targetNodeId"),
-    ...(value.imageInputPrefix !== undefined ? { imageInputPrefix: stringValue(value.imageInputPrefix, "comfyuiReferenceBindings.imageInputPrefix") } : {}),
-    ...(value.videoInputPrefix !== undefined ? { videoInputPrefix: stringValue(value.videoInputPrefix, "comfyuiReferenceBindings.videoInputPrefix") } : {}),
-    ...(value.videoAudioInputPrefix !== undefined ? { videoAudioInputPrefix: stringValue(value.videoAudioInputPrefix, "comfyuiReferenceBindings.videoAudioInputPrefix") } : {}),
-    ...(value.audioInputPrefix !== undefined ? { audioInputPrefix: stringValue(value.audioInputPrefix, "comfyuiReferenceBindings.audioInputPrefix") } : {}),
+    targetNodeId: stringValue(value.targetNodeId, `${name}.targetNodeId`),
+    ...(value.imageInputPrefix !== undefined ? { imageInputPrefix: stringValue(value.imageInputPrefix, `${name}.imageInputPrefix`) } : {}),
+    ...(value.videoInputPrefix !== undefined ? { videoInputPrefix: stringValue(value.videoInputPrefix, `${name}.videoInputPrefix`) } : {}),
+    ...(value.videoAudioInputPrefix !== undefined ? { videoAudioInputPrefix: stringValue(value.videoAudioInputPrefix, `${name}.videoAudioInputPrefix`) } : {}),
+    ...(value.audioInputPrefix !== undefined ? { audioInputPrefix: stringValue(value.audioInputPrefix, `${name}.audioInputPrefix`) } : {}),
+    ...(value.indexBase !== undefined ? { indexBase: nonNegativeInteger(value.indexBase, `${name}.indexBase`) } : {}),
   };
   if (!bindings.imageInputPrefix && !bindings.videoInputPrefix && !bindings.audioInputPrefix) {
-    throw new TypeError("comfyuiReferenceBindings must declare at least one media input prefix");
+    throw new TypeError(`${name} must declare at least one media input prefix`);
   }
   if (bindings.videoAudioInputPrefix && !bindings.videoInputPrefix) {
-    throw new TypeError("comfyuiReferenceBindings.videoAudioInputPrefix requires videoInputPrefix");
+    throw new TypeError(`${name}.videoAudioInputPrefix requires videoInputPrefix`);
   }
   return bindings;
 }
@@ -401,6 +418,13 @@ function stringArray(value: unknown, name: string): string[] {
 function nonNegativeNumber(value: unknown, name: string): number {
   if (typeof value !== "number" || !Number.isFinite(value) || value < 0) {
     throw new TypeError(`${name} must be a finite non-negative number`);
+  }
+  return value;
+}
+
+function nonNegativeInteger(value: unknown, name: string): number {
+  if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 0) {
+    throw new TypeError(`${name} must be a safe non-negative integer`);
   }
   return value;
 }

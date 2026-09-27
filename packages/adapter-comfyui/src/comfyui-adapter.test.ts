@@ -227,6 +227,21 @@ describe("bindReferenceInputs", () => {
       { targetNodeId: "1", imageInputPrefix: "images.image_" },
     )).toThrow("does not accept video references");
   });
+
+  it("supports one-based dynamic inputs used by Qwen Image 2.1", () => {
+    const graph = bindReferenceInputs(
+      { "6": { class_type: "TextEncodeQwenImage21", inputs: {} } },
+      [
+        { name: "source.png", modality: "image" },
+        { name: "style.png", modality: "image" },
+      ],
+      { targetNodeId: "6", imageInputPrefix: "images.image_", indexBase: 1 },
+    );
+    expect(graph).toMatchObject({ "6": { inputs: {
+      "images.image_1": ["7", 0],
+      "images.image_2": ["8", 0],
+    } } });
+  });
 });
 
 describe("ComfyUIEngineAdapter configuration surface", () => {
@@ -235,6 +250,7 @@ describe("ComfyUIEngineAdapter configuration surface", () => {
       executable: "python", cwd: "/engines/comfyui", expectedVramMiB: 24_576, readinessTimeoutMs: 30_000,
       comfyuiWorkflow: JSON.stringify(VIDEO_WORKFLOW), outputFormats: ["mp4"],
       comfyuiEditWorkflow: VIDEO_WORKFLOW,
+      comfyuiEditReferenceBindings: { targetNodeId: "1", imageInputPrefix: "images.image_", indexBase: 1 },
       comfyuiAnimateWorkflow: VIDEO_WORKFLOW,
       comfyuiReferenceWorkflow: VIDEO_WORKFLOW,
       comfyuiReferenceBindings: { targetNodeId: "1", imageInputPrefix: "refs.image_" },
@@ -250,6 +266,7 @@ describe("ComfyUIEngineAdapter configuration surface", () => {
     });
     expect(config.comfyuiWorkflow).toEqual(VIDEO_WORKFLOW);
     expect(config.comfyuiEditWorkflow).toEqual(VIDEO_WORKFLOW);
+    expect(config.comfyuiEditReferenceBindings).toEqual({ targetNodeId: "1", imageInputPrefix: "images.image_", indexBase: 1 });
     expect(config.comfyuiAnimateWorkflow).toEqual(VIDEO_WORKFLOW);
     expect(config.comfyuiReferenceWorkflow).toEqual(VIDEO_WORKFLOW);
     expect(config.comfyuiReferenceBindings).toEqual({ targetNodeId: "1", imageInputPrefix: "refs.image_" });
@@ -295,7 +312,7 @@ describe("ComfyUIEngineAdapter configuration surface", () => {
     });
     const spec = await adapter.buildLaunchSpec(
       recipeFor({
-        executable: "/opt/fitz/llm/environments/comfyui/bin/python",
+        executable: "/llm/engines/ComfyUI/.venv/bin/python",
         cwd: "/opt/fitz/llm/engines/ComfyUI",
         runtime: "linux-managed",
         runtimeId: "inference-linux",
@@ -308,7 +325,7 @@ describe("ComfyUIEngineAdapter configuration surface", () => {
       executable: "wsl.exe",
       args: [
         "-d", "Fitz-Inference", "-u", "root", "--", "sh", "-s", "--",
-        "/opt/fitz/llm/engines/ComfyUI", "/opt/fitz/llm/environments/comfyui/bin/python",
+        "/opt/fitz/llm/engines/ComfyUI", "/llm/engines/ComfyUI/.venv/bin/python",
         "main.py", "--listen", "127.0.0.1", "--port", "8188", "--disable-auto-launch",
         "--base-directory", "/opt/fitz/llm/config/comfyui",
       ],
