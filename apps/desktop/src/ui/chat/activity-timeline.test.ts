@@ -168,6 +168,22 @@ describe("ActivityTimeline", () => {
     }
   });
 
+  it("shows one model loading label with a shared progress bar in the disclosure", () => {
+    const { messages, timeline } = setup();
+    const activity = timeline.appendRun("Preparing model");
+    const details = messages.querySelector<HTMLElement>(".work-summary-details")!;
+    expect(details.querySelector(".model-loading-progress.indeterminate")).not.toBeNull();
+    expect(activity.textContent).toBe("");
+    timeline.setRun(activity, "Loading model", Date.now(), { phase: "expert_banks", completed: 25, total: 100 });
+    const bar = activity.querySelector<HTMLElement>(".model-loading-progress")!;
+    expect(bar.getAttribute("aria-valuenow")).toBe("25");
+    expect(activity.textContent).toBe("expert banks · 25%");
+    expect(messages.querySelector(".work-summary-label")?.textContent).toContain("Loading model");
+    timeline.setRun(activity, "Thinking", Date.now());
+    expect(activity.querySelector(".model-loading-progress")).toBeNull();
+    timeline.finishWork();
+  });
+
   it("ends the previous tool burst when a reasoning segment starts", () => {
     const { messages, timeline } = setup();
     timeline.appendTool("bash", { command: "pnpm test" }, "tool-1", true, "2026-08-03T08:00:00.000Z");

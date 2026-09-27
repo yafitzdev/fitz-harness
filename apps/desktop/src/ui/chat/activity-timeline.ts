@@ -1,4 +1,6 @@
 import { svgIcon } from "../primitives/dom.js";
+import { createProgressBar, updateProgressBar } from "../primitives/progress-bar.js";
+import type { EngineStartupProgress } from "@fitz/protocol";
 import type { ActionFeedback } from "../primitives/action-status.js";
 import { ReasoningView } from "./reasoning-view.js";
 import { mediaJobIdFromToolResult } from "./media-job-tracker.js";
@@ -279,7 +281,7 @@ export class ActivityTimeline {
   appendRun(text: string): HTMLElement {
     const value = document.createElement("div");
     value.className = "message run-activity";
-    value.textContent = text;
+    this.#renderRun(value, text);
     this.appendWork(value);
     this.#setWorkStatus(text);
     return value;
@@ -311,11 +313,35 @@ export class ActivityTimeline {
     this.#burst = undefined;
   }
 
-  setRun(activity: HTMLElement, label: string, startedAt: number): void {
-    activity.textContent = `${label}… ${this.#formatElapsed(Date.now() - startedAt)}`;
+  setRun(activity: HTMLElement, label: string, startedAt: number, progress?: EngineStartupProgress): void {
+    this.#renderRun(activity, label, startedAt, progress);
     if (this.#work) {
       this.#work.startedAt = startedAt;
       this.#setWorkStatus(label);
+    }
+  }
+
+  #renderRun(activity: HTMLElement, label: string, startedAt?: number, progress?: EngineStartupProgress): void {
+    const loading = label === "Preparing model" || label === "Loading model";
+    activity.classList.toggle("model-loading-activity", loading);
+    if (!loading) {
+      activity.textContent = startedAt === undefined ? label : `${label}… ${this.#formatElapsed(Date.now() - startedAt)}`;
+      return;
+    }
+    const fraction = progress && Number.isFinite(progress.completed) && Number.isFinite(progress.total) && progress.total > 0
+      ? progress.completed / progress.total : undefined;
+    const phase = progress?.phase?.replaceAll("_", " ");
+    const detail = phase ? `${phase}${fraction === undefined ? "" : ` · ${Math.round(Math.min(1, Math.max(0, fraction)) * 100)}%`}` : undefined;
+    const existing = activity.querySelector<HTMLElement>(".model-loading-progress");
+    const bar = existing ?? createProgressBar({ label, className: "model-loading-progress" });
+    updateProgressBar(bar, { label: detail ? `${label}: ${detail}` : label, fraction });
+    if (!existing) activity.replaceChildren(bar);
+    activity.querySelector(".model-loading-caption")?.remove();
+    if (detail) {
+      const caption = document.createElement("span");
+      caption.className = "model-loading-caption";
+      caption.textContent = detail;
+      activity.append(caption);
     }
   }
 

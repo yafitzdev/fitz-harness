@@ -116,8 +116,12 @@ export class LifecycleManager {
   }
 
   snapshot(): InstanceSnapshot {
+    const startupProgress = (this.#state === "PREPARING" || this.#state === "LOADING") && this.#adapter && this.#handle
+      ? this.#adapter.startupProgress?.(this.#handle)
+      : undefined;
     return {
       state: this.#state,
+      ...(startupProgress ? { startupProgress } : {}),
       activeLeases: this.#activeLeases,
       ...(this.#instanceId ? { id: this.#instanceId } : {}),
       ...(this.#recipe ? { recipeId: this.#recipe.id } : {}),

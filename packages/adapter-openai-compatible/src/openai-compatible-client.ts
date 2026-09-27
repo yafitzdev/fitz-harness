@@ -75,14 +75,18 @@ export class OpenAICompatibleClient {
     healthPath: string,
     signal?: AbortSignal,
     expected?: Readonly<Record<string, string | number | boolean>>,
+    onPayload?: (payload: unknown) => void,
   ): Promise<boolean> {
     const response = await this.#fetch(joinUrl(baseUrl, healthPath), {
       headers: this.headers(),
       ...(signal ? { signal } : {}),
     });
+    if (!response.ok && !onPayload) return false;
+    if ((!expected || Object.keys(expected).length === 0) && !onPayload) return response.ok;
+    const payload: unknown = await response.json().catch(() => undefined);
+    onPayload?.(payload);
     if (!response.ok) return false;
     if (!expected || Object.keys(expected).length === 0) return true;
-    const payload = await response.json().catch(() => undefined);
     return isRecord(payload) && Object.entries(expected).every(([key, value]) => payload[key] === value);
   }
 

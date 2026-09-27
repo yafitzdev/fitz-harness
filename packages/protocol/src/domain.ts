@@ -185,6 +185,9 @@ export interface InstanceSnapshot {
   lastActivityAt?: string;
   activeLeases: number;
   failureReason?: string;
+  /** Measured progress within the adapter's current startup phase. Absent or
+   * zero total means the UI must show indeterminate progress. */
+  startupProgress?: EngineStartupProgress;
   /** Resolved product topology for the currently loaded self-hosted model. */
   localAgentTopology?: {
     sharedContextTokens: number;
@@ -193,6 +196,12 @@ export interface InstanceSnapshot {
     workerContextTokens: number;
     totalAllocatedContextTokens: number;
   };
+}
+
+export interface EngineStartupProgress {
+  phase?: string;
+  completed: number;
+  total: number;
 }
 
 export type InferenceRequestStatus =

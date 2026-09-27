@@ -137,6 +137,35 @@ describe("ManagedOpenAIEngineAdapter", () => {
     );
   });
 
+  it("exposes measured startup phase progress from a compatible health response", async () => {
+    let healthCalls = 0;
+    let firstHealth: (() => void) | undefined;
+    const firstResponse = new Promise<void>((resolve) => { firstHealth = resolve; });
+    const client = new OpenAICompatibleClient({ fetch: async (input) => {
+      if (String(input).endsWith("/health")) {
+        healthCalls += 1;
+        if (healthCalls === 1) {
+          firstHealth?.();
+          return new Response(JSON.stringify({ status: "loading", phase: "expert_banks", progress: { done_bytes: 40, total_bytes: 100 } }), { status: 200 });
+        }
+        return new Response(JSON.stringify({ status: "ready" }), { status: 200 });
+      }
+      return new Response(JSON.stringify({ data: [{ id: "custom-model" }] }), { status: 200 });
+    } });
+    const adapter = new ManagedOpenAIEngineAdapter({ pollIntervalMs: 50 });
+    const handle = {
+      modelId: "custom-model", baseUrl: "http://127.0.0.1:19001", healthPath: "/health",
+      healthResponse: { status: "ready" }, readinessTimeoutMs: 30_000,
+      process: { exitCode: null, signalCode: null }, logs: [], client,
+    } as unknown as ManagedOpenAIHandle;
+    const ready = adapter.waitUntilReady(handle, new AbortController().signal);
+    await firstResponse;
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(adapter.startupProgress(handle)).toEqual({ phase: "expert_banks", completed: 40, total: 100 });
+    await expect(ready).resolves.toMatchObject({ modelId: "custom-model" });
+    expect(adapter.startupProgress(handle)).toBeUndefined();
+  });
+
   it("rejects working directories and relative commands that escape the engine checkout", async () => {
     const adapter = new ManagedOpenAIEngineAdapter();
     await expect(adapter.validateRecipe(managedRecipe({

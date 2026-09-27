@@ -262,7 +262,7 @@ describe("AgentRunController", () => {
     let replays = 0;
     const api = vi.fn(async (path: string) => {
       if (path === "/api/v1/agent/runs") return { data: { id: "run-loading" } };
-      if (path === "/health") return { engine: { state: "LOADING" } };
+      if (path === "/health") return { engine: { state: "LOADING", startupProgress: { phase: "weights", completed: 3, total: 10 } } };
       replays += 1;
       return replays === 1
         ? { events: [{ sequence: 1, type: "run.started", data: {} }] }
@@ -274,7 +274,7 @@ describe("AgentRunController", () => {
 
     expect(calls.setEngineState).toHaveBeenCalledWith("LOADING");
     expect(calls.setStatus).toHaveBeenCalledWith("Loading model", "loading");
-    expect(activity.timeline.setRun).toHaveBeenCalledWith(activity.activity, "Loading model", expect.any(Number));
+    expect(activity.timeline.setRun).toHaveBeenCalledWith(activity.activity, "Loading model", expect.any(Number), { phase: "weights", completed: 3, total: 10 });
   });
 
   it("retries run creation with the same client request identity", async () => {

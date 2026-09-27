@@ -367,7 +367,7 @@ export class AgentRunController {
             if (state === "PREPARING" || state === "LOADING") {
               const label = state === "PREPARING" ? "Preparing model" : "Loading model";
               this.#options.setStatus(label, "loading");
-              this.#options.activity.setRun(activity, label, startedAt);
+              this.#options.activity.setRun(activity, label, startedAt, management.engine?.startupProgress);
             }
             else if (state === "READY" || state === "BUSY") this.#options.activity.setRun(activity, "Thinking", startedAt);
             else if (state === "FAILED") activity.textContent = `Model failed: ${management.engine?.failureReason ?? "Unknown error"}`;

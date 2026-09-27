@@ -1,12 +1,12 @@
 import { mediaJobIdFromToolResult } from "./media-job-tracker.js";
 import { scrollToLatestIfFollowing } from "./conversation-scroll.js";
-import type { RequestUsageRecord } from "@fitz/protocol";
+import type { EngineStartupProgress, RequestUsageRecord } from "@fitz/protocol";
 
 export type Json = Record<string, any>;
 
 export interface AgentRunActivity {
   appendRun(label: string): HTMLElement;
-  setRun(activity: HTMLElement, label: string, startedAt: number): void;
+  setRun(activity: HTMLElement, label: string, startedAt: number, progress?: EngineStartupProgress): void;
   appendContext(label?: string): HTMLElement;
   markAssistantAsCommentary(content: HTMLElement): void;
   appendReasoning(running: boolean, createdAt?: string): HTMLElement;

@@ -168,6 +168,26 @@ describe("InferenceScheduler", () => {
     expect(lifecycle.snapshot().state).toBe("READY");
   });
 
+  it("reports optional adapter startup progress only during loading", async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    class ProgressAdapter extends FakeEngineAdapter {
+      startupProgress() { return { phase: "weights", completed: 3, total: 10 }; }
+      override async waitUntilReady(instance: FakeInstanceHandle, signal: AbortSignal) {
+        await gate;
+        return super.waitUntilReady(instance, signal);
+      }
+    }
+    const adapter = new ProgressAdapter();
+    const lifecycle = new LifecycleManager({ adapters: new EngineAdapterRegistry([adapter]) });
+    const loading = lifecycle.warm(recipe("progress", 600));
+    await waitFor(() => lifecycle.snapshot().state === "LOADING");
+    expect(lifecycle.snapshot().startupProgress).toEqual({ phase: "weights", completed: 3, total: 10 });
+    release();
+    await loading;
+    expect(lifecycle.snapshot().startupProgress).toBeUndefined();
+  });
+
   it("prepares a recipe without starting its model and reuses that work on activation", async () => {
     const adapter = new FakeEngineAdapter();
     const lifecycle = new LifecycleManager({ adapters: new EngineAdapterRegistry([adapter]) });

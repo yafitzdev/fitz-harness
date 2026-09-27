@@ -1,5 +1,6 @@
 import type {
   InferenceDelta,
+  EngineStartupProgress,
   InferenceRequest,
   LaunchSpec,
   MediaGenerationRequest,
@@ -66,6 +67,8 @@ export interface EngineAdapter<THandle extends EngineInstanceHandle = EngineInst
   buildLaunchSpec(recipe: Recipe, allocation: PortAllocation): Promise<LaunchSpec>;
   start(recipe: Recipe, spec: LaunchSpec, signal: AbortSignal): Promise<THandle>;
   waitUntilReady(instance: THandle, signal: AbortSignal): Promise<ReadyInfo>;
+  /** Latest measured progress for the current startup phase, if available. */
+  startupProgress?(instance: THandle): EngineStartupProgress | undefined;
   /** Shared KV capacity available after the engine has loaded. Engines should
    * report their measured allocation; omitting this uses the recipe's declared
    * capacity without leaking engine-specific probing into the scheduler. */
@@ -111,6 +114,7 @@ export interface MediaEngineAdapter<THandle extends EngineInstanceHandle = Engin
   buildLaunchSpec(recipe: Recipe, allocation: PortAllocation): Promise<LaunchSpec>;
   start(recipe: Recipe, spec: LaunchSpec, signal: AbortSignal): Promise<THandle>;
   waitUntilReady(instance: THandle, signal: AbortSignal): Promise<ReadyInfo>;
+  startupProgress?(instance: THandle): EngineStartupProgress | undefined;
   submit(instance: THandle, request: MediaGenerationRequest, signal: AbortSignal): Promise<MediaJobHandle>;
   poll(instance: THandle, job: MediaJobHandle, signal: AbortSignal): Promise<MediaJobPoll>;
   cancel(instance: THandle, job: MediaJobHandle): Promise<void>;

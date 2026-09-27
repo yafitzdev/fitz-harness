@@ -11,7 +11,7 @@ import type {
   StopMode,
   StopReport,
 } from "@fitz/inference-core";
-import type { InferenceDelta, InferenceRequest, LaunchSpec, Recipe, RecipeSpeculativeDecoding, ResourceEstimate, ValidationIssue, ValidationReport } from "@fitz/protocol";
+import type { EngineStartupProgress, InferenceDelta, InferenceRequest, LaunchSpec, Recipe, RecipeSpeculativeDecoding, ResourceEstimate, ValidationIssue, ValidationReport } from "@fitz/protocol";
 import { OpenAICompatibleClient, OpenAICompatibleModelMismatchError } from "./openai-compatible-client.js";
 import { allocateManagedPort } from "./managed-linux-process.js";
 
@@ -49,6 +49,7 @@ export interface ManagedOpenAIHandle {
   healthPath: string;
   healthResponse?: Record<string, string | number | boolean>;
   readinessTimeoutMs: number;
+  startupProgress?: EngineStartupProgress;
   guestProcess?: { pid?: number; distribution: string };
 }
 
@@ -131,7 +132,11 @@ export class ManagedOpenAIEngineAdapter implements EngineAdapter<ManagedOpenAIHa
       if (signal.aborted) throw abortError();
       if (hasExited(instance.process)) throw new Error(`Engine exited before its API became ready: ${recentLogs(instance.logs)}`);
       try {
-        if (await instance.client.healthy(instance.baseUrl, instance.healthPath, signal, instance.healthResponse)) {
+        if (await instance.client.healthy(instance.baseUrl, instance.healthPath, signal, instance.healthResponse, (payload) => {
+          const progress = readStartupProgress(payload);
+          if (progress) instance.startupProgress = progress;
+          else delete instance.startupProgress;
+        })) {
           await instance.client.assertServesModel(instance.baseUrl, instance.modelId, signal);
           return { modelId: instance.modelId, baseUrl: instance.baseUrl };
         }
@@ -141,6 +146,10 @@ export class ManagedOpenAIEngineAdapter implements EngineAdapter<ManagedOpenAIHa
       await delay(this.#pollIntervalMs, signal);
     }
     throw new Error(`Timed out waiting for the OpenAI-compatible API at ${instance.baseUrl}`);
+  }
+
+  startupProgress(instance: ManagedOpenAIHandle): EngineStartupProgress | undefined {
+    return instance.startupProgress;
   }
 
   async contextCapacity(instance: ManagedOpenAIHandle, recipe: Recipe): Promise<number> {
@@ -174,6 +183,19 @@ export class ManagedOpenAIEngineAdapter implements EngineAdapter<ManagedOpenAIHa
     }
     catch (error) { return { healthy: false, modelId: instance.modelId, detail: errorMessage(error) }; }
   }
+}
+
+/** Accept measured phase progress from any compatible health endpoint. */
+function readStartupProgress(payload: unknown): EngineStartupProgress | undefined {
+  if (!payload || typeof payload !== "object") return undefined;
+  const record = payload as Record<string, unknown>;
+  const progress = record.progress;
+  if (!progress || typeof progress !== "object") return undefined;
+  const values = progress as Record<string, unknown>;
+  const completed = values.done_bytes ?? values.completed;
+  const total = values.total_bytes ?? values.total;
+  if (typeof completed !== "number" || typeof total !== "number" || !Number.isFinite(completed) || !Number.isFinite(total) || total <= 0) return undefined;
+  return { completed: Math.min(total, Math.max(0, completed)), total, ...(typeof record.phase === "string" ? { phase: record.phase } : {}) };
 }
 
 /** Managed servers report their realized shared cache in startup output. This
