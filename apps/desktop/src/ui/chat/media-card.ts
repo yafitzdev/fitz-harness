@@ -1,8 +1,8 @@
+import { createProgressCard } from "../primitives/progress-card.js";
+
 /** Shared shell primitives for every media card state and the creation form. */
 export function createMediaCard(className: string): HTMLElement {
-  const card = document.createElement("article");
-  card.className = `message media-card ${className}`;
-  return card;
+  return createProgressCard(`media-card ${className}`);
 }
 
 export function createMediaCardSection(className: string, label: string, tagName: "section" | "form" = "section"): HTMLElement {

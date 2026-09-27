@@ -1,6 +1,6 @@
 import { isTerminalMediaJobStatus, type MediaGenerationReference, type MediaModality, type MediaPromptProposal, type MediaPromptProvenance } from "@fitz/protocol";
 import { svgIcon } from "../primitives/dom.js";
-import { createProgressBar, updateProgressBar } from "../primitives/progress-bar.js";
+import { updateProgressCard } from "../primitives/progress-card.js";
 import type { ActionFeedback } from "../primitives/action-status.js";
 import type { MediaJobSummary } from "./media-job-tracker.js";
 import { scrollToLatestIfFollowing } from "./conversation-scroll.js";
@@ -80,7 +80,7 @@ export class MediaJobFeed {
       insertMediaCard(messages, row, job.enqueuedAt);
     }
     const wasOpen = row.classList.contains("open");
-    row.className = `message media-card media-job-notice ${job.status}${wasOpen ? " open" : ""}`;
+    row.className = `message progress-card media-card media-job-notice ${job.status}${wasOpen ? " open" : ""}`;
     row.setAttribute("aria-expanded", String(wasOpen));
     const previousProgress = row.querySelector<HTMLElement>(".media-job-progress");
     row.replaceChildren();
@@ -125,9 +125,9 @@ export class MediaJobFeed {
     // The same progress indicator is used for model startup. A queued or
     // preparing job remains indeterminate until the provider reports progress.
     if (!this.#terminal(job.status)) {
-      const bar = previousProgress ?? createProgressBar({ label: "Generating media", className: "media-job-progress" });
-      updateProgressBar(bar, { label: job.status === "started" && displayProgress === undefined ? "Preparing model" : "Generating media", fraction: job.progress });
-      row.append(bar);
+      if (previousProgress) row.append(previousProgress);
+      const bar = updateProgressCard(row, { label: job.status === "started" && displayProgress === undefined ? "Preparing model" : "Generating media", fraction: job.progress });
+      bar.classList.add("media-job-progress");
     }
 
     const imageActions = completed && job.modality === "image" && Boolean(artifact?.id);

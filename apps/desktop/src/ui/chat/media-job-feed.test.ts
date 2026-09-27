@@ -308,6 +308,8 @@ describe("MediaJobFeed", () => {
     feed.render({ id: "job-1", modality: "video", status: "progressing", progress: 0.42 });
     const bar = messages.querySelector<HTMLElement>(".media-job-progress")!;
     expect(bar).not.toBeNull();
+    expect(bar.parentElement?.classList.contains("progress-card")).toBe(true);
+    expect(bar.classList.contains("progress-card-progress")).toBe(true);
     expect(bar.style.getPropertyValue("--progress")).toBe("42%");
     expect(bar.getAttribute("aria-valuenow")).toBe("42");
     expect(messages.textContent).toContain("Generating… 42%");

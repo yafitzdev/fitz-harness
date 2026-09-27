@@ -1,5 +1,5 @@
 import { svgIcon } from "../primitives/dom.js";
-import { createProgressBar, updateProgressBar } from "../primitives/progress-bar.js";
+import { createProgressCard, updateProgressCard } from "../primitives/progress-card.js";
 import type { EngineStartupProgress } from "@fitz/protocol";
 import type { ActionFeedback } from "../primitives/action-status.js";
 import { ReasoningView } from "./reasoning-view.js";
@@ -279,8 +279,10 @@ export class ActivityTimeline {
   }
 
   appendRun(text: string): HTMLElement {
-    const value = document.createElement("div");
-    value.className = "message run-activity";
+    const value = text === "Preparing model" || text === "Loading model"
+      ? createProgressCard("run-activity")
+      : document.createElement("div");
+    if (!value.classList.contains("run-activity")) value.className = "message run-activity";
     this.#renderRun(value, text);
     this.appendWork(value);
     this.#setWorkStatus(text);
@@ -323,6 +325,7 @@ export class ActivityTimeline {
 
   #renderRun(activity: HTMLElement, label: string, startedAt?: number, progress?: EngineStartupProgress): void {
     const loading = label === "Preparing model" || label === "Loading model";
+    activity.classList.toggle("progress-card", loading);
     activity.classList.toggle("model-loading-activity", loading);
     if (!loading) {
       activity.textContent = startedAt === undefined ? label : `${label}… ${this.#formatElapsed(Date.now() - startedAt)}`;
@@ -332,11 +335,9 @@ export class ActivityTimeline {
       ? progress.completed / progress.total : undefined;
     const phase = progress?.phase?.replaceAll("_", " ");
     const detail = phase ? `${phase}${fraction === undefined ? "" : ` · ${Math.round(Math.min(1, Math.max(0, fraction)) * 100)}%`}` : undefined;
-    const existing = activity.querySelector<HTMLElement>(".model-loading-progress");
-    const bar = existing ?? createProgressBar({ label, className: "model-loading-progress" });
-    updateProgressBar(bar, { label: detail ? `${label}: ${detail}` : label, fraction });
-    if (!existing) activity.replaceChildren(bar);
     activity.querySelector(".model-loading-caption")?.remove();
+    const bar = updateProgressCard(activity, { label: detail ? `${label}: ${detail}` : label, fraction });
+    bar.classList.add("model-loading-progress");
     if (detail) {
       const caption = document.createElement("span");
       caption.className = "model-loading-caption";

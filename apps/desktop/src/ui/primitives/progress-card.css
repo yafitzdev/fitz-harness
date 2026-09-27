@@ -1,0 +1,2 @@
+.progress-card { border: 1px solid var(--border-soft); border-radius: var(--radius-lg); background: var(--tint-2); color: var(--muted); }
+.progress-card-progress { position: absolute; left: 0; right: 0; bottom: 0; }

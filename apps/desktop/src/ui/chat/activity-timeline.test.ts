@@ -172,7 +172,9 @@ describe("ActivityTimeline", () => {
     const { messages, timeline } = setup();
     const activity = timeline.appendRun("Preparing model");
     const details = messages.querySelector<HTMLElement>(".work-summary-details")!;
+    expect(activity.classList.contains("progress-card")).toBe(true);
     expect(details.querySelector(".model-loading-progress.indeterminate")).not.toBeNull();
+    expect(activity.querySelector(":scope > .progress-card-progress")).not.toBeNull();
     expect(activity.textContent).toBe("");
     timeline.setRun(activity, "Loading model", Date.now(), { phase: "expert_banks", completed: 25, total: 100 });
     const bar = activity.querySelector<HTMLElement>(".model-loading-progress")!;

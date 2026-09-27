@@ -4,6 +4,7 @@
 @import "../ui/primitives/action-menu.css";
 @import "../ui/primitives/action-status.css";
 @import "../ui/primitives/progress-bar.css";
+@import "../ui/primitives/progress-card.css";
 @import "../ui/chat/message-actions.css";
 @import "../ui/chat/activity-timeline.css";
 @import "../ui/chat/agent-plan-panel.css";
@@ -189,7 +190,7 @@ svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width:
 .markdown-table th:last-child,
 .markdown-table td:last-child { border-right: 0; }
 .message.system { padding: 10px 12px; overflow-wrap: anywhere; border-left: 2px solid var(--status-danger); background: var(--status-danger-tint); color: var(--status-danger-soft); }
-.media-card { border: 1px solid var(--border-soft); border-radius: var(--radius-lg); background: var(--tint-2); color: var(--muted); }
+.media-card { color: var(--muted); }
 .media-job-notice { display: grid; grid-template-columns: 26px minmax(0, 1fr) 18px auto; align-items: center; gap: 9px; min-height: 52px; padding: 8px 10px; cursor: pointer; position: relative; overflow: hidden; }
 .media-job-notice:focus-visible { outline: 1px solid var(--focus); outline-offset: 2px; }
 .media-result-message > .message-body { margin-bottom: 9px; }
@@ -206,8 +207,6 @@ svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width:
 .media-job-chevron { width: 18px; height: 18px; display: grid; place-items: center; color: var(--subtle); transition: transform 120ms ease; }
 .media-job-chevron svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
 .media-job-notice.open .media-job-chevron { transform: rotate(90deg); }
-/* Flush against the card's bottom edge: absolute within the padding box, clipped to the rounded corners. */
-.media-job-progress { position: absolute; left: 0; right: 0; bottom: 0; }
 .media-job-specification { grid-column: 1 / -1; min-width: 0; margin: 3px 0 1px 35px; padding-top: 10px; border-top: 1px solid var(--border-soft); cursor: default; }
 .media-job-section + .media-job-section { margin-top: 11px; padding-top: 10px; border-top: 1px solid var(--border-soft); }
 .media-job-specification dl { display: grid; grid-template-columns: minmax(90px, max-content) minmax(0, 1fr); gap: 5px 12px; margin: 0; font-size: 11px; }
