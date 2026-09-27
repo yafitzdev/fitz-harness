@@ -522,7 +522,16 @@ export class LifecycleManager {
       this.#transition("EVICTING", reason);
     }
 
-    if (this.#adapter && this.#handle) await this.#adapter.stop(this.#handle, mode);
+    if (this.#adapter && this.#handle) {
+      try {
+        const report = await this.#adapter.stop(this.#handle, mode);
+        if (!report.stopped) throw new Error("Engine process did not stop; cannot release its resources");
+      } catch (error) {
+        this.#failureReason = errorMessage(error);
+        this.#transition("FAILED", "stop-failed");
+        throw error;
+      }
+    }
     this.#clearInstance();
     this.#transition("UNLOADED", reason);
     this.#notifyLeaseWaiters();
@@ -565,7 +574,8 @@ export class LifecycleManager {
       await this.#stopUnlocked("recipe-switch", "graceful");
     } else if (this.#state === "FAILED") {
       if (this.#adapter && this.#handle) {
-        await this.#adapter.stop(this.#handle, "force");
+        const report = await this.#adapter.stop(this.#handle, "force");
+        if (!report.stopped) throw new Error("Failed engine process did not stop before recipe switch");
       }
       this.#clearInstance();
     }
@@ -581,14 +591,29 @@ export class LifecycleManager {
       if (!validation.valid) throw new Error(validation.issues.map((issue) => issue.message).join("; "));
       const estimate = await this.#adapter.estimateResources(recipe);
       await this.resources.assertCanLoad(recipe, estimate);
-      const allocation = { host: "127.0.0.1", port: await this.#allocatePort() };
-      const spec = await this.#adapter.buildLaunchSpec(recipe, allocation);
+      const adapter = this.#adapter;
       this.#transition("LOADING", "launching-engine");
-      this.#handle = await this.#adapter.start(recipe, spec, signal);
-      await this.#adapter.waitUntilReady(this.#handle, signal);
-      const reportedCapacity = isMediaEngineAdapter(this.#adapter)
+      for (let attempt = 0; attempt < 2; attempt += 1) {
+        const allocation = { host: "127.0.0.1", port: await this.#allocatePort() };
+        const spec = await adapter.buildLaunchSpec(recipe, allocation);
+        try {
+          this.#handle = await adapter.start(recipe, spec, signal);
+          await adapter.waitUntilReady(this.#handle, signal);
+          break;
+        } catch (error) {
+          if (this.#handle) {
+            const stopped = await adapter.stop(this.#handle, "force");
+            if (!stopped.stopped) throw new Error("Failed engine process did not stop before startup retry", { cause: error });
+            this.#handle = undefined;
+          }
+          if (signal.aborted || attempt > 0 || !isGpuOutOfMemory(error)) throw error;
+          await abortableDelay(500, signal);
+        }
+      }
+      if (!this.#handle) throw new Error("Engine startup completed without a process handle");
+      const reportedCapacity = isMediaEngineAdapter(adapter)
         ? undefined
-        : await this.#adapter.contextCapacity?.(this.#handle, recipe);
+        : await adapter.contextCapacity?.(this.#handle, recipe);
       this.#loadedSharedContextTokens = Number.isSafeInteger(reportedCapacity) && Number(reportedCapacity) > 0
         ? reportedCapacity
         : recipe.contextTokens;
@@ -599,11 +624,11 @@ export class LifecycleManager {
       this.#failureReason = errorMessage(error);
       if (this.#handle) {
         try {
-          await this.#adapter.stop(this.#handle, "force");
+          const stopped = await this.#adapter.stop(this.#handle, "force");
+          if (stopped.stopped) this.#handle = undefined;
         } catch {
-          // Preserve the original startup error; cleanup diagnostics come later.
+          // Preserve the original startup error and retain the handle for a later stop.
         }
-        this.#handle = undefined;
       }
       if (this.#state !== "FAILED") this.#transition("FAILED", "load-failed");
       throw error;
@@ -669,7 +694,8 @@ export class LifecycleManager {
     );
     this.#evictionTask = this.#clock.schedule(Math.max(idleDelay, residencyRemaining, postGenerationResidency), async () => {
       if (this.#activeLeases === 0 && this.#state === "READY") {
-        await this.#withAdmissionLock(() => this.#stopUnlocked("idle-ttl-expired", "graceful"));
+        try { await this.#withAdmissionLock(() => this.#stopUnlocked("idle-ttl-expired", "graceful")); }
+        catch { return; /* The failed state retains the process handle for a later forced stop. */ }
         if (media && this.#pinnedRecipe) {
           try { await this.#onResidencyExpired?.(recipe); }
           catch { /* recovery is best effort; the next request can warm Default */ }
@@ -780,6 +806,10 @@ function abortableDelay(milliseconds: number, signal: AbortSignal): Promise<void
 
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
+}
+
+function isGpuOutOfMemory(error: unknown): boolean {
+  return /\b(?:CUDA|HIP|ROCm) out of memory\b|torch\.OutOfMemoryError|cudaErrorMemoryAllocation/i.test(errorMessage(error));
 }
 
 function preparationKey(recipe: Recipe): string {

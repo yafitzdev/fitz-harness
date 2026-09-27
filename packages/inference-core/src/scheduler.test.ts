@@ -75,6 +75,67 @@ describe("InferenceScheduler", () => {
     expect(lifecycle.snapshot().state).toBe("READY");
   });
 
+  it("retries a GPU OOM with the same recipe only after the failed process stops", async () => {
+    class RecoveringAdapter extends FakeEngineAdapter {
+      readonly launchRecipes: Recipe[] = [];
+      override async start(selected: Recipe, spec: LaunchSpec, signal: AbortSignal): Promise<FakeInstanceHandle> {
+        this.launchRecipes.push(selected);
+        return super.start(selected, spec, signal);
+      }
+      override async waitUntilReady(instance: FakeInstanceHandle, signal: AbortSignal) {
+        if (this.starts.length === 1) throw new Error("CUDA out of memory");
+        expect(this.starts[0]?.stopped).toBe(true);
+        return super.waitUntilReady(instance, signal);
+      }
+    }
+    const adapter = new RecoveringAdapter();
+    const lifecycle = new LifecycleManager({ adapters: new EngineAdapterRegistry([adapter]), resources: testResources() });
+    const selected = recipe("recoverable", 60);
+    await lifecycle.warm(selected);
+    expect(adapter.launchRecipes).toEqual([selected, selected]);
+    expect(adapter.stops).toEqual([{ instanceId: adapter.starts[0]!.id, mode: "force" }]);
+    expect(lifecycle.snapshot().state).toBe("READY");
+  });
+
+  it("stops after one unchanged retry when GPU OOM persists", async () => {
+    class OomAdapter extends FakeEngineAdapter {
+      override async waitUntilReady(): Promise<never> {
+        throw new Error("torch.OutOfMemoryError: CUDA out of memory");
+      }
+    }
+    const adapter = new OomAdapter();
+    const lifecycle = new LifecycleManager({ adapters: new EngineAdapterRegistry([adapter]), resources: testResources() });
+
+    await expect(lifecycle.warm(recipe("too-large", 60))).rejects.toThrow("CUDA out of memory");
+    expect(adapter.starts).toHaveLength(2);
+    expect(adapter.starts.every((instance) => instance.stopped)).toBe(true);
+    expect(lifecycle.snapshot().state).toBe("FAILED");
+  });
+
+  it("does not launch a different engine while the previous process still owns resources", async () => {
+    class StubbornAdapter extends FakeEngineAdapter {
+      refuseFirstStop = true;
+      override async stop(...args: Parameters<FakeEngineAdapter["stop"]>) {
+        if (this.refuseFirstStop) {
+          this.refuseFirstStop = false;
+          return { stopped: false };
+        }
+        return super.stop(...args);
+      }
+    }
+    const adapter = new StubbornAdapter();
+    const lifecycle = new LifecycleManager({ adapters: new EngineAdapterRegistry([adapter]), resources: testResources() });
+    await lifecycle.warm(recipe("first", 60));
+
+    await expect(lifecycle.warm(recipe("second", 60))).rejects.toThrow("did not stop");
+    expect(adapter.starts.map((instance) => instance.recipeId)).toEqual(["first"]);
+    expect(adapter.starts[0]?.stopped).toBe(false);
+    expect(lifecycle.snapshot()).toMatchObject({ state: "FAILED", recipeId: "first" });
+
+    await lifecycle.warm(recipe("second", 60));
+    expect(adapter.starts.map((instance) => instance.recipeId)).toEqual(["first", "second"]);
+    expect(adapter.starts[0]?.stopped).toBe(true);
+  });
   it("caps text model residency at ten idle minutes", async () => {
     const clock = new ManualClock(Date.UTC(2026, 6, 31));
     const adapter = new FakeEngineAdapter();
