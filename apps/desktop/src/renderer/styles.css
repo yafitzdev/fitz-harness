@@ -3,6 +3,7 @@
 @import "../ui/primitives/overlay-host.css";
 @import "../ui/primitives/action-menu.css";
 @import "../ui/primitives/action-status.css";
+@import "../ui/primitives/progress-bar.css";
 @import "../ui/chat/message-actions.css";
 @import "../ui/chat/activity-timeline.css";
 @import "../ui/chat/agent-plan-panel.css";
@@ -206,8 +207,7 @@ svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width:
 .media-job-chevron svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
 .media-job-notice.open .media-job-chevron { transform: rotate(90deg); }
 /* Flush against the card's bottom edge: absolute within the padding box, clipped to the rounded corners. */
-.media-job-progress { position: absolute; left: 0; right: 0; bottom: 0; height: 3px; background: var(--tint-5); }
-.media-job-progress::before { content: ""; display: block; height: 100%; width: var(--progress, 0%); background: var(--text); opacity: .9; transition: width 300ms ease; }
+.media-job-progress { position: absolute; left: 0; right: 0; bottom: 0; }
 .media-job-specification { grid-column: 1 / -1; min-width: 0; margin: 3px 0 1px 35px; padding-top: 10px; border-top: 1px solid var(--border-soft); cursor: default; }
 .media-job-section + .media-job-section { margin-top: 11px; padding-top: 10px; border-top: 1px solid var(--border-soft); }
 .media-job-specification dl { display: grid; grid-template-columns: minmax(90px, max-content) minmax(0, 1fr); gap: 5px 12px; margin: 0; font-size: 11px; }

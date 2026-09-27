@@ -1,5 +1,6 @@
 import { isTerminalMediaJobStatus, type MediaGenerationReference, type MediaModality, type MediaPromptProposal, type MediaPromptProvenance } from "@fitz/protocol";
 import { svgIcon } from "../primitives/dom.js";
+import { createProgressBar, updateProgressBar } from "../primitives/progress-bar.js";
 import type { ActionFeedback } from "../primitives/action-status.js";
 import type { MediaJobSummary } from "./media-job-tracker.js";
 import { scrollToLatestIfFollowing } from "./conversation-scroll.js";
@@ -8,7 +9,6 @@ import { mediaCardPresentation, mediaExecutionSettings, mediaPromptChain } from 
 
 type Json = Record<string, any>;
 
-const MEDIA_PREPARATION_PERCENT = 25;
 
 export interface MediaJobFeedOptions {
   messages: HTMLElement;
@@ -82,6 +82,7 @@ export class MediaJobFeed {
     const wasOpen = row.classList.contains("open");
     row.className = `message media-card media-job-notice ${job.status}${wasOpen ? " open" : ""}`;
     row.setAttribute("aria-expanded", String(wasOpen));
+    const previousProgress = row.querySelector<HTMLElement>(".media-job-progress");
     row.replaceChildren();
 
     const icon = document.createElement("span");
@@ -96,11 +97,11 @@ export class MediaJobFeed {
     const title = document.createElement("strong");
     title.textContent = presentation.title;
     const detail = document.createElement("small");
-    const displayProgress = this.#displayProgress(job);
+    const displayProgress = typeof job.progress === "number" && Number.isFinite(job.progress)
+      ? Math.round(Math.min(1, Math.max(0, job.progress)) * 100)
+      : undefined;
     if (!this.#terminal(job.status) && displayProgress !== undefined) {
-      detail.textContent = job.status === "started" && job.progress === undefined
-        ? `Preparing model… ${displayProgress}%`
-        : `Generating… ${displayProgress}%`;
+      detail.textContent = `Generating… ${displayProgress}%`;
     } else {
       detail.textContent = presentation.detail;
     }
@@ -121,20 +122,12 @@ export class MediaJobFeed {
     else if (["failed", "cancelled", "interrupted"].includes(job.status)) actions.append(this.#action("Retry", (button) => this.#retry(job, button)));
     row.append(actions);
 
-    // Thin progress bar across the bottom of the card while the job is active.
-    // Reserve the first quarter for model preparation. Once ComfyUI begins
-    // reporting diffusion steps, map that real 0..1 measurement over 25..100%.
+    // The same progress indicator is used for model startup. A queued or
+    // preparing job remains indeterminate until the provider reports progress.
     if (!this.#terminal(job.status)) {
-      const progress = document.createElement("div");
-      progress.className = "media-job-progress";
-      progress.setAttribute("role", "progressbar");
-      progress.setAttribute("aria-valuemin", "0");
-      progress.setAttribute("aria-valuemax", "100");
-      if (displayProgress !== undefined) {
-        progress.style.setProperty("--progress", `${displayProgress}%`);
-        progress.setAttribute("aria-valuenow", String(displayProgress));
-      }
-      row.append(progress);
+      const bar = previousProgress ?? createProgressBar({ label: "Generating media", className: "media-job-progress" });
+      updateProgressBar(bar, { label: job.status === "started" && displayProgress === undefined ? "Preparing model" : "Generating media", fraction: job.progress });
+      row.append(bar);
     }
 
     const imageActions = completed && job.modality === "image" && Boolean(artifact?.id);
@@ -192,13 +185,6 @@ export class MediaJobFeed {
 
   #terminal(status: string): boolean {
     return isTerminalMediaJobStatus(status);
-  }
-
-  #displayProgress(job: MediaJobSummary): number | undefined {
-    if (job.status === "started" && job.progress === undefined) return MEDIA_PREPARATION_PERCENT;
-    if (typeof job.progress !== "number") return undefined;
-    const generationProgress = Math.min(1, Math.max(0, job.progress));
-    return Math.round(MEDIA_PREPARATION_PERCENT + generationProgress * (100 - MEDIA_PREPARATION_PERCENT));
   }
 
   #terminalMessage(job: MediaJobSummary): string {

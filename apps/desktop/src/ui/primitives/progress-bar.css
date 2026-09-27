@@ -1,0 +1,5 @@
+.progress-bar { height: 3px; overflow: hidden; background: var(--tint-5); }
+.progress-bar::before { content: ""; display: block; height: 100%; width: var(--progress, 0%); background: var(--text); opacity: .9; transition: width 300ms ease; }
+.progress-bar.indeterminate::before { width: 35%; animation: progress-bar-sweep 1.5s ease-in-out infinite; }
+@keyframes progress-bar-sweep { from { transform: translateX(-100%); } to { transform: translateX(290%); } }
+@media (prefers-reduced-motion: reduce) { .progress-bar.indeterminate::before { animation: none; width: 100%; opacity: .35; } }
