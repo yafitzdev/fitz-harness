@@ -9,8 +9,10 @@ export interface NInferModelProfile {
   registrationId: string;
   recipeId: string;
   displayName: string;
+  legacyDisplayName?: string;
   modelId: string;
   fileName: string;
+  legacyFileNames?: readonly string[];
   draftTokens: number;
   maxContextTokens: number;
   kvCapacityTokens: number | "auto";
@@ -23,6 +25,15 @@ export interface NInferModelProfile {
 export const QWEN38_GROUPWISE_RECIPE_ID = "qwen38-27b-groupwise-bf16-main";
 export const QWEN38_NVFP4_RECIPE_ID = "qwen38-27b-nvfp4-q8-agent-pool";
 export const QWEN36_35B_RECIPE_ID = "qwen36-35b-a3b-mtp4-100k";
+
+/** Only list artifact filenames known to work with the managed NInfer build. */
+export function installedNInferProfileFile(profile: NInferModelProfile, availableFiles: ReadonlySet<string>): string | undefined {
+  return ninferProfileFileNames(profile).find((fileName) => availableFiles.has(fileName));
+}
+
+export function ninferProfileFileNames(profile: NInferModelProfile): readonly string[] {
+  return [profile.fileName, ...(profile.legacyFileNames ?? [])];
+}
 
 /** Deployment policy for every managed NInfer artifact. This is the single
  * authority used by runtime discovery and recipe construction. */
@@ -62,6 +73,7 @@ export const NINFER_MODEL_PROFILES: readonly NInferModelProfile[] = [
     registrationId: "qwen3.6-35b-a3b",
     recipeId: QWEN36_35B_RECIPE_ID,
     displayName: "Qwen 3.6 35B A3B · Best",
+    legacyDisplayName: "Qwen 3.6 35B A3B · NVFP4 · Best",
     modelId: "qwen3.6-35b-a3b",
     fileName: "qwen3_6_35b_a3b.ninfer",
     draftTokens: 4,

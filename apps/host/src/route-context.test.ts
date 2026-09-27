@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { SqliteStore } from "@fitz/storage";
-import { contextTokensForAgentRequest, contextTokensForRoute, thinkingFormatForAgentRequest } from "./route-context.js";
+import { contextTokensForAgentRequest, contextTokensForRoute, strictToolSchemasForAgentRequest, thinkingFormatForAgentRequest } from "./route-context.js";
 
 function recipe(store: SqliteStore, id: string, contextTokens: number): void {
   store.upsertRecipe({
@@ -67,6 +67,21 @@ describe("contextTokensForRoute", () => {
 
       store.upsertRecipe({ ...local, adapter: "openai-compatible" });
       expect(thinkingFormatForAgentRequest(store, { model: "default", messages: [] })).toBeUndefined();
+    } finally {
+      store.close();
+    }
+  });
+
+  it("resolves strict tool schemas from route capabilities, not adapter identity", () => {
+    const store = SqliteStore.memory();
+    try {
+      recipe(store, "local", 100_000);
+      const local = store.listRecipes().find((candidate) => candidate.id === "local")!;
+      store.upsertRecipe({ ...local, adapter: "arbitrary-adapter", capabilities: { ...local.capabilities, strictToolSchemas: false } });
+      store.upsertRoute({ id: "default", displayName: "Default", recipeId: "local", enabled: true, isDefault: true });
+      expect(strictToolSchemasForAgentRequest(store, { model: "default", messages: [] })).toBe(false);
+      store.upsertRecipe({ ...local, adapter: "another-adapter", capabilities: { ...local.capabilities, strictToolSchemas: true } });
+      expect(strictToolSchemasForAgentRequest(store, { model: "default", messages: [] })).toBe(true);
     } finally {
       store.close();
     }

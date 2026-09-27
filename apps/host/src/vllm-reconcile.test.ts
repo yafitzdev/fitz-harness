@@ -30,7 +30,7 @@ describe("vLLM model reconciliation", () => {
       configuration: expect.objectContaining({
         runtime: "linux-managed",
         runtimeId: "inference-linux",
-        command: `${layout.environmentRoot}/vllm/bin/vllm`,
+        command: `${layout.engineRoot}/vllm/.venv/bin/vllm`,
         readinessTimeoutMs: 900_000,
         environment: {
           VLLM_HOST_IP: "127.0.0.1",
@@ -104,7 +104,7 @@ describe("vLLM model reconciliation", () => {
     expect(reconciler.reconcile()).toEqual({ registered: [], unregistered: [] });
     expect(store.listRecipes()[0]).toEqual(expect.objectContaining({
       displayName: "My worker",
-      configuration: expect.objectContaining({ command: `${layout.environmentRoot}/vllm/bin/vllm` }),
+      configuration: expect.objectContaining({ command: `${layout.engineRoot}/vllm/.venv/bin/vllm` }),
     }));
     expect(store.listRecipes()[0]).not.toHaveProperty("agentTopology");
     expect(store.listRecipes()[0]!.configuration.args).toEqual(expect.arrayContaining(["--max-num-seqs", "3", "--max-model-len", "32768"]));

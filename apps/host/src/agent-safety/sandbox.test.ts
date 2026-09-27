@@ -78,10 +78,10 @@ describe("buildSandboxPlan", () => {
 
   it("maps Windows and managed-runtime paths into WSL without changing shell source", () => {
     const command = 'printf "%s" "a b"';
-    const plan = buildSandboxPlan(command, { workspace: "C:\\work\\my project", homeDir: "C:\\Users\\test", runtimeDirs: ["\\\\wsl.localhost\\Fitz-Inference\\opt\\fitz\\llm"], tempDirs: ["C:\\Temp"] }, true, "win32");
-    expect(plan.argv.slice(0, 5)).toEqual(["wsl.exe", "--distribution", "Fitz-Inference", "--exec", "bwrap"]);
+    const plan = buildSandboxPlan(command, { workspace: "C:\\work\\my project", homeDir: "C:\\Users\\test", runtimeDirs: ["\\\\wsl.localhost\\wsl-inference\\llm"], tempDirs: ["C:\\Temp"] }, true, "win32");
+    expect(plan.argv.slice(0, 5)).toEqual(["wsl.exe", "--distribution", "wsl-inference", "--exec", "bwrap"]);
     expect(plan.argv).toContain("/mnt/c/work/my project");
-    expect(plan.argv).toContain("/opt/fitz/llm");
+    expect(plan.argv).toContain("/llm");
     expect(plan.argv).toContain("/mnt/c/Temp");
     expect(plan.argv).toContain("/init");
     expect(plan.argv).toContain("WSL_INTEROP");
@@ -91,7 +91,7 @@ describe("buildSandboxPlan", () => {
   it("does not make a whole Windows drive writable or use an unrelated WSL distribution", () => {
     const options = { workspace: "C:\\", homeDir: "C:\\Users\\test", runtimeDirs: [], tempDirs: [] };
     expect(buildSandboxPlan("pwd", options, true, "win32").argv).not.toContain("--bind-try");
-    expect(() => buildSandboxPlan("pwd", { ...options, workspace: "\\\\wsl.localhost\\Other\\home" }, true, "win32")).toThrow("Fitz-Inference");
+    expect(() => buildSandboxPlan("pwd", { ...options, workspace: "\\\\wsl.localhost\\Other\\home" }, true, "win32")).toThrow("wsl-inference");
   });
 });
 

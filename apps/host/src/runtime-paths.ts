@@ -1,9 +1,7 @@
 import { homedir } from "node:os";
 import { existsSync, renameSync } from "node:fs";
 import { isAbsolute, join, relative, resolve } from "node:path";
-
-const MANAGED_INFERENCE_DISTRIBUTION = "Fitz-Inference";
-const MANAGED_INFERENCE_GUEST_ROOT = "/opt/fitz/llm";
+import { MANAGED_LINUX_DISTRIBUTION, MANAGED_LINUX_GUEST_ROOT } from "./managed-linux-runtime.js";
 
 export interface FitzRuntimePaths {
   dataRoot: string;
@@ -16,8 +14,6 @@ export interface FitzRuntimePaths {
   modelRoot: string;
   /** Physical GGUF payload store managed by the model catalog. */
   ggufModelRoot: string;
-  /** Linux language/package environments in the canonical inference registry. */
-  environmentRoot: string;
   /** Host-side VM/container infrastructure. This is not part of the logical LLM registry. */
   runtimeRoot: string;
   /** Per-run pre-flight snapshots of the workspace, used to restore after a bad run. */
@@ -41,7 +37,6 @@ export function resolveRuntimePaths(environment: NodeJS.ProcessEnv = process.env
     engineRoot: resolve(join(llmRoot, "engines")),
     modelRoot: resolve(join(llmRoot, "models")),
     ggufModelRoot: resolve(join(llmRoot, "models", "gguf")),
-    environmentRoot: resolve(join(llmRoot, "environments")),
     runtimeRoot: resolve(environment.FITZ_RUNTIME_ROOT ?? join(dataRoot, "runtimes")),
     snapshotsDir: resolve(environment.FITZ_SNAPSHOTS_DIR ?? join(dataRoot, "snapshots")),
     artifactsDir: resolve(environment.FITZ_ARTIFACTS_DIR ?? join(dataRoot, "artifacts")),
@@ -74,13 +69,20 @@ export function adoptLegacyDataRoot(legacyRoot: string, canonicalRoot: string): 
 
 function defaultLlmRoot(): string {
   if (process.platform === "win32") {
-    return `\\\\wsl.localhost\\${MANAGED_INFERENCE_DISTRIBUTION}${MANAGED_INFERENCE_GUEST_ROOT.replaceAll("/", "\\")}`;
+    return `\\\\wsl.localhost\\${MANAGED_LINUX_DISTRIBUTION}${MANAGED_LINUX_GUEST_ROOT.replaceAll("/", "\\")}`;
   }
   return join(homedir(), ".llm");
 }
 
 function defaultDataRoot(environment: NodeJS.ProcessEnv): string {
-  if (process.platform === "win32") return join(environment.LOCALAPPDATA ?? join(homedir(), "AppData", "Local"), "Fitz Harness");
+  if (process.platform === "win32") {
+    const localAppData = environment.LOCALAPPDATA ?? join(homedir(), "AppData", "Local");
+    const legacy = join(localAppData, "Fitz Codex");
+    // WSL still registers the VHDX at this absolute path. Renaming its parent
+    // would leave the distribution unable to boot, so keep this data root.
+    if (existsSync(join(legacy, "runtimes", "inference-linux", "ext4.vhdx"))) return legacy;
+    return join(localAppData, "Fitz Harness");
+  }
   if (process.platform === "darwin") return join(homedir(), "Library", "Application Support", "Fitz Harness");
   return join(environment.XDG_DATA_HOME ?? join(homedir(), ".local", "share"), "fitz-harness");
 }

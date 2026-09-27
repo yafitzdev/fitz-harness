@@ -3,6 +3,7 @@ import type { ToolPolicyRecord } from "@fitz/protocol";
 import { DEFAULT_MEDIA_QUOTA, DEFAULT_QUOTAS, SecurityPolicyError, type AuthenticatedPrincipal, type SecurityService } from "@fitz/security";
 import type { SqliteStore } from "@fitz/storage";
 import type { HostingService } from "./hosting-service.js";
+import type { WebInviteService } from "./web-invites.js";
 
 export interface SecurityAdministrationRouteOptions {
   app: FastifyInstance;
@@ -11,6 +12,7 @@ export interface SecurityAdministrationRouteOptions {
   principals: WeakMap<object, AuthenticatedPrincipal>;
   administratorGuard: preHandlerHookHandler;
   hosting?: HostingService;
+  webInvites?: WebInviteService;
 }
 
 /** Registers identity, device, quota, grant, and tool-policy administration. */
@@ -89,6 +91,21 @@ export function registerSecurityAdministrationRoutes(options: SecurityAdministra
       const issued = securityRequired(security).issueDevice(userId, requireString(body.name, "name"));
       security?.audit("device.issued", principals.get(request)?.user.id, "device", issued.device.id, { userId });
       return reply.code(201).send({ data: issued });
+    } catch (error) { return reply.code(400).send({ error: errorMessage(error) }); }
+  });
+  app.post("/api/v1/management/users/:userId/web-invites", { preHandler }, async (request, reply) => {
+    if (!options.webInvites || !options.hosting) return reply.code(409).send({ error: "The web UI and Hosting must be available" });
+    try {
+      const status = await options.hosting.status();
+      if (!status.online || !status.publicUrl) return reply.code(409).send({ error: "Turn on Hosting before creating a web invite" });
+      const publicUrl = new URL(status.publicUrl);
+      if (publicUrl.protocol !== "https:") return reply.code(409).send({ error: "Web invites require an HTTPS Hosting URL" });
+      const userId = (request.params as { userId: string }).userId;
+      const invite = options.webInvites.create(userId);
+      const url = new URL("/renderer/index.html", publicUrl);
+      url.hash = `invite=${encodeURIComponent(invite.code)}`;
+      security?.audit("web-invite.created", principals.get(request)?.user.id, "user", userId, { expiresAt: invite.expiresAt });
+      return reply.code(201).header("cache-control", "no-store").send({ data: { url: url.toString(), expiresAt: invite.expiresAt } });
     } catch (error) { return reply.code(400).send({ error: errorMessage(error) }); }
   });
   app.delete("/api/v1/management/devices/:deviceId", { preHandler }, async (request, reply) => {

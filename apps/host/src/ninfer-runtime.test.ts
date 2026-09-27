@@ -19,11 +19,10 @@ describe("managed NInfer runtime", () => {
 
     expect(runtime.layout).toMatchObject({
       id: "inference-linux",
-      distribution: "Fitz-Inference",
+      distribution: "wsl-inference",
       hostRoot: "D:\\fitz-runtimes\\inference-linux",
-      environmentRoot: "/opt/fitz/llm/environments",
-      modelRoot: "/opt/fitz/llm/models/ninfer",
-      executable: "/opt/fitz/llm/environments/ninfer/bin/ninfer-serve",
+      modelRoot: "/llm/models/ninfer",
+      executable: "/llm/engines/ninfer/build/apps/ninfer-serve",
     });
     await expect(runtime.status()).resolves.toMatchObject({
       available: true,
@@ -35,7 +34,7 @@ describe("managed NInfer runtime", () => {
 
   it("recognizes an installed engine and model as ready", async () => {
     const run = vi.fn(async (_file: string, args: string[]) => {
-      if (args.includes("--list")) return { stdout: "Fitz-Inference\0\r\0\n\0", stderr: "" };
+      if (args.includes("--list")) return { stdout: "wsl-inference\0\r\0\n\0", stderr: "" };
       if (args.includes("test")) return { stdout: "", stderr: "" };
       if (args.some((value) => value.endsWith("qwen3_8_27b_nvfp4.ninfer"))) return { stdout: "21492695040\n", stderr: "" };
       throw new Error("missing");
@@ -43,6 +42,42 @@ describe("managed NInfer runtime", () => {
     const paths = resolveRuntimePaths({ FITZ_LLM_ROOT: "D:\\registry" });
     const runtime = new NInferRuntimeManager({ paths, platform: "win32", run });
     await expect(runtime.status()).resolves.toMatchObject({ state: "ready", stage: "ready", progress: 100 });
+  });
+
+  it("reports the official Qwen 3.6 artifact as the installed model", async () => {
+    const current = "qwen3_6_35b_a3b.ninfer";
+    const run = vi.fn(async (_file: string, args: string[]) => {
+      if (args.includes("--list")) return { stdout: "wsl-inference\0\r\0\n\0", stderr: "" };
+      if (args.includes("test")) return { stdout: "", stderr: "" };
+      if (args.some((value) => value.endsWith(current))) return { stdout: "21492695040\n", stderr: "" };
+      throw new Error("missing");
+    });
+    const runtime = new NInferRuntimeManager({ paths: resolveRuntimePaths({ FITZ_LLM_ROOT: "D:\\registry" }), platform: "win32", run });
+
+    const status = await runtime.status();
+
+    expect(status).toMatchObject({ state: "ready" });
+    expect(status.models).toContainEqual(expect.objectContaining({ id: "qwen3.6-35b-a3b", fileName: current, runtimePresent: true }));
+  });
+
+  it("does not report an incompatible third-party export as an installed official model", async () => {
+    const unsupported = "Qwen3.6-35B-A3B-NVFP4-ninfer-v3.ninfer";
+    const run = vi.fn(async (_file: string, args: string[]) => {
+      if (args.includes("--list")) return { stdout: "wsl-inference\0\r\0\n\0", stderr: "" };
+      if (args.includes("test")) return { stdout: "", stderr: "" };
+      if (args.some((value) => value.endsWith(unsupported))) return { stdout: "21895523588\n", stderr: "" };
+      throw new Error("missing");
+    });
+    const runtime = new NInferRuntimeManager({ paths: resolveRuntimePaths({ FITZ_LLM_ROOT: "D:\\registry" }), platform: "win32", run });
+
+    const status = await runtime.status();
+
+    expect(status).toMatchObject({ state: "not-installed" });
+    expect(status.models).toContainEqual(expect.objectContaining({
+      id: "qwen3.6-35b-a3b",
+      fileName: "qwen3_6_35b_a3b.ninfer",
+      runtimePresent: false,
+    }));
   });
 
   it("does not pretend the runtime is available on native non-Windows hosts", async () => {
@@ -68,14 +103,14 @@ describe("managed NInfer runtime", () => {
       payload: {
         backend: "runtime-filesystem",
         runtimeId: "inference-linux",
-        path: "/opt/fitz/llm/models/ninfer/qwen3_8_27b_nvfp4.ninfer",
+        path: "/llm/models/ninfer/qwen3_8_27b_nvfp4.ninfer",
       },
       bytes: 21_492_695_040,
       sha256: "abc123",
     });
   });
 
-  it("provisions CUDA and every NInfer dependency inside Fitz-Inference", async () => {
+  it("provisions CUDA and every NInfer dependency inside wsl-inference", async () => {
     const root = await mkdtemp(join(tmpdir(), "fitz-ninfer-runtime-"));
     temporaryDirectories.push(root);
     const paths = resolveRuntimePaths({
@@ -85,7 +120,7 @@ describe("managed NInfer runtime", () => {
     });
     await mkdir(paths.llmRoot, { recursive: true });
     const run = vi.fn(async (_file: string, args: string[]) => {
-      if (args.includes("--list")) return { stdout: "Fitz-Inference\0\r\0\n\0", stderr: "" };
+      if (args.includes("--list")) return { stdout: "wsl-inference\0\r\0\n\0", stderr: "" };
       if (args.includes("stat")) {
         const path = args.at(-1) ?? "";
         if (path.endsWith("qwen3_8_27b_nvfp4.ninfer")) return { stdout: "21492695040\n", stderr: "" };
@@ -101,7 +136,7 @@ describe("managed NInfer runtime", () => {
 
     const calls = run.mock.calls.map(([, args]) => args as string[]);
     expect(calls.every((args) => !args.includes("Ubuntu"))).toBe(true);
-    expect(calls.filter((args) => args.includes("-d")).every((args) => args.includes("Fitz-Inference"))).toBe(true);
+    expect(calls.filter((args) => args.includes("-d")).every((args) => args.includes("wsl-inference"))).toBe(true);
     expect(calls.some((args) => args.at(-1)?.includes("cuda-keyring_1.1-1_all.deb"))).toBe(true);
     expect(calls.some((args) => args.at(-1)?.includes("cuda-cudart-13-1"))).toBe(true);
     await expect(runtime.status()).resolves.toMatchObject({ state: "ready" });

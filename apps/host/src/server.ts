@@ -15,14 +15,15 @@ import { ModelCatalogService } from "./model-catalog.js";
 import { PiAgentRuntime, PiPackageService, WorkspaceMutationLeaseManager } from "@fitz/agent-pi";
 import { createNInferPlaybook } from "./ninfer-playbook.js";
 import { createComfyUIPlaybook } from "./comfyui-playbook.js";
-import { reconcileNInferConfiguration } from "./ninfer-reconcile.js";
+import { NInferModelCatalog, reconcileNInferConfiguration } from "./ninfer-reconcile.js";
 import { createToolApprovalRequester } from "./tool-approval-gate.js";
-import { contextTokensForAgentRequest, contextTokensForRoute, thinkingFormatForAgentRequest } from "./route-context.js";
+import { contextTokensForAgentRequest, contextTokensForRoute, strictToolSchemasForAgentRequest, thinkingFormatForAgentRequest } from "./route-context.js";
 import { WindowsStartupManager } from "@fitz/connectivity";
 import { SharedHostGateway, TailscaleFunnelManager } from "@fitz/connectivity";
 import { FitzConfigService } from "@fitz/config";
 import { assertExternalInferenceRegistry, migrateLegacyDataRoot, resolveRuntimePaths } from "./runtime-paths.js";
 import { NInferRuntimeManager } from "./ninfer-runtime.js";
+import { NINFER_MODEL_PROFILES, ninferProfileFileNames } from "./ninfer-model-profiles.js";
 import { managedLinuxRuntimeLayout, managedLinuxRuntimeMap, terminateManagedLinuxRuntime } from "./managed-linux-runtime.js";
 import { AgentSafetyService } from "./agent-safety/index.js";
 import { localComfyUIPaths, localComfyUIRecipeIds, localH3ReferenceModelInstalled, reconcileLocalComfyUIConfiguration } from "./comfyui-reconcile.js";
@@ -32,6 +33,7 @@ import { HostInstanceLock } from "./host-instance-lock.js";
 import { installGracefulShutdown } from "./graceful-shutdown.js";
 import { LlamaCppModelReconciler } from "./llama-cpp-reconcile.js";
 import { VllmModelReconciler } from "./vllm-reconcile.js";
+import { discoverFreeTokenRuntimeTargets, FreeTokenModelReconciler } from "./freetoken-reconcile.js";
 import { subagentRouteBudget } from "./subagent-tools.js";
 import type { AgentRunCoordinator } from "./agent-runs.js";
 import { LOCAL_OWNER_ID } from "./user-route-resolver.js";
@@ -43,6 +45,10 @@ import { ToolResultSpillStore } from "./tool-result-spill-store.js";
 import type { Recipe, ResolvedAgentTopology } from "@fitz/protocol";
 
 const moduleDirectory = dirname(fileURLToPath(import.meta.url));
+const webUiRoot = process.env.FITZ_WEB_UI_ROOT ? resolve(process.env.FITZ_WEB_UI_ROOT) : undefined;
+if (webUiRoot && !existsSync(join(webUiRoot, "renderer", "index.html"))) {
+  throw new Error(`Built web UI not found at ${webUiRoot}; run the desktop build first`);
+}
 migrateLegacyDataRoot();
 const runtimePaths = resolveRuntimePaths();
 assertExternalInferenceRegistry(runtimePaths.llmRoot, resolve(moduleDirectory, "../../.."));
@@ -68,13 +74,17 @@ const hostInstanceLock = HostInstanceLock.acquire(join(runtimePaths.dataRoot, "h
 const restoredStorage = await applyPendingStorageRestore(runtimePaths);
 if (restoredStorage) console.info("Scheduled storage restore applied", restoredStorage);
 mkdirSync(dirname(databasePath), { recursive: true });
-for (const directory of [runtimePaths.piAgentDir, runtimePaths.logsDir, runtimePaths.cacheDir, runtimePaths.engineRoot, runtimePaths.modelRoot, runtimePaths.ggufModelRoot, runtimePaths.environmentRoot, runtimePaths.runtimeRoot, runtimePaths.snapshotsDir, runtimePaths.artifactsDir, runtimePaths.backupsDir, chatWorkspacesDir]) mkdirSync(directory, { recursive: true });
+for (const directory of [runtimePaths.piAgentDir, runtimePaths.logsDir, runtimePaths.cacheDir, runtimePaths.engineRoot, runtimePaths.modelRoot, runtimePaths.ggufModelRoot, runtimePaths.runtimeRoot, runtimePaths.snapshotsDir, runtimePaths.artifactsDir, runtimePaths.backupsDir, chatWorkspacesDir]) mkdirSync(directory, { recursive: true });
 ensureComfyUISafeModeExtension(localComfyUIPaths(runtimePaths).hostBaseDir);
 const linuxRuntimeLayout = managedLinuxRuntimeLayout(runtimePaths);
-const linuxRuntimes = managedLinuxRuntimeMap(linuxRuntimeLayout);
+const linuxRuntimes = new Map([
+  ...managedLinuxRuntimeMap(linuxRuntimeLayout),
+  ...discoverFreeTokenRuntimeTargets(runtimePaths),
+]);
 const ninferRuntime = engineMode === "ninfer" && process.platform === "win32"
   ? new NInferRuntimeManager({ paths: runtimePaths })
   : undefined;
+const initialNInferModelFiles = ninferRuntime ? installedNInferModelFiles() : undefined;
 const engineOptions = engineModeOptions(engineMode);
 const store = new SqliteStore(databasePath);
 const toolResultSpills = new ToolResultSpillStore((sessionId) => store.getSession(sessionId)?.workspaceRoot ?? sessionWorkspaceRoot(sessionId));
@@ -108,11 +118,12 @@ const reserveVramMiB = desiredConfiguration.inference.reserveVramMiB;
 const agentConcurrency = desiredConfiguration.inference.agentConcurrency;
 const agentConcurrencyPerOwner = desiredConfiguration.inference.agentConcurrencyPerUser;
 const startupManager = new WindowsStartupManager(process.env.FITZ_STARTUP_LAUNCHER ?? resolve(moduleDirectory, "../start-host.ps1"));
-const sharingGateway = new SharedHostGateway({ target: new URL(`http://127.0.0.1:${port}`), port: desiredConfiguration.hosting.gatewayPort });
+const sharingGateway = new SharedHostGateway({ target: new URL(`http://127.0.0.1:${port}`), port: desiredConfiguration.hosting.gatewayPort, webUiEnabled: Boolean(webUiRoot) });
 const funnelManager = new TailscaleFunnelManager({ target: new URL(sharingGateway.origin), httpsPort: desiredConfiguration.hosting.publicPort });
 const hosting = new HostingService({ config: configuration, gateway: sharingGateway, funnel: funnelManager, startup: startupManager, onError: (error) => console.warn("Hosting reconciliation failed", error) });
 const llamaCppModels = new LlamaCppModelReconciler(store, runtimePaths);
 const vllmModels = new VllmModelReconciler(store, runtimePaths, linuxRuntimeLayout);
+const freeTokenModels = new FreeTokenModelReconciler(store, runtimePaths, linuxRuntimes);
 const artifacts = new ArtifactRepository(store, new LocalBlobStore(runtimePaths.artifactsDir), { quotaBytes: () => store.getSetting<number>("artifactStorageQuotaBytes") });
 const artifactRecovery = await artifacts.initialize();
 if (artifactRecovery.migrated || artifactRecovery.collected) console.info("Artifact store reconciled", artifactRecovery);
@@ -125,8 +136,11 @@ const authPepper = authMode === "required" ? resolveAuthPepper(store) : undefine
 const security = authPepper ? new SecurityService(store, authPepper) : undefined;
 if (engineMode === "ninfer") {
   if (!ninferRuntime) throw new Error("NInfer requires the canonical inference-linux runtime");
-  reconcileNInferConfiguration(store, ninferRuntime.layout);
+  reconcileNInferConfiguration(store, ninferRuntime.layout, initialNInferModelFiles);
 }
+const ninferModelCatalog = ninferRuntime && initialNInferModelFiles
+  ? new NInferModelCatalog(store, ninferRuntime.layout, initialNInferModelFiles)
+  : undefined;
 // A fresh store is seeded atomically by createHost from engineOptions. Existing
 // stores need an additive reconcile because seedDefaults is intentionally
 // create-only and must not reset user route assignments.
@@ -137,7 +151,7 @@ enforceModelResidency(store);
 const safety = new AgentSafetyService({
   store,
   snapshotsDir: runtimePaths.snapshotsDir,
-  runtimeDirs: [runtimePaths.piAgentDir, runtimePaths.logsDir, runtimePaths.cacheDir, runtimePaths.engineRoot, runtimePaths.modelRoot, runtimePaths.environmentRoot, runtimePaths.runtimeRoot, runtimePaths.llmRoot],
+  runtimeDirs: [runtimePaths.piAgentDir, runtimePaths.logsDir, runtimePaths.cacheDir, runtimePaths.engineRoot, runtimePaths.modelRoot, runtimePaths.runtimeRoot, runtimePaths.llmRoot],
 });
 // Late-bound: the media coordinator is constructed inside createHost, but customTools
 // runs per agent run — after host startup — so the closure reads the assigned instance.
@@ -163,6 +177,8 @@ const runtime = createHost({
   ...(process.env.FITZ_DEV_SESSION_TOKEN ? { devSessionToken: process.env.FITZ_DEV_SESSION_TOKEN } : {}),
   sessionQuery,
   localPort: port,
+  autoResumeHostRestarts: true,
+  ...(webUiRoot ? { webUiRoot } : {}),
   hostingService: hosting,
   engineRoot: runtimePaths.engineRoot,
   piPackages: new PiPackageService({
@@ -175,8 +191,10 @@ const runtime = createHost({
     ...(process.env.FITZ_HF_ENDPOINT ? { endpoint: process.env.FITZ_HF_ENDPOINT } : {}),
   }),
   reconcileLocalModels: (routes) => {
+    ninferModelCatalog?.refreshIfNewFiles(routes, installedNInferModelFiles());
     llamaCppModels.reconcile(routes);
     vllmModels.reconcile(routes);
+    freeTokenModels.reconcile(routes);
   },
   listSpeculativeDrafters: () => llamaCppModels.listDrafterCandidates(),
   ...(ninferRuntime ? { ninferRuntime } : {}),
@@ -189,6 +207,7 @@ const runtime = createHost({
       apiKey: process.env.FITZ_AGENT_API_KEY ?? internalAgentToken ?? "fitz-local",
       thinkingLevel: (request) => request.effort === "high" ? "high" : request.effort === "light" ? "low" : "medium",
       thinkingFormat: (request, context) => thinkingFormatForAgentRequest(store, request, context?.ownerUserId),
+      supportsStrictMode: (request, context) => strictToolSchemasForAgentRequest(store, request, context?.ownerUserId),
       toolCallBudget: (request) => rootAgentToolCallBudget(request.effort),
       forwardWorkContext: Boolean(internalAgentToken),
       // The pi session's context window must match the recipe the route resolves to
@@ -286,7 +305,7 @@ function resolveAuthPepper(store: SqliteStore): string {
 
 function ninferOptions() {
   if (!ninferRuntime) throw new Error("NInfer requires the canonical inference-linux runtime");
-  const playbook = createNInferPlaybook(ninferRuntime.layout);
+  const playbook = createNInferPlaybook(ninferRuntime.layout, initialNInferModelFiles);
   const mediaPlaybook = installedLocalComfyUIPlaybook();
   const adapter = new NInferEngineAdapter({ managedLinux: { distribution: ninferRuntime.layout.distribution, user: "root" } });
   return {
@@ -294,6 +313,13 @@ function ninferOptions() {
     initialRecipes: [...playbook.recipes, ...(mediaPlaybook?.recipes ?? [])],
     initialRoutes: [...playbook.routes, ...(mediaPlaybook?.routes ?? [])],
   };
+}
+
+function installedNInferModelFiles(): Set<string> {
+  const root = join(runtimePaths.modelRoot, "ninfer");
+  return new Set(NINFER_MODEL_PROFILES
+    .flatMap(ninferProfileFileNames)
+    .filter((fileName) => existsSync(join(root, fileName))));
 }
 
 function installedLocalComfyUIPlaybook() {

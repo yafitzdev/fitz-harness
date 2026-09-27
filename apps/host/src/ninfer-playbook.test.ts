@@ -9,10 +9,9 @@ describe("production NiNfer playbook", () => {
     hostRoot: "C:\\Users\\tester\\.llm\\runtimes\\inference-linux",
     guestRoot: "/opt/fitz/llm",
     engineRoot: "/opt/fitz/llm/engines",
-    environmentRoot: "/opt/fitz/llm/environments",
     logRoot: "/opt/fitz/llm/logs",
     modelRoot: "/opt/fitz/llm/models/ninfer",
-    executable: "/opt/fitz/llm/environments/ninfer/bin/ninfer-serve",
+    executable: "/opt/fitz/llm/engines/ninfer/build/apps/ninfer-serve",
   };
 
   it("contains the managed model profiles and one host-owned Default route", () => {
@@ -70,5 +69,31 @@ describe("production NiNfer playbook", () => {
       modelRef: "llm://models/qwen3.6-35b-a3b",
     });
     expect(playbook.recipes.every((recipe) => !("agentTopology" in recipe))).toBe(true);
+  });
+
+  it("omits profiles whose model artifact is not installed", () => {
+    const playbook = createNInferPlaybook(runtime, new Set(["qwen3_8_27b_nvfp4.ninfer"]));
+
+    expect(playbook.recipes.map((recipe) => recipe.id)).toEqual(["qwen38-27b-nvfp4-q8-agent-pool"]);
+    expect(playbook.routes).toEqual([
+      expect.objectContaining({ id: "default", recipeId: "qwen38-27b-nvfp4-q8-agent-pool" }),
+    ]);
+  });
+
+  it("registers the official Qwen 3.6 artifact but not the incompatible NVFP4 export", () => {
+    const official = "qwen3_6_35b_a3b.ninfer";
+    const unsupported = "Qwen3.6-35B-A3B-NVFP4-ninfer-v3.ninfer";
+    const officialOnly = createNInferPlaybook(runtime, new Set([official]));
+    const unsupportedOnly = createNInferPlaybook(runtime, new Set([unsupported]));
+    const both = createNInferPlaybook(runtime, new Set([official, unsupported]));
+
+    expect(officialOnly.recipes.map((recipe) => recipe.id)).toEqual(["qwen36-35b-a3b-mtp4-100k"]);
+    expect(officialOnly.recipes[0]).toMatchObject({
+      displayName: "Qwen 3.6 35B A3B · Best",
+      configuration: { artifact: `${runtime.modelRoot}/${official}`, modelRef: "llm://models/qwen3.6-35b-a3b" },
+    });
+    expect(unsupportedOnly.recipes).toEqual([]);
+    expect(unsupportedOnly.routes).toEqual([]);
+    expect(both.recipes[0]?.configuration.artifact).toBe(`${runtime.modelRoot}/${official}`);
   });
 });

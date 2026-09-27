@@ -158,19 +158,57 @@ describe("MiniMax H3 via ComfyUI (PR 7)", () => {
     expect(playbook.routes).toEqual([expect.objectContaining({ id: "image", recipeId: "krea2-nsfw-image" })]);
   });
 
-  it("budgets Qwen Image by peak dedicated VRAM rather than total model-file size", () => {
+  it("uses the unified Qwen Image 2.1 graph for generation and editing", async () => {
     const playbook = createComfyUIPlaybook({
       engineDir: "/engines/comfyui",
       executable: "python",
       recipeIds: ["qwen-image"],
     });
+    const adapter = new ComfyUIEngineAdapter({ validatePaths: false });
 
     expect(playbook.recipes).toEqual([
       expect.objectContaining({
         id: "qwen-image",
-        configuration: expect.objectContaining({ expectedVramMiB: 24_576 }),
+        displayName: "Qwen Image 2.1",
+        modelId: "qwen-image-2.1-int8",
+        capabilities: expect.objectContaining({
+          modalities: expect.objectContaining({
+            operations: ["generate", "edit"],
+            limits: expect.objectContaining({ maxRefs: 10, maxRefsByModality: { image: 10 } }),
+          }),
+        }),
+        configuration: expect.objectContaining({
+          expectedVramMiB: 24_576,
+          sizeGrid: 32,
+          defaults: { resolution: "1024x1024", sampler: "euler", steps: 25, guidance: 1 },
+        }),
       }),
     ]);
+    const recipe = playbook.recipes[0]!;
+    await expect(adapter.validateRecipe(recipe)).resolves.toEqual({ valid: true, issues: [] });
+
+    const generation = recipe.configuration.comfyuiWorkflow as Record<string, { class_type: string; inputs: Record<string, unknown> }>;
+    expect(generation["1"].inputs.unet_name).toBe("qwen_image_2.1_int8_convrot.safetensors");
+    expect(generation["2"].inputs.clip_name).toBe("qwen3vl_8b_int8_convrot.safetensors");
+    expect(generation["3"].inputs.vae_name).toBe("qwen_image_2.1_vae_bf16.safetensors");
+    expect(generation["4"]).toMatchObject({ class_type: "TextEncodeQwenImage21" });
+    expect(generation["6"].inputs).toMatchObject({ model: ["1", 0], positive: ["4", 0], negative: ["4", 1] });
+
+    const edit = recipe.configuration.comfyuiEditWorkflow as Record<string, { class_type: string; inputs: Record<string, unknown> }>;
+    expect(edit["1"].inputs.unet_name).toBe("qwen_image_2.1_int8_convrot.safetensors");
+    expect(edit["5"]).toMatchObject({ class_type: "QwenImage21Cache" });
+    expect(edit["6"]).toMatchObject({
+      class_type: "TextEncodeQwenImage21",
+      inputs: { vae: ["3", 0], resolution: 0 },
+    });
+    expect(recipe.configuration.comfyuiEditReferenceBindings).toEqual({ targetNodeId: "6", imageInputPrefix: "images.image_", indexBase: 1 });
+    expect(edit["7"].inputs).toMatchObject({ model: ["5", 0], positive: ["6", 0], negative: ["6", 1], latent_image: ["10", 0] });
+    expect(edit["10"]).toMatchObject({ class_type: "EmptyLatentImage", inputs: { width: "{{width}}", height: "{{height}}" } });
+
+    // Width/height are ordered canvas dimensions, not a long/short pair. A
+    // portrait request must reach the edit latent in the same orientation.
+    const portrait = substituteWorkflow(edit, { prompt: "portrait", size: "1504x2016" });
+    expect(portrait["10"]).toMatchObject({ inputs: { width: 1504, height: 2016 } });
   });
 
   it("runs a video generation end-to-end through the host pipeline", async () => {

@@ -1,5 +1,6 @@
 import type { AgentEventEnvelope, AgentEventType, AgentQueueItem, AgentRunRecord, AgentRunRequest, ArtifactRecord, QueueUpdatedEvent, SubagentRoleDefinition } from "@fitz/protocol";
 import { AGENT_PROTOCOL_VERSION } from "@fitz/protocol";
+import type { ExecutionIntentPriority } from "@fitz/protocol";
 import { OwnerFairQueue, type InferenceScheduler, type ScheduledStream } from "@fitz/inference-core";
 import type { AgentRuntime, AgentRuntimeEvent, AgentRuntimeRun } from "@fitz/agent-core";
 import { randomUUID } from "node:crypto";
@@ -53,7 +54,7 @@ export class AgentRunCoordinator {
   readonly #latestModelRequest = new Map<string, string>();
   #accepting = true;
   /** Fired once per run after it reaches a terminal state, so the safety layer can sweep retention. */
-  constructor(private readonly store: SqliteStore, private readonly scheduler: InferenceScheduler, private readonly runtime?: AgentRuntime, private readonly onRunCompleted?: (runId: string) => void | Promise<void>, private readonly maxDepth = 256, private readonly maxConcurrent = 4, private readonly maxConcurrentPerOwner = 1) {
+  constructor(private readonly store: SqliteStore, private readonly scheduler: InferenceScheduler, private readonly runtime?: AgentRuntime, private readonly onRunCompleted?: (runId: string) => void | Promise<void>, private readonly maxDepth = 256, private readonly maxConcurrent = 4, private readonly maxConcurrentPerOwner = 1, private readonly getIntentPriority?: (intentId: string) => ExecutionIntentPriority | undefined) {
     if (!Number.isInteger(maxDepth) || maxDepth < 1) throw new TypeError("Agent queue capacity must be a positive integer");
     if (!Number.isInteger(maxConcurrent) || maxConcurrent < 1) throw new TypeError("Agent concurrency must be a positive integer");
     if (!Number.isInteger(maxConcurrentPerOwner) || maxConcurrentPerOwner < 1) throw new TypeError("Per-owner agent concurrency must be a positive integer");
@@ -272,9 +273,10 @@ export class AgentRunCoordinator {
   #createStream(request: AgentRunRequest, ownerUserId: string | undefined, ownerDeviceId: string | undefined, runId: string): AgentRuntimeRun | ScheduledStream {
     // The runId is threaded into the runtime so the safety layer can scope its trash,
     // snapshots and action log to this exact run.
+    const intentPriority = request.executionIntentId ? this.getIntentPriority?.(request.executionIntentId) : undefined;
     return this.runtime
-      ? this.runtime.run(request, undefined, { runId, ...(ownerUserId ? { ownerUserId } : {}), ...(ownerDeviceId ? { ownerDeviceId } : {}), ...(request.sessionId ? { sessionId: request.sessionId } : {}) })
-      : this.scheduler.enqueue(request.model, { messages: request.messages, ...(request.maxTokens !== undefined ? { maxTokens: request.maxTokens } : {}), ...(request.temperature !== undefined ? { temperature: request.temperature } : {}), ...(ownerUserId ? { userId: ownerUserId } : {}) }, undefined, { ...(ownerUserId ? { ownerUserId } : {}), ...(ownerDeviceId ? { ownerDeviceId } : {}), ...(request.sessionId ? { sessionId: request.sessionId } : {}), runId, label: "Agent response" });
+      ? this.runtime.run(request, undefined, { runId, ...(ownerUserId ? { ownerUserId } : {}), ...(ownerDeviceId ? { ownerDeviceId } : {}), ...(request.sessionId ? { sessionId: request.sessionId } : {}), ...(request.executionIntentId ? { intentId: request.executionIntentId } : {}), ...(intentPriority ? { priority: intentPriority } : {}), ...(request.intentReservationId ? { intentReservationId: request.intentReservationId } : {}) })
+      : this.scheduler.enqueue(request.model, { messages: request.messages, ...(request.maxTokens !== undefined ? { maxTokens: request.maxTokens } : {}), ...(request.temperature !== undefined ? { temperature: request.temperature } : {}), ...(ownerUserId ? { userId: ownerUserId } : {}) }, undefined, { ...(ownerUserId ? { ownerUserId } : {}), ...(ownerDeviceId ? { ownerDeviceId } : {}), ...(request.sessionId ? { sessionId: request.sessionId } : {}), ...(request.executionIntentId ? { intentId: request.executionIntentId } : {}), ...(intentPriority ? { priority: intentPriority } : {}), ...(request.intentReservationId ? { reservationId: request.intentReservationId } : {}), runId, label: "Agent response" }, request.intentReservationId);
   }
   async #consume(job: AgentQueueJob, stream: AgentRuntimeRun | ScheduledStream): Promise<void> {
     const id = job.id;
@@ -298,12 +300,19 @@ export class AgentRunCoordinator {
       }
       const completedNormally = !job.shutdownRequested && !job.cancelRequested;
       if (completedNormally) this.#emit(id, "assistant.completed", { ...(assistantRequestId ? { requestId: assistantRequestId } : {}) });
+      const finalRequestId = assistantRequestId;
       const emittedFinal = flushAssistant("final"); flushReasoning();
       if (job.shutdownRequested) this.#emit(id, "run.interrupted", { error: "host_shutdown", resumable: true });
       else if (job.cancelRequested) this.#emit(id, "run.cancelled", {});
       else {
         if (emittedFinal && this.store.getAgentRunPlan(id)?.status === "ready_for_answer") completePlanAfterAnswer(this.store, id);
-        this.#emit(id, "run.completed", {});
+        const finalUsage = (() => {
+          if (!emittedFinal || !finalRequestId) return undefined;
+          try {
+            return this.store.listRequestUsageForRun(id).find((usage) => usage.id === finalRequestId && usage.kind === "chat" && usage.status === "completed");
+          } catch { return undefined; /* Optional telemetry must not fail the run. */ }
+        })();
+        this.#emit(id, "run.completed", finalUsage ? { usage: finalUsage } : {});
       }
     } catch (error) {
       flushAssistant("final"); flushReasoning(); const cancelled = error instanceof Error && error.name === "AbortError"; const message = error instanceof Error ? error.message : String(error);

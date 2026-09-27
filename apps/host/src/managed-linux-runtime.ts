@@ -5,11 +5,11 @@ import type { FitzRuntimePaths } from "./runtime-paths.js";
 
 const execFileAsync = promisify(execFile);
 
-/** The single Fitz-owned inference filesystem. All local engines, environments,
+/** The single Fitz-owned inference filesystem. All local engines,
  * model payloads, registrations, configuration, and logs live inside it. */
 export const MANAGED_LINUX_RUNTIME_ID = "inference-linux";
-export const MANAGED_LINUX_DISTRIBUTION = "Fitz-Inference";
-export const MANAGED_LINUX_GUEST_ROOT = "/opt/fitz/llm";
+export const MANAGED_LINUX_DISTRIBUTION = "wsl-inference";
+export const MANAGED_LINUX_GUEST_ROOT = "/llm";
 
 export interface ManagedLinuxRuntimeLayout {
   id: string;
@@ -17,7 +17,6 @@ export interface ManagedLinuxRuntimeLayout {
   hostRoot: string;
   guestRoot: string;
   engineRoot: string;
-  environmentRoot: string;
   modelRoot: string;
   logRoot: string;
 }
@@ -38,7 +37,6 @@ export function managedLinuxRuntimeLayout(paths: FitzRuntimePaths): ManagedLinux
     hostRoot: resolve(join(paths.runtimeRoot, MANAGED_LINUX_RUNTIME_ID)),
     guestRoot: MANAGED_LINUX_GUEST_ROOT,
     engineRoot: `${MANAGED_LINUX_GUEST_ROOT}/engines`,
-    environmentRoot: `${MANAGED_LINUX_GUEST_ROOT}/environments`,
     modelRoot: `${MANAGED_LINUX_GUEST_ROOT}/models`,
     logRoot: `${MANAGED_LINUX_GUEST_ROOT}/logs`,
   };
@@ -49,7 +47,7 @@ export function managedLinuxRuntimeMap(layout: ManagedLinuxRuntimeLayout): Reado
 }
 
 /** Releases every process and all page cache owned by Fitz's dedicated Linux
- * inference appliance. The next `wsl -d Fitz-Inference ...` launch starts the
+ * inference appliance. The next `wsl -d wsl-inference ...` launch starts the
  * same persistent filesystem again; no model or engine files are removed. */
 export async function terminateManagedLinuxRuntime(
   layout: ManagedLinuxRuntimeLayout,

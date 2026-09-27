@@ -1,8 +1,9 @@
 import { createHash, randomUUID, timingSafeEqual } from "node:crypto";
 import { homedir, hostname } from "node:os";
-import { join } from "node:path";
+import { createReadStream, existsSync, statSync } from "node:fs";
+import { extname, join, normalize, resolve, sep } from "node:path";
 import { isDeepStrictEqual } from "node:util";
-import Fastify, { type FastifyInstance, type FastifyRequest } from "fastify";
+import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest } from "fastify";
 import { FakeEngineAdapter } from "@fitz/inference-core/testing";
 import {
   type EngineAdapter,
@@ -26,8 +27,11 @@ import {
   LOCAL_MAIN_CONTEXT_TOKENS,
   LOCAL_WORKER_CONTEXT_TOKENS,
   PROTOCOL_VERSION,
+  type AgentRunRequest,
+  resolveExecutionResidencyPolicy,
   type AgentEffort,
   type AgentTopologyPresentation,
+  type ExecutionResidencyPolicyOverrides,
   type Recipe,
   type SpeculativeDrafter,
   type Route,
@@ -53,7 +57,7 @@ import {
 } from "@fitz/media-providers";
 import { MediaProviderEngineAdapter } from "./media-provider-adapter.js";
 import type { AgentSafetyService } from "./agent-safety/index.js";
-import { createTranscriptMessageHydrator, registerAgentRoutes } from "./agent-routes.js";
+import { createTranscriptMessageHydrator, registerAgentRoutes, resumeHostRestartedRuns, type HostRestartRecoveryResult } from "./agent-routes.js";
 import { registerMediaRoutes } from "./media-routes.js";
 import { registerJobRoutes } from "./job-routes.js";
 import { registerWorkspaceRoutes } from "./workspace-routes.js";
@@ -78,6 +82,10 @@ import { CHAT_ROUTE_IDS, hasCloudRouteBinding, LOCAL_OWNER_ID, UserRouteResolver
 import { contextTokensForAgentRequest } from "./route-context.js";
 import { CLOUD_SUBAGENT_EFFORT_BUDGETS } from "./agent-effort-policy.js";
 import { ConversationTurnService } from "./conversation-turns.js";
+import { ExecutionIntentManager } from "./execution-intents.js";
+import { registerExecutionIntentRoutes } from "./execution-intent-routes.js";
+import { MediaPromptProposalService } from "./media-prompt-proposals.js";
+import { WebInviteService } from "./web-invites.js";
 
 export { ensureMediaRoutes } from "./model-management-routes.js";
 
@@ -90,6 +98,8 @@ export interface CreateHostOptions {
   resourceMonitor?: ResourceMonitor;
   resourcePolicy?: Partial<ResourcePolicy>;
   thermalGuard?: GpuThermalGuard;
+  /** Central semantic execution-residency rules. */
+  residencyPolicy?: ExecutionResidencyPolicyOverrides;
   logger?: boolean;
   adminToken?: string;
   authMode?: "disabled" | "required";
@@ -134,6 +144,12 @@ export interface CreateHostOptions {
   sessionWorkspaceRoot?: (sessionId: string) => string;
   /** Working directory used by standalone chats created before scratch roots were persisted. */
   legacyStandaloneWorkspaceRoot?: string;
+  /** Root of the built desktop renderer (apps/desktop/dist). When set, the host
+   * serves the web UI at / so the same GUI runs in a browser. */
+  webUiRoot?: string;
+  /** Automatically continue safe agent runs interrupted by an unexpected host
+   * restart. Review-required checkpoints remain manual-only. */
+  autoResumeHostRestarts?: boolean;
   /** Coordinated database/artifact backup, restore, and storage maintenance. */
   storageDurability?: StorageDurabilityService;
   /** Releases the dedicated local inference appliance after all engine
@@ -150,6 +166,7 @@ export interface HostRuntime {
   scheduler: InferenceScheduler;
   agentRuns: AgentRunCoordinator;
   mediaJobs: MediaJobCoordinator;
+  executionIntents: ExecutionIntentManager;
   context: ContextManager;
   metrics: MetricsRegistry;
   security?: SecurityService;
@@ -158,6 +175,8 @@ export interface HostRuntime {
   sessionQuery: SessionQueryService;
   artifacts: ArtifactRepository;
   storageDurability?: StorageDurabilityService;
+  /** Completes once optional safe host-restart continuations have been queued. */
+  hostRestartRecovery: Promise<HostRestartRecoveryResult>;
 }
 
 export function createHost(options: CreateHostOptions = {}): HostRuntime {
@@ -189,6 +208,14 @@ export function createHost(options: CreateHostOptions = {}): HostRuntime {
   const sessionQuery = options.sessionQuery ?? new SqliteSessionQueryService(store, { artifacts });
   const authMode = options.authMode ?? "disabled";
   const security = options.security ?? (authMode === "required" ? new SecurityService(store, options.authPepper ?? "") : undefined);
+  // When set, the host serves the built desktop renderer (the same GUI) at /
+  // so the app also runs in a web browser. Static UI paths are exempt from the
+  // device-token gate: the browser obtains its token via the API after load.
+  const webUiRoot = options.webUiRoot ? resolve(options.webUiRoot) : undefined;
+  const webInvites = webUiRoot && security ? new WebInviteService(store, security) : undefined;
+  const isWebUiPath = (method: string, pathname: string): boolean => webUiRoot !== undefined
+    && (method === "GET" || method === "HEAD")
+    && (pathname === "/" || isWebUiAssetPath(pathname));
   const fakeAdapter = options.adapters ? options.fakeAdapter : (options.fakeAdapter ?? new FakeEngineAdapter());
   const configuredAdapters = options.adapters
     ?? (fakeAdapter ? [fakeAdapter, new OpenAICompatibleEngineAdapter()] : [new OpenAICompatibleEngineAdapter()]);
@@ -257,11 +284,17 @@ export function createHost(options: CreateHostOptions = {}): HostRuntime {
     options.resourceMonitor ?? new SystemResourceMonitor(),
     options.resourcePolicy,
   );
+  const residencyPolicy = resolveExecutionResidencyPolicy(options.residencyPolicy);
+  // Filled after the scheduler and intent manager exist so lifecycle
+  // eviction recovery uses the normal priority-aware queue.
+  let restoreDefaultAfterResidency: (() => Promise<void>) | undefined;
   const lifecycle = new LifecycleManager({
     adapters,
     events,
     resources,
     ...(options.thermalGuard ? { thermalGuard: options.thermalGuard } : {}),
+    residencyPolicy,
+    onResidencyExpired: async () => { await restoreDefaultAfterResidency?.(); },
   });
   const metrics = new MetricsRegistry();
   const scheduler = new InferenceScheduler(routes, lifecycle, events, {
@@ -285,6 +318,15 @@ export function createHost(options: CreateHostOptions = {}): HostRuntime {
       await options.schedulerOptions?.recordEvidenceDeltas?.(records);
     },
   });
+  const resolveIntentRoute = (routeId: string, ownerUserId?: string) => {
+    try { return userRoutes.resolve(routeId, ownerUserId ?? LOCAL_OWNER_ID); }
+    catch (error) {
+      if (!(error instanceof RouteNotFoundError)) throw error;
+      return routes.resolve(routeId);
+    }
+  };
+  const executionIntents = new ExecutionIntentManager({ scheduler, lifecycle, resolveRoute: resolveIntentRoute, residencyPolicy });
+  restoreDefaultAfterResidency = () => executionIntents.restoreDefaultIfSafe();
   const agentRuns = new AgentRunCoordinator(
     store,
     scheduler,
@@ -293,13 +335,19 @@ export function createHost(options: CreateHostOptions = {}): HostRuntime {
     options.agentQueueCapacity,
     options.agentConcurrency,
     options.agentConcurrencyPerOwner,
+    (intentId) => executionIntents.getPriority(intentId),
   );
   const unsubscribeAgentModelRequests = events.subscribe((event) => {
     if (event.type !== "queue.updated" || event.data.kind !== "chat" || !event.data.runId) return;
     try { agentRuns.recordModelRequest(event); }
     catch { /* Correlation is supplementary; it must never interrupt inference or later lifecycle subscribers. */ }
   });
-  const mediaJobs = new MediaJobCoordinator({ store, artifacts, scheduler, routes, ...(security ? { security } : {}) });
+  const mediaJobs = new MediaJobCoordinator({ store, artifacts, scheduler, routes, executionIntents, ...(security ? { security } : {}) });
+  const mediaPromptProposals = new MediaPromptProposalService({
+    scheduler,
+    routeId: "fast",
+    resolveFastRoute: (ownerUserId) => userRoutes.resolve("fast", ownerUserId ?? LOCAL_OWNER_ID, true),
+  });
   const mediaImageTimeoutMs = options.mediaImageTimeoutMs ?? 120_000;
   const context = options.contextManager ?? new ContextManager(store, undefined, {}, createTranscriptMessageHydrator(store, artifacts));
   const conversationTurns = new ConversationTurnService(store, context);
@@ -318,15 +366,16 @@ export function createHost(options: CreateHostOptions = {}): HostRuntime {
   const pinnedDefault = routes.resolve("default").recipe;
   lifecycle.pin(pinnedDefault);
   const scheduleDefaultWarm = (label: string, ownerUserId?: string): void => {
-    try {
-      const warmup = scheduler.enqueueWarm("default", undefined, { label, ...(ownerUserId ? { ownerUserId } : {}) });
-      void warmup.result.catch((error) => app.log.error({ error }, `${label} failed`));
-    } catch (error) {
-      // A route assignment is durable configuration, not an inference request.
-      // If the work lane is momentarily full, the next Default call will load
-      // the pinned recipe normally; saving the setting must remain instant.
-      app.log.warn({ error }, `${label} could not be queued`);
-    }
+    void executionIntents.declare({
+      id: randomUUID(),
+      type: residencyPolicy.startup.intentType,
+      payload: { routeId: residencyPolicy.startup.routeId },
+      source: residencyPolicy.startup.source,
+      priority: residencyPolicy.startup.priority,
+      ...(ownerUserId ? { ownerUserId } : {}),
+    }).then((intent) => {
+      if (intent.status === "failed") app.log.error({ error: intent.error }, `${label} failed`);
+    }).catch((error) => app.log.warn({ error }, `${label} could not be queued`));
   };
   scheduleDefaultWarm("Default startup warm");
   const reconcileLocalModels = () => {
@@ -339,18 +388,18 @@ export function createHost(options: CreateHostOptions = {}): HostRuntime {
   };
   const requestStarts = new WeakMap<object, number>();
   const principals = new WeakMap<object, AuthenticatedPrincipal>();
-  const internalWorkContexts = new WeakMap<object, { runId?: string; ownerUserId?: string; ownerDeviceId?: string; sessionId?: string }>();
+  const internalWorkContexts = new WeakMap<object, { runId?: string; ownerUserId?: string; ownerDeviceId?: string; sessionId?: string; intentId?: string; reservationId?: string }>();
   const ownerUserId = (request: object): string => principals.get(request)?.user.id ?? LOCAL_OWNER_ID;
   app.addHook("onRequest", async (request, reply) => {
     requestStarts.set(request, performance.now());
-    const publicPath = request.url.split("?")[0];
+    const publicPath = request.url.split("?")[0] ?? "/";
     const internalAgent = publicPath === "/v1/chat/completions" && validBearerToken(request.headers.authorization, options.internalAgentToken);
     const devSupervisor = publicPath === "/__fitz/dev/shutdown" && validBearerToken(request.headers.authorization, options.devSessionToken);
     if (authMode === "required" && publicPath === "/health") {
       const principal = security?.authenticate(request.headers.authorization);
       if (principal) principals.set(request, principal);
     }
-    if (authMode === "required" && !devSupervisor && publicPath !== "/health" && publicPath !== "/api/v1/pairing/bootstrap") {
+    if (authMode === "required" && !devSupervisor && publicPath !== "/health" && publicPath !== "/api/v1/pairing/bootstrap" && !(webUiRoot && (publicPath === "/api/v1/pairing/local-browser" || publicPath === "/api/v1/pairing/web-invite")) && !isWebUiPath(request.method, publicPath)) {
       const principal = security?.authenticate(request.headers.authorization);
       if (!principal && !internalAgent) return reply.code(401).send({ error: "Valid device bearer token required" });
       if (principal) principals.set(request, principal);
@@ -364,7 +413,7 @@ export function createHost(options: CreateHostOptions = {}): HostRuntime {
     metrics.increment(`http_responses_${reply.statusCode}_total`);
   });
   app.addHook("onSend", async (request, reply, payload) => {
-    const path = request.url.split("?")[0];
+    const path = request.url.split("?")[0] ?? "/";
     if (reply.statusCode < 400 || !path?.startsWith("/api/v1/") || typeof payload !== "string") return payload;
     try {
       const body = JSON.parse(payload) as Record<string, unknown>;
@@ -409,12 +458,15 @@ export function createHost(options: CreateHostOptions = {}): HostRuntime {
       const principal = principals.get(request);
       if (principal && !security?.authorizeRoute(principal, publicRouteId)) return reply.code(403).send({ error: "Route access denied" });
       routes.resolve(publicRouteId);
-      const warmup = scheduler.enqueueWarm(publicRouteId, undefined, { ...(principal ? { ownerUserId: principal.user.id } : {}), label: `${publicRouteId} warmup` });
-      // Warming is speculative work and cold model activation can legitimately
-      // take longer than an ordinary desktop request. Acknowledge admission
-      // immediately; lifecycle and GPU-work state expose eventual completion.
-      void warmup.result.catch(() => undefined);
-      return reply.code(202).send({ data: { requestId: warmup.requestId, routeId: publicRouteId, status: "queued" } });
+      const intent = await executionIntents.declare({
+        id: randomUUID(),
+        type: residencyPolicy.startup.intentType,
+        payload: { routeId: publicRouteId },
+        source: residencyPolicy.startup.source,
+        priority: residencyPolicy.startup.priority,
+        ...(principal ? { ownerUserId: principal.user.id } : {}),
+      });
+      return reply.code(202).send({ data: { requestId: intent.requestId ?? intent.id, routeId: publicRouteId, status: "queued", intentId: intent.id } });
     } catch (error) {
       if (error instanceof InferenceAdmissionError) reply.header("retry-after", "2");
       return reply.code(error instanceof RouteNotFoundError ? 404 : error instanceof InferenceAdmissionError ? 429 : 400).send({ error: errorMessage(error) });
@@ -422,7 +474,10 @@ export function createHost(options: CreateHostOptions = {}): HostRuntime {
   });
 
   app.post("/api/v1/pairing/bootstrap", async (request, reply) => {
-    if (!isDirectLoopbackRequest(request)) return reply.code(403).send({ error: "Initial administration setup is only available directly on the host" });
+    if (!isDirectLoopbackRequest(request) || !isLoopbackHost(request.headers.host)
+      || (request.headers.origin !== undefined && !isSameLoopbackOrigin(request))) {
+      return reply.code(403).send({ error: "Initial administration setup is only available directly on the host" });
+    }
     if (authMode !== "required" || !security) return reply.code(409).send({ error: "Device authentication is not enabled" });
     if (store.listUsers().length > 0) return reply.code(409).send({ error: "The host has already been initialized" });
     const administrator = security.createUser(`${hostname()} Administrator`, "administrator");
@@ -431,6 +486,27 @@ export function createHost(options: CreateHostOptions = {}): HostRuntime {
     security.audit("security.bootstrapped", administrator.id, "user", administrator.id);
     return reply.code(201).send({ data: { user: administrator, device: issued.device, token: issued.token } });
   });
+  if (webUiRoot && authMode === "required") {
+    // A browser on this machine needs its own device credential when the
+    // desktop already created the administrator. This endpoint is available
+    // only with the web UI enabled and only to the same loopback origin.
+    app.post("/api/v1/pairing/local-browser", async (request, reply) => {
+      if (!isDirectLoopbackRequest(request) || !isSameLoopbackOrigin(request)) {
+        return reply.code(403).send({ error: "Local browser pairing requires the same loopback origin" });
+      }
+      const administrator = store.listUsers().find((user) => user.role === "administrator" && user.status === "active");
+      if (!administrator || !security) return reply.code(409).send({ error: "No active administrator is available for local browser pairing" });
+      const issued = security.issueDevice(administrator.id, "Local Web Browser");
+      security.audit("device.issued", administrator.id, "device", issued.device.id, { source: "local-browser" });
+      return reply.code(201).header("cache-control", "no-store").send({ data: { token: issued.token } });
+    });
+    app.post("/api/v1/pairing/web-invite", async (request, reply) => {
+      const body = isRecord(request.body) ? request.body : {};
+      const redeemed = webInvites?.redeem(body.code);
+      if (!redeemed) return reply.code(403).header("cache-control", "no-store").send({ error: "Invite is invalid, expired, or already used" });
+      return reply.code(201).header("cache-control", "no-store").send({ data: { token: redeemed.token } });
+    });
+  }
 
   registerOpenAIRoutes({
     app,
@@ -451,6 +527,12 @@ export function createHost(options: CreateHostOptions = {}): HostRuntime {
       events: store.lifecycleEventsAfter(after, limit),
     };
   });
+  const contextTokensForRequest = (agentRequest: AgentRunRequest, routeOwnerUserId?: string): number => contextTokensForAgentRequest(
+    store,
+    agentRequest,
+    routeOwnerUserId ?? LOCAL_OWNER_ID,
+    (recipe) => lifecycle.localAgentTopology(recipe),
+  );
   registerAgentRoutes({
     app,
     store,
@@ -458,15 +540,27 @@ export function createHost(options: CreateHostOptions = {}): HostRuntime {
     scheduler,
     context,
     artifacts,
+    executionIntents,
     principals,
     ...(security ? { security } : {}),
-    contextTokensForRequest: (agentRequest, routeOwnerUserId) => contextTokensForAgentRequest(
-      store,
-      agentRequest,
-      routeOwnerUserId ?? LOCAL_OWNER_ID,
-      (recipe) => lifecycle.localAgentTopology(recipe),
-    ),
+    contextTokensForRequest,
   });
+
+  let hostRestartRecovery: Promise<HostRestartRecoveryResult> = Promise.resolve({ resumed: 0, skipped: 0, failed: 0 });
+  if (options.autoResumeHostRestarts) {
+    hostRestartRecovery = resumeHostRestartedRuns({
+      store,
+      agentRuns,
+      context,
+      ...(security ? { security } : {}),
+      contextTokensForRequest,
+      onSkip: (run, reason) => app.log.debug({ sourceRunId: run.id, reason }, "Automatic agent recovery skipped"),
+      onError: (run, error) => app.log.warn({ sourceRunId: run.id, error }, "Automatic agent recovery failed; manual resume remains available"),
+    }).catch((error) => {
+      app.log.error({ error }, "Automatic agent recovery could not scan interrupted runs");
+      return { resumed: 0, skipped: 0, failed: 1 };
+    });
+  }
 
   registerMediaRoutes({
     app,
@@ -476,9 +570,11 @@ export function createHost(options: CreateHostOptions = {}): HostRuntime {
     principals,
     ...(security ? { security } : {}),
     imageTimeoutMs: mediaImageTimeoutMs,
+    promptProposals: mediaPromptProposals,
   });
 
   registerJobRoutes({ app, store, principals });
+  registerExecutionIntentRoutes({ app, intents: executionIntents, resolveRoute: resolveIntentRoute, principals, ...(security ? { security } : {}) });
 
   registerWorkspaceRoutes({
     app,
@@ -534,6 +630,7 @@ export function createHost(options: CreateHostOptions = {}): HostRuntime {
         resources: { ...resourceSnapshot, policy: resources.policy },
         routes: routes.listRoutes(true),
         recipes: routes.listRecipes(),
+        executionIntents: executionIntents.list(),
         speculativeDrafters: options.listSpeculativeDrafters?.() ?? [],
         engines: store.listEngines(),
         cloudRoutes: userRoutes.configuration(ownerUserId(request)),
@@ -669,11 +766,22 @@ export function createHost(options: CreateHostOptions = {}): HostRuntime {
           : body.mode === "force" ? "force" : undefined;
         if (!mode) throw new TypeError("mode must be graceful or force");
         const reason = body.reason === undefined ? "management-request" : requireString(body.reason, "reason");
+        let localRuntimeReleased = false;
+        const releaseLocalRuntime = async () => {
+          if (localRuntimeReleased || !options.releaseLocalRuntime) return;
+          await options.releaseLocalRuntime(reason);
+          localRuntimeReleased = true;
+        };
         try {
-          if (mode === "force") await scheduler.quiesce(reason);
+          if (mode === "force") await scheduler.quiesce(reason, reason === "desktop-quit" && options.releaseLocalRuntime
+            ? async () => {
+              try { await releaseLocalRuntime(); }
+              catch (error) { app.log.warn({ error }, "Early local runtime release failed; retrying after engine stop"); }
+            }
+            : undefined);
           else await lifecycle.stop(reason, mode);
         } finally {
-          if (reason === "desktop-quit") await options.releaseLocalRuntime?.(reason);
+          if (reason === "desktop-quit") await releaseLocalRuntime();
         }
         return { engine: lifecycle.snapshot() };
       } catch (error) {
@@ -685,13 +793,30 @@ export function createHost(options: CreateHostOptions = {}): HostRuntime {
   registerRuntimeAdministrationRoutes({ app, principals, administratorGuard, ...(ninferRuntime ? { ninferRuntime } : {}), ...(security ? { security } : {}) });
   if (options.hostingService) registerHostingRoutes({ app, hosting: options.hostingService, principals, administratorGuard, ...(security ? { security } : {}) });
   registerCatalogRoutes({ app, principals, administratorGuard, reconcileLocalModels, ...(piPackages ? { piPackages } : {}), ...(modelCatalog ? { modelCatalog } : {}), ...(security ? { security } : {}), ...(options.listCustomTools ? { listCustomTools: options.listCustomTools } : {}) });
-  registerSecurityAdministrationRoutes({ app, store, principals, administratorGuard, ...(options.hostingService ? { hosting: options.hostingService } : {}), ...(security ? { security } : {}) });
+  registerSecurityAdministrationRoutes({ app, store, principals, administratorGuard, ...(options.hostingService ? { hosting: options.hostingService } : {}), ...(webInvites ? { webInvites } : {}), ...(security ? { security } : {}) });
   registerStorageRoutes({ app, store, artifacts, principals, administratorGuard, ...(storageDurability ? { storageDurability } : {}), ...(security ? { security } : {}) });
   registerSafetyAdministrationRoutes({ app, principals, administratorGuard, ...(safety ? { safety } : {}), ...(security ? { security } : {}) });
+
+  if (webUiRoot) {
+    const staticWebUiRoot = webUiRoot;
+    // The desktop renderer is a plain browser bundle; serving it from the same
+    // origin as the API lets one GUI run in both Electron and a web browser.
+    // The not-found handler only fires when no API route matched, so it can
+    // never shadow the API surface.
+    app.get("/", async (_request, reply) => reply.redirect("/renderer/index.html"));
+    app.setNotFoundHandler((request, reply) => {
+      const pathname = request.url.split("?")[0] ?? "/";
+      if ((request.method !== "GET" && request.method !== "HEAD") || !isWebUiAssetPath(pathname)) {
+        return reply.code(404).send({ error: "Not found" });
+      }
+      return serveWebUiAsset(request, reply, staticWebUiRoot);
+    });
+  }
 
   app.addHook("onClose", async () => {
     await agentRuns.shutdown();
     await mediaJobs.shutdown();
+    await executionIntents.close();
     await lifecycle.cancelPreparations();
     await scheduler.shutdown();
     await options.releaseLocalRuntime?.("host-close");
@@ -706,12 +831,14 @@ export function createHost(options: CreateHostOptions = {}): HostRuntime {
     store,
     artifacts,
     ...(storageDurability ? { storageDurability } : {}),
+    hostRestartRecovery,
     routes,
     events,
     lifecycle,
     scheduler,
     agentRuns,
     mediaJobs,
+    executionIntents,
     context,
     metrics,
     ...(security ? { security } : {}),
@@ -862,7 +989,7 @@ function validBearerToken(authorization: string | undefined, expected: string | 
   return timingSafeEqual(actualHash, expectedHash);
 }
 
-function trustedInternalWorkContext(headers: Record<string, string | string[] | undefined>): { runId?: string; ownerUserId?: string; ownerDeviceId?: string; sessionId?: string } {
+function trustedInternalWorkContext(headers: Record<string, string | string[] | undefined>): { runId?: string; ownerUserId?: string; ownerDeviceId?: string; sessionId?: string; intentId?: string; reservationId?: string } {
   const value = (name: string): string | undefined => {
     const candidate = headers[name];
     return typeof candidate === "string" && /^[A-Za-z0-9_-]{1,128}$/.test(candidate) ? candidate : undefined;
@@ -871,7 +998,9 @@ function trustedInternalWorkContext(headers: Record<string, string | string[] | 
   const ownerUserId = value("x-fitz-owner-user-id");
   const ownerDeviceId = value("x-fitz-owner-device-id");
   const sessionId = value("x-fitz-session-id");
-  return { ...(runId ? { runId } : {}), ...(ownerUserId ? { ownerUserId } : {}), ...(ownerDeviceId ? { ownerDeviceId } : {}), ...(sessionId ? { sessionId } : {}) };
+  const intentId = value("x-fitz-intent-id");
+  const reservationId = value("x-fitz-intent-reservation-id");
+  return { ...(runId ? { runId } : {}), ...(ownerUserId ? { ownerUserId } : {}), ...(ownerDeviceId ? { ownerDeviceId } : {}), ...(sessionId ? { sessionId } : {}), ...(intentId ? { intentId } : {}), ...(reservationId ? { reservationId } : {}) };
 }
 
 function adminGuard(expectedToken: string | undefined, authMode: "disabled" | "required", principals: WeakMap<object, AuthenticatedPrincipal>) {
@@ -918,4 +1047,69 @@ function isDirectLoopbackRequest(request: FastifyRequest): boolean {
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+const WEB_UI_ASSETS = new Set([
+  "/renderer/index.html",
+  "/renderer/styles.css",
+  "/renderer/web-bridge.js",
+  "/renderer.js",
+]);
+
+function isWebUiAssetPath(pathname: string): boolean {
+  return WEB_UI_ASSETS.has(pathname) || (pathname.startsWith("/ui/") && pathname.endsWith(".css"));
+}
+
+function isLoopbackHost(host: string | undefined): boolean {
+  if (!host) return false;
+  try { return ["127.0.0.1", "localhost", "[::1]"].includes(new URL(`http://${host}`).hostname.toLowerCase()); }
+  catch { return false; }
+}
+
+function isSameLoopbackOrigin(request: FastifyRequest): boolean {
+  const origin = request.headers.origin;
+  if (typeof origin !== "string" || typeof request.headers.host !== "string") return false;
+  try {
+    const parsed = new URL(origin);
+    return parsed.protocol === "http:"
+      && isLoopbackHost(parsed.host)
+      && parsed.host === request.headers.host
+      && parsed.pathname === "/"
+      && !parsed.search && !parsed.hash;
+  } catch { return false; }
+}
+
+const WEB_UI_CONTENT_TYPES: Record<string, string> = {
+  ".html": "text/html; charset=utf-8",
+  ".js": "text/javascript; charset=utf-8",
+  ".css": "text/css; charset=utf-8",
+};
+
+/** Serves the small allowlist of browser assets from the built renderer. */
+function serveWebUiAsset(request: FastifyRequest, reply: FastifyReply, root: string): void {
+  let pathname: string;
+  try {
+    pathname = decodeURIComponent(request.url.split("?")[0] ?? "/");
+  } catch {
+    reply.code(400).send({ error: "Bad request" });
+    return;
+  }
+  if (!isWebUiAssetPath(pathname)) {
+    reply.code(404).send({ error: "Not found" });
+    return;
+  }
+  const candidate = normalize(join(root, pathname));
+  if (candidate !== root && !candidate.startsWith(root + sep)) {
+    reply.code(403).send({ error: "Forbidden" });
+    return;
+  }
+  const isFile = existsSync(candidate) && statSync(candidate).isFile();
+  if (!isFile) {
+    reply.code(404).send({ error: "Web UI asset not found. Build the desktop app first (pnpm --filter @fitz/desktop build)." });
+    return;
+  }
+  reply.header("content-type", WEB_UI_CONTENT_TYPES[extname(candidate).toLowerCase()] ?? "application/octet-stream");
+  reply.header("x-content-type-options", "nosniff");
+  reply.header("cache-control", "no-cache");
+  reply.send(createReadStream(candidate));
 }

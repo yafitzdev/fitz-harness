@@ -7,6 +7,7 @@ import type { AuthenticatedPrincipal, SecurityService } from "@fitz/security";
 import type { ArtifactRepository, BlobSource, SqliteStore } from "@fitz/storage";
 import type { ContextManager } from "@fitz/context";
 import { ConversationTurnError, type ConversationTurnService } from "./conversation-turns.js";
+import { recentImageResultArtifactId } from "./agent-routes.js";
 
 const LOCAL_CONNECTION_ID = "hosted--local";
 const PUBLIC_ROUTE_IDS = new Set(["default", "fast", "smart"]);
@@ -299,7 +300,18 @@ export function registerWorkspaceRoutes(options: WorkspaceRouteOptions): void {
       const body = requireRecord(request.body);
       const clientMessageId = requireString(body.clientMessageId, "clientMessageId");
       if (clientMessageId.length > 128) throw new TypeError("clientMessageId must be at most 128 characters");
-      const text = requireString(body.text, "text");
+      const attachmentIds = body.attachmentIds === undefined ? [] : requireAttachmentIds(body.attachmentIds);
+      const text = typeof body.text === "string" ? body.text : "";
+      if (!text.trim() && attachmentIds.length === 0) throw new TypeError("text or an attachment is required");
+      if (body.includeRecentImageResult === true && attachmentIds.length === 0) {
+        const recentImageId = recentImageResultArtifactId(session.id, store);
+        if (recentImageId) attachmentIds.push(recentImageId);
+      }
+      const attachments = attachmentIds.map((id) => {
+        const artifact = store.getArtifact(id);
+        if (!artifact || artifact.sessionId !== session.id) throw new TypeError("A message attachment was not found in this session");
+        return { id: artifact.id, name: artifact.name, mimeType: artifact.mimeType, kind: artifact.kind, byteSize: artifact.byteSize };
+      });
       const id = `client-message:${session.id}:${clientMessageId}`;
       const existing = store.getTranscriptEntry(id);
       if (existing) {
@@ -313,7 +325,7 @@ export function registerWorkspaceRoutes(options: WorkspaceRouteOptions): void {
         sessionId: session.id,
         kind: "message",
         role: "user",
-        content: { text, source: "desktop" },
+        content: { text, source: "desktop", ...(attachments.length ? { attachments } : {}) },
         createdAt: new Date().toISOString(),
       });
       security?.audit("session.message-created", principal?.user.id, "session", session.id, { transcriptEntryId: entry.id });

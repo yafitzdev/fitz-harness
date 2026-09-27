@@ -10,11 +10,11 @@ import {
   type ManagedLinuxRuntimeManifest,
   type ManagedLinuxRuntimeLayout,
 } from "./managed-linux-runtime.js";
-import { NINFER_MODEL_PROFILES } from "./ninfer-model-profiles.js";
+import { NINFER_MODEL_PROFILES, ninferProfileFileNames } from "./ninfer-model-profiles.js";
 
 const execFileAsync = promisify(execFile);
 
-const KNOWN_MODELS = NINFER_MODEL_PROFILES.map(({ registrationId: id, fileName }) => ({ id, fileName }));
+const KNOWN_MODELS = NINFER_MODEL_PROFILES.map((profile) => ({ id: profile.registrationId, fileNames: ninferProfileFileNames(profile) }));
 const CUDA_CUDART_PATH = "/usr/local/cuda-13.1/targets/x86_64-linux/lib/libcudart.so.13";
 const CUDA_KEYRING_URL = "https://developer.download.nvidia.com/compute/cuda/repos/ubuntu2404/x86_64/cuda-keyring_1.1-1_all.deb";
 
@@ -94,7 +94,7 @@ export function createNInferModelRegistration(model: NInferRuntimeManifestModel,
 
 /** Owns NInfer inside the shared inference distro. The distro's host-side VHDX
  * is application infrastructure; the canonical `.llm` registry is its guest
- * filesystem at `/opt/fitz/llm`. */
+ * filesystem at `/llm`. */
 export class NInferRuntimeManager {
   readonly layout: NInferRuntimeLayout;
   readonly #paths: FitzRuntimePaths;
@@ -114,7 +114,7 @@ export class NInferRuntimeManager {
     this.layout = {
       ...shared,
       modelRoot: `${shared.modelRoot}/ninfer`,
-      executable: `${shared.environmentRoot}/ninfer/bin/ninfer-serve`,
+      executable: `${shared.engineRoot}/ninfer/build/apps/ninfer-serve`,
     };
   }
 
@@ -156,17 +156,18 @@ export class NInferRuntimeManager {
     await this.#guestShell(`install -d -m 0755 ${shellQuote(this.layout.modelRoot)} ${shellQuote(dirname(this.layout.executable))} ${shellQuote(`${this.layout.guestRoot}/logs`)}`, 30_000);
 
     if (!await this.#guestTest("-x", this.layout.executable)) {
-      const builtExecutable = `${this.layout.engineRoot}/ninfer/build/apps/ninfer-serve`;
-      if (!await this.#guestTest("-f", builtExecutable)) throw new Error(`NInfer executable was not found at ${this.layout.executable}`);
-      this.#setWorking("installing-engine", 27, "Installing the NInfer executable inside the registry…");
-      await this.#guestShell(`install -m 0755 ${shellQuote(builtExecutable)} ${shellQuote(this.layout.executable)}`, 120_000);
+      throw new Error(`NInfer executable was not found at ${this.layout.executable}`);
     }
 
     const installedModels: NInferRuntimeManifestModel[] = [];
     const candidates = [] as Array<{ id: string; fileName: string; bytes: number }>;
     for (const known of KNOWN_MODELS) {
-      const runtimeBytes = await this.#guestSize(`${this.layout.modelRoot}/${known.fileName}`);
-      if (runtimeBytes !== undefined) candidates.push({ ...known, bytes: runtimeBytes });
+      for (const fileName of known.fileNames) {
+        const runtimeBytes = await this.#guestSize(`${this.layout.modelRoot}/${fileName}`);
+        if (runtimeBytes === undefined) continue;
+        candidates.push({ id: known.id, fileName, bytes: runtimeBytes });
+        break;
+      }
     }
     if (!candidates.length) throw new Error(`No NInfer model artifacts were found in ${this.layout.modelRoot}`);
     const totalBytes = candidates.reduce((sum, candidate) => sum + candidate.bytes, 0);
@@ -220,14 +221,18 @@ export class NInferRuntimeManager {
   async #modelStatus(): Promise<NInferRuntimeModelStatus[]> {
     const values: NInferRuntimeModelStatus[] = [];
     for (const known of KNOWN_MODELS) {
-      const runtimeBytes = await this.#guestSize(`${this.layout.modelRoot}/${known.fileName}`);
-      values.push({ ...known, sourcePresent: false, runtimePresent: runtimeBytes !== undefined, ...(runtimeBytes !== undefined ? { runtimeBytes } : {}) });
+      let found: { fileName: string; runtimeBytes: number } | undefined;
+      for (const fileName of known.fileNames) {
+        const runtimeBytes = await this.#guestSize(`${this.layout.modelRoot}/${fileName}`);
+        if (runtimeBytes !== undefined) { found = { fileName, runtimeBytes }; break; }
+      }
+      values.push({ id: known.id, fileName: found?.fileName ?? known.fileNames[0]!, sourcePresent: false, runtimePresent: Boolean(found), ...(found ? { runtimeBytes: found.runtimeBytes } : {}) });
     }
     return values;
   }
 
   async #sourceModelStatus(): Promise<NInferRuntimeModelStatus[]> {
-    return KNOWN_MODELS.map((known) => ({ ...known, sourcePresent: false, runtimePresent: false }));
+    return KNOWN_MODELS.map((known) => ({ id: known.id, fileName: known.fileNames[0]!, sourcePresent: false, runtimePresent: false }));
   }
 
   async #distributionInstalled(): Promise<boolean> {

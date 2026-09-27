@@ -57,6 +57,17 @@ export function thinkingFormatForAgentRequest(store: SqliteStore, request: Agent
   }
 }
 
+/** Resolves the endpoint capability from the recipe contract. Legacy recipes
+ * omit the field and keep the historical strict-schema default. */
+export function strictToolSchemasForAgentRequest(store: SqliteStore, request: AgentRunRequest, ownerUserId = "local"): boolean {
+  try {
+    const resolved = routeResolver(store).resolve(request.model, ownerUserId, request.model === "fast");
+    return resolved.recipe.capabilities.strictToolSchemas !== false;
+  } catch {
+    return true;
+  }
+}
+
 function routeResolver(store: SqliteStore): UserRouteResolver {
   return new UserRouteResolver(store, new RouteResolver(store.listRoutes(), store.listRecipes()));
 }

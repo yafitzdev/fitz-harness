@@ -2,17 +2,31 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { adoptLegacyDataRoot, assertExternalInferenceRegistry, resolveRuntimePaths } from "./runtime-paths.js";
+import { adoptLegacyDataRoot, assertExternalInferenceRegistry, migrateLegacyDataRoot, resolveRuntimePaths } from "./runtime-paths.js";
 
 describe("Fitz runtime paths", () => {
   it("uses the managed Linux registry by default on Windows", () => {
     const paths = resolveRuntimePaths({ LOCALAPPDATA: "C:\\Users\\tester\\AppData\\Local" });
-    expect(paths.llmRoot).toBe("\\\\wsl.localhost\\Fitz-Inference\\opt\\fitz\\llm");
-    expect(paths.engineRoot).toBe("\\\\wsl.localhost\\Fitz-Inference\\opt\\fitz\\llm\\engines");
-    expect(paths.modelRoot).toBe("\\\\wsl.localhost\\Fitz-Inference\\opt\\fitz\\llm\\models");
-    expect(paths.ggufModelRoot).toBe("\\\\wsl.localhost\\Fitz-Inference\\opt\\fitz\\llm\\models\\gguf");
-    expect(paths.environmentRoot).toBe("\\\\wsl.localhost\\Fitz-Inference\\opt\\fitz\\llm\\environments");
+    expect(paths.llmRoot).toBe("\\\\wsl.localhost\\wsl-inference\\llm");
+    expect(paths.engineRoot).toBe("\\\\wsl.localhost\\wsl-inference\\llm\\engines");
+    expect(paths.modelRoot).toBe("\\\\wsl.localhost\\wsl-inference\\llm\\models");
+    expect(paths.ggufModelRoot).toBe("\\\\wsl.localhost\\wsl-inference\\llm\\models\\gguf");
     expect(paths.runtimeRoot).toBe("C:\\Users\\tester\\AppData\\Local\\Fitz Harness\\runtimes");
+  });
+
+  it("keeps a registered WSL virtual disk at its original AppData path", () => {
+    const localAppData = mkdtempSync(join(tmpdir(), "fitz-registered-wsl-"));
+    try {
+      const disk = join(localAppData, "Fitz Codex", "runtimes", "inference-linux", "ext4.vhdx");
+      mkdirSync(join(localAppData, "Fitz Codex", "runtimes", "inference-linux"), { recursive: true });
+      writeFileSync(disk, "test");
+      const environment = { LOCALAPPDATA: localAppData };
+      expect(resolveRuntimePaths(environment).dataRoot).toBe(join(localAppData, "Fitz Codex"));
+      expect(migrateLegacyDataRoot(environment)).toBe(false);
+      expect(existsSync(disk)).toBe(true);
+    } finally {
+      rmSync(localAppData, { recursive: true, force: true });
+    }
   });
 
   it("keeps mutable host state and Pi packages outside the installation", () => {
@@ -25,7 +39,6 @@ describe("Fitz runtime paths", () => {
     expect(paths.engineRoot).toBe("C:\\Users\\tester\\llm\\engines");
     expect(paths.modelRoot).toBe("C:\\Users\\tester\\llm\\models");
     expect(paths.ggufModelRoot).toBe("C:\\Users\\tester\\llm\\models\\gguf");
-    expect(paths.environmentRoot).toBe("C:\\Users\\tester\\llm\\environments");
     expect(paths.runtimeRoot).toBe("C:\\Users\\tester\\AppData\\Local\\Fitz Harness\\runtimes");
   });
 
@@ -39,7 +52,6 @@ describe("Fitz runtime paths", () => {
       engineRoot: "D:\\llm\\engines",
       modelRoot: "D:\\llm\\models",
       ggufModelRoot: "D:\\llm\\models\\gguf",
-      environmentRoot: "D:\\llm\\environments",
     });
   });
 

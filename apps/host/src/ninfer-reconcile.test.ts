@@ -1,8 +1,9 @@
 import { describe, expect, it } from "vitest";
 import { SqliteStore } from "@fitz/storage";
+import { RouteResolver } from "@fitz/inference-core";
 import { createNInferPlaybook } from "./ninfer-playbook.js";
 import { QWEN36_35B_RECIPE_ID, QWEN38_GROUPWISE_RECIPE_ID, QWEN38_NVFP4_RECIPE_ID } from "./ninfer-model-profiles.js";
-import { reconcileNInferConfiguration } from "./ninfer-reconcile.js";
+import { NInferModelCatalog, reconcileNInferConfiguration } from "./ninfer-reconcile.js";
 
 const runtime = {
   id: "inference-linux",
@@ -10,13 +11,51 @@ const runtime = {
   hostRoot: "C:\\Users\\tester\\.llm\\runtimes\\inference-linux",
   guestRoot: "/opt/fitz/llm",
   engineRoot: "/opt/fitz/llm/engines",
-  environmentRoot: "/opt/fitz/llm/environments",
   logRoot: "/opt/fitz/llm/logs",
   modelRoot: "/opt/fitz/llm/models/ninfer",
-  executable: "/opt/fitz/llm/environments/ninfer/bin/ninfer-serve",
+  executable: "/opt/fitz/llm/engines/ninfer/build/apps/ninfer-serve",
 };
 
 describe("reconcileNInferConfiguration", () => {
+  it("registers an artifact downloaded after startup in both SQLite and the live resolver", () => {
+    const store = SqliteStore.memory();
+    try {
+      const initialFiles = new Set(["qwen3_8_27b_nvfp4.ninfer"]);
+      reconcileNInferConfiguration(store, runtime, initialFiles);
+      const routes = new RouteResolver(store.listRoutes(), store.listRecipes());
+      const catalog = new NInferModelCatalog(store, runtime, initialFiles);
+      const newFiles = new Set([...initialFiles, "qwen3_6_35b_a3b.ninfer"]);
+
+      expect(routes.listRecipes().some((recipe) => recipe.id === QWEN36_35B_RECIPE_ID)).toBe(false);
+      expect(catalog.refreshIfNewFiles(routes, newFiles)).toBe(true);
+      expect(store.listRecipes().find((recipe) => recipe.id === QWEN36_35B_RECIPE_ID)?.configuration.artifact)
+        .toBe(`${runtime.modelRoot}/qwen3_6_35b_a3b.ninfer`);
+      expect(routes.listRecipes().find((recipe) => recipe.id === QWEN36_35B_RECIPE_ID)?.displayName)
+        .toBe("Qwen 3.6 35B A3B · Best");
+      expect(catalog.refreshIfNewFiles(routes, newFiles)).toBe(false);
+    } finally {
+      store.close();
+    }
+  });
+
+  it("publishes only installed models and repairs a route assigned to a missing artifact", () => {
+    const store = SqliteStore.memory();
+    try {
+      const full = createNInferPlaybook(runtime);
+      for (const recipe of full.recipes) store.upsertRecipe(recipe);
+      store.upsertRoute({ id: "default", displayName: "Local", recipeId: QWEN36_35B_RECIPE_ID, enabled: true, isDefault: true });
+
+      reconcileNInferConfiguration(store, runtime, new Set(["qwen3_8_27b_nvfp4.ninfer"]));
+
+      expect(store.listRecipes().filter((recipe) => recipe.adapter === "ninfer").map((recipe) => recipe.id)).toEqual([
+        QWEN38_NVFP4_RECIPE_ID,
+      ]);
+      expect(store.listRoutes().find((route) => route.id === "default")?.recipeId).toBe(QWEN38_NVFP4_RECIPE_ID);
+    } finally {
+      store.close();
+    }
+  });
+
   it("upgrades every NInfer model to the global runtime policy", () => {
     const store = SqliteStore.memory();
     try {
@@ -36,6 +75,29 @@ describe("reconcileNInferConfiguration", () => {
         configuration: { maxConcurrency: 3, kvCapacity: "auto", maxContext: 131_072, thinking: true },
       });
       expect(store.listRecipes().find((recipe) => recipe.id === current.id)).not.toHaveProperty("agentTopology");
+    } finally {
+      store.close();
+    }
+  });
+
+  it("repairs a Qwen 3.6 recipe pointing at the incompatible NVFP4 export", () => {
+    const store = SqliteStore.memory();
+    try {
+      const official = "qwen3_6_35b_a3b.ninfer";
+      const unsupported = "Qwen3.6-35B-A3B-NVFP4-ninfer-v3.ninfer";
+      const recipe = createNInferPlaybook(runtime, new Set([official])).recipes[0]!;
+      store.upsertRecipe({
+        ...recipe,
+        displayName: "Qwen 3.6 35B A3B · NVFP4 · Best",
+        configuration: { ...recipe.configuration, artifact: `${runtime.modelRoot}/${unsupported}` },
+      });
+      store.upsertRoute({ id: "default", displayName: "Local", recipeId: recipe.id, enabled: true, isDefault: true });
+
+      reconcileNInferConfiguration(store, runtime, new Set([official, unsupported]));
+
+      expect(store.listRecipes().find((value) => value.id === recipe.id)?.configuration.artifact).toBe(`${runtime.modelRoot}/${official}`);
+      expect(store.listRecipes().find((value) => value.id === recipe.id)?.displayName).toBe("Qwen 3.6 35B A3B · Best");
+      expect(store.listRoutes().find((route) => route.id === "default")?.recipeId).toBe(recipe.id);
     } finally {
       store.close();
     }

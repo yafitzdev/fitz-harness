@@ -8,7 +8,7 @@
  * is constructed — the machine guarantee that backs the policy engine's rewrites/blocks.
  * SSH key dirs are shadowed with empty tmpfs mounts so credential reads fail too.
  *
- * Windows uses bubblewrap inside the existing Fitz-Inference WSL distribution.
+ * Windows uses bubblewrap inside the existing wsl-inference WSL distribution.
  * A missing sandbox is an execution error; it must never enable an unrestricted
  * host shell. Windows interoperability is hidden inside the sandbox so a native
  * executable cannot bypass the Linux filesystem mounts.

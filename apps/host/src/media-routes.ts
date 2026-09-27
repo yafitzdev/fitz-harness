@@ -9,6 +9,9 @@ import {
   type MediaJobRecord,
   type MediaJobStatus,
   type MediaModality,
+  type MediaPromptProposalRequest,
+  type MediaPromptProposal,
+  type MediaPromptProvenance,
   type OpenAIErrorResponse,
   type VideoGenerationRequest,
   type VideoGenerationResponse,
@@ -16,6 +19,7 @@ import {
 import { SecurityPolicyError, type AuthenticatedPrincipal, type SecurityService } from "@fitz/security";
 import type { ArtifactRepository, MediaJobEventEnvelope, SqliteStore } from "@fitz/storage";
 import { MediaCoordinatorClosedError, MediaJobAdmissionError, MediaJobCoordinator } from "./media-jobs.js";
+import { MediaPromptProposalService } from "./media-prompt-proposals.js";
 
 export interface RegisterMediaRoutesOptions {
   app: FastifyInstance;
@@ -25,11 +29,39 @@ export interface RegisterMediaRoutesOptions {
   principals: WeakMap<object, AuthenticatedPrincipal>;
   security?: SecurityService;
   imageTimeoutMs: number;
+  promptProposals?: MediaPromptProposalService;
 }
 
 /** Owns the durable media-job API and the OpenAI-shaped media gateways. */
 export function registerMediaRoutes(options: RegisterMediaRoutesOptions): void {
-  const { app, store, artifacts, mediaJobs, principals, security, imageTimeoutMs } = options;
+  const { app, store, artifacts, mediaJobs, principals, security, imageTimeoutMs, promptProposals } = options;
+
+  app.post("/api/v1/media/prompt-proposals", async (request, reply) => {
+    if (!promptProposals) return reply.code(200).send({ data: null });
+    try {
+      const principal = principals.get(request);
+      if (principal && security && !security.authorizeRoute(principal, "fast")) return reply.code(200).send({ data: null });
+      const body = requireRecord(request.body);
+      const operation = body.operation === undefined ? undefined : parseMediaOperation(body.operation);
+      const proposalRequest: MediaPromptProposalRequest = {
+        modality: parseModality(body.modality),
+        prompt: requireString(body.prompt, "prompt"),
+        ...(operation ? { operation } : {}),
+        ...(Array.isArray(body.refs) ? { refs: parseProposalReferences(body.refs) } : {}),
+      };
+      const abort = new AbortController();
+      const onAborted = () => abort.abort();
+      request.raw.once("aborted", onAborted);
+      let proposal: MediaPromptProposal | undefined;
+      try { proposal = await promptProposals.propose(proposalRequest, abort.signal, principal?.user.id); }
+      finally { request.raw.off("aborted", onAborted); }
+      return reply.code(200).send({ data: proposal ?? null });
+    } catch (error) {
+      // Keep this endpoint fail-soft: the card can still submit the original
+      // prompt when the fast slot is unavailable or returns malformed output.
+      return reply.code(200).send({ data: null, ...(error instanceof TypeError ? { warning: errorMessage(error) } : {}) });
+    }
+  });
 
   app.post("/api/v1/media/jobs", async (request, reply) => {
     let clientRequestId: string | undefined;
@@ -47,6 +79,7 @@ export function registerMediaRoutes(options: RegisterMediaRoutesOptions): void {
         return reply.code(200).send({ data: existing, idempotentReplay: true });
       }
       const sessionId = typeof body.sessionId === "string" && body.sessionId ? body.sessionId : undefined;
+      const executionIntentId = typeof body.executionIntentId === "string" && body.executionIntentId ? body.executionIntentId : undefined;
       if (sessionId) {
         const session = store.getSession(sessionId);
         if (!session) return reply.code(404).send({ error: "Session not found" });
@@ -60,6 +93,8 @@ export function registerMediaRoutes(options: RegisterMediaRoutesOptions): void {
         params: parseMediaParams(body.params),
         ...(clientRequestId ? { clientRequestId } : {}),
         ...(sessionId ? { sessionId } : {}),
+        ...(executionIntentId ? { executionIntentId } : {}),
+        ...(body.promptProvenance !== undefined ? { promptProvenance: parsePromptProvenance(body.promptProvenance) } : {}),
       }, principal);
       security?.audit("media-job.created", principal?.user.id, "media-job", job.id, { routeId, modality, status: job.status });
       return reply.code(202).send({ data: job });
@@ -115,7 +150,7 @@ export function registerMediaRoutes(options: RegisterMediaRoutesOptions): void {
     if (!canAccessMediaJob(principal, source)) return reply.code(403).send({ error: "Media job access denied" });
     try {
       const body = requireRecord(request.body);
-      const edited = await mediaJobs.submitEdit(source, requireString(body.prompt, "prompt"), principal);
+      const edited = await mediaJobs.submitEdit(source, requireString(body.prompt, "prompt"), principal, body.promptProvenance === undefined ? undefined : parsePromptProvenance(body.promptProvenance));
       security?.audit("media-job.edited", principal?.user.id, "media-job", edited.id, { sourceJobId: source.id, routeId: edited.routeId });
       return reply.code(202).send({ data: edited });
     } catch (error) {
@@ -133,7 +168,7 @@ export function registerMediaRoutes(options: RegisterMediaRoutesOptions): void {
     if (!canAccessMediaJob(principal, source)) return reply.code(403).send({ error: "Media job access denied" });
     try {
       const body = requireRecord(request.body);
-      const animated = await mediaJobs.submitAnimation(source, requireString(body.prompt, "prompt"), principal);
+      const animated = await mediaJobs.submitAnimation(source, requireString(body.prompt, "prompt"), principal, body.promptProvenance === undefined ? undefined : parsePromptProvenance(body.promptProvenance));
       security?.audit("media-job.animated", principal?.user.id, "media-job", animated.id, { sourceJobId: source.id, routeId: animated.routeId });
       return reply.code(202).send({ data: animated });
     } catch (error) {
@@ -370,8 +405,10 @@ function parseMediaParams(value: unknown): MediaGenerationParams {
         if (!isRecord(ref)) throw new TypeError("params.refs entries must be objects");
         const modality = ref.modality === "image" || ref.modality === "video" || ref.modality === "audio" ? ref.modality : undefined;
         if (ref.modality !== undefined && !modality) throw new TypeError("params.refs modality must be image, video, or audio");
-        if (typeof ref.artifactId === "string" && ref.artifactId) return { artifactId: ref.artifactId, ...(modality ? { modality } : {}) };
-        if (typeof ref.url === "string" && ref.url) return { url: ref.url, ...(modality ? { modality } : {}) };
+        const role = ref.role === "source" || ref.role === "context" ? ref.role : undefined;
+        if (ref.role !== undefined && !role) throw new TypeError("params.refs role must be source or context");
+        if (typeof ref.artifactId === "string" && ref.artifactId) return { artifactId: ref.artifactId, ...(modality ? { modality } : {}), ...(role ? { role } : {}) };
+        if (typeof ref.url === "string" && ref.url) return { url: ref.url, ...(modality ? { modality } : {}), ...(role ? { role } : {}) };
         throw new TypeError("params.refs entries must have artifactId or url");
       }),
     } : {}),
@@ -389,6 +426,38 @@ function parseMediaOperation(value: unknown): "generate" | "edit" | "animate" | 
   if (value === undefined) return undefined;
   if (value === "generate" || value === "edit" || value === "animate" || value === "reference") return value;
   throw new TypeError("params.operation must be generate, edit, animate, or reference");
+}
+
+function parseProposalReferences(value: unknown[]): NonNullable<MediaPromptProposalRequest["refs"]> {
+  return value.map((ref) => {
+    if (!isRecord(ref)) throw new TypeError("refs entries must be objects");
+    const modality = ref.modality === "image" || ref.modality === "video" || ref.modality === "audio" ? ref.modality : undefined;
+    if (ref.modality !== undefined && !modality) throw new TypeError("refs modality must be image, video, or audio");
+    const role = ref.role === "source" || ref.role === "context" ? ref.role : undefined;
+    if (ref.role !== undefined && !role) throw new TypeError("refs role must be source or context");
+    if (typeof ref.artifactId === "string" && ref.artifactId) return { artifactId: ref.artifactId, ...(modality ? { modality } : {}), ...(role ? { role } : {}) };
+    // Proposal generation never needs the reference bytes. Accept URLs only
+    // as opaque context labels and let the media submit endpoint validate them.
+    if (typeof ref.url === "string" && ref.url) return { url: ref.url, ...(modality ? { modality } : {}), ...(role ? { role } : {}) };
+    throw new TypeError("refs entries must have artifactId or url");
+  });
+}
+
+function parsePromptProvenance(value: unknown): MediaPromptProvenance {
+  if (!isRecord(value)) throw new TypeError("promptProvenance must be an object");
+  const originalPrompt = requireString(value.originalPrompt, "promptProvenance.originalPrompt");
+  const selectedPrompt = requireString(value.selectedPrompt, "promptProvenance.selectedPrompt");
+  const selection = value.selection;
+  if (selection !== "original" && selection !== "proposal" && selection !== "edited-proposal" && selection !== "custom") {
+    throw new TypeError("promptProvenance.selection is invalid");
+  }
+  return {
+    originalPrompt: originalPrompt.trim(),
+    selectedPrompt: selectedPrompt.trim(),
+    selection,
+    ...(typeof value.proposalId === "string" && value.proposalId ? { proposalId: value.proposalId } : {}),
+    ...(typeof value.rewriterRouteId === "string" && value.rewriterRouteId ? { rewriterRouteId: value.rewriterRouteId } : {}),
+  };
 }
 
 function parseImageGenerationRequest(value: unknown): ImageGenerationRequest {

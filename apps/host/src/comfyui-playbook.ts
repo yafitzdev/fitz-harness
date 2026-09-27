@@ -42,9 +42,9 @@ const MINIMAX_MUSIC3_MODEL = "minimax_music3_dit_fp16.safetensors";
 const MINIMAX_MUSIC3_ENCODER = "minimax_music3_text_encoder_pruned_int8_convrot.safetensors";
 const MINIMAX_MUSIC3_VAE = "minimax_music3_dav.safetensors";
 const KREA2_NSFW_LORA = "KNP_V2_copy_copy.safetensors";
-const QWEN_IMAGE_MODEL = "qwen_image_2512_fp8_e4m3fn.safetensors";
-const QWEN_IMAGE_EDIT_MODEL = "qwen_image_edit_2511_int8_convrot.safetensors";
-const QWEN_IMAGE_ENCODER = "qwen_2.5_vl_7b_fp8_scaled.safetensors";
+const QWEN_IMAGE_MODEL = "qwen_image_2.1_int8_convrot.safetensors";
+const QWEN_IMAGE_ENCODER = "qwen3vl_8b_int8_convrot.safetensors";
+const QWEN_IMAGE_VAE = "qwen_image_2.1_vae_bf16.safetensors";
 
 function h3VideoWorkflow(unetName: string, firstFrame?: string) {
   return {
@@ -258,50 +258,61 @@ function qwenImageWorkflow() {
   return {
     "1": { class_type: "UNETLoader", inputs: { unet_name: QWEN_IMAGE_MODEL, weight_dtype: "default" } },
     "2": { class_type: "CLIPLoader", inputs: { clip_name: QWEN_IMAGE_ENCODER, type: "qwen_image", device: "default" } },
-    "3": { class_type: "VAELoader", inputs: { vae_name: "qwen_image_vae.safetensors" } },
-    "4": { class_type: "ModelSamplingAuraFlow", inputs: { model: ["1", 0], shift: 3.1 } },
-    "5": { class_type: "CLIPTextEncode", inputs: { clip: ["2", 0], text: "{{prompt}}" } },
-    "6": { class_type: "CLIPTextEncode", inputs: { clip: ["2", 0], text: "{{negative_prompt}}" } },
-    "7": { class_type: "EmptySD3LatentImage", inputs: { width: "{{width}}", height: "{{height}}", batch_size: 1 } },
-    "8": {
+    "3": { class_type: "VAELoader", inputs: { vae_name: QWEN_IMAGE_VAE } },
+    "4": {
+      class_type: "TextEncodeQwenImage21",
+      inputs: { clip: ["2", 0], prompt: "{{prompt}}", negative_prompt: "{{negative_prompt}}", resolution: 1024 },
+    },
+    "5": { class_type: "EmptyLatentImage", inputs: { width: "{{width}}", height: "{{height}}", batch_size: 1 } },
+    "6": {
       class_type: "KSampler",
       inputs: {
-        model: ["4", 0], positive: ["5", 0], negative: ["6", 0], latent_image: ["7", 0],
+        model: ["1", 0], positive: ["4", 0], negative: ["4", 1], latent_image: ["5", 0],
         seed: "{{seed}}", steps: "{{steps}}", cfg: "{{guidance}}", sampler_name: "{{sampler}}",
         scheduler: "simple", denoise: 1,
       },
     },
-    "9": { class_type: "VAEDecode", inputs: { samples: ["8", 0], vae: ["3", 0] } },
-    "10": { class_type: "SaveImage", inputs: { images: ["9", 0], filename_prefix: "fitz-qwen-image" } },
+    "7": { class_type: "VAEDecode", inputs: { samples: ["6", 0], vae: ["3", 0] } },
+    "8": {
+      class_type: "SaveImage",
+      inputs: { images: ["7", 0], filename_prefix: "fitz-qwen-image-2.1" },
+    },
   };
 }
 
-/** One-reference edit path. Fitz uploads the durable artifact to ComfyUI's
- * input store and substitutes its returned filename into {{ref_0}}. */
+/** Qwen Image 2.1 edit path. The adapter binds the ordered source/context
+ * uploads to the node's image_1...image_10 inputs at submission time. */
 function qwenImageEditWorkflow() {
   return {
-    "1": { class_type: "UNETLoader", inputs: { unet_name: QWEN_IMAGE_EDIT_MODEL, weight_dtype: "default" } },
+    "1": { class_type: "UNETLoader", inputs: { unet_name: QWEN_IMAGE_MODEL, weight_dtype: "default" } },
     "2": { class_type: "CLIPLoader", inputs: { clip_name: QWEN_IMAGE_ENCODER, type: "qwen_image", device: "default" } },
-    "3": { class_type: "VAELoader", inputs: { vae_name: "qwen_image_vae.safetensors" } },
-    "4": { class_type: "ModelSamplingAuraFlow", inputs: { model: ["1", 0], shift: 3.0 } },
-    "5": { class_type: "CFGNorm", inputs: { model: ["4", 0], strength: 1 } },
-    "6": { class_type: "LoadImage", inputs: { image: "{{ref_0}}" } },
-    "7": { class_type: "FluxKontextImageScale", inputs: { image: ["6", 0] } },
-    "8": { class_type: "TextEncodeQwenImageEditPlus", inputs: { clip: ["2", 0], prompt: "{{prompt}}", vae: ["3", 0], image1: ["7", 0] } },
-    "9": { class_type: "TextEncodeQwenImageEditPlus", inputs: { clip: ["2", 0], prompt: "{{negative_prompt}}" } },
-    "10": { class_type: "FluxKontextMultiReferenceLatentMethod", inputs: { conditioning: ["8", 0], reference_latents_method: "index_timestep_zero" } },
-    "11": { class_type: "FluxKontextMultiReferenceLatentMethod", inputs: { conditioning: ["9", 0], reference_latents_method: "index_timestep_zero" } },
-    "12": { class_type: "VAEEncode", inputs: { pixels: ["7", 0], vae: ["3", 0] } },
-    "13": {
+    "3": { class_type: "VAELoader", inputs: { vae_name: QWEN_IMAGE_VAE } },
+    "5": { class_type: "QwenImage21Cache", inputs: { model: ["1", 0], device: "auto", dtype: "default" } },
+    "6": {
+      class_type: "TextEncodeQwenImage21",
+      inputs: {
+        clip: ["2", 0], vae: ["3", 0],
+        // Keep reference conditioning at its native geometry. The sampler's
+        // latent below is the normalized Fitz canvas, so source mode still
+        // preserves the reference while explicit sizes can change orientation.
+        prompt: "{{prompt}}", negative_prompt: "{{negative_prompt}}", resolution: 0,
+      },
+    },
+    "7": {
       class_type: "KSampler",
       inputs: {
-        model: ["5", 0], positive: ["10", 0], negative: ["11", 0], latent_image: ["12", 0],
+        model: ["5", 0], positive: ["6", 0], negative: ["6", 1],
+        // The encoder consumes source latents for reference conditioning, but
+        // sampling uses Fitz's normalized canvas so explicit portrait and
+        // landscape requests cannot inherit the source orientation.
+        latent_image: ["10", 0],
         seed: "{{seed}}", steps: "{{steps}}", cfg: "{{guidance}}", sampler_name: "{{sampler}}",
         scheduler: "simple", denoise: 1,
       },
     },
-    "14": { class_type: "VAEDecode", inputs: { samples: ["13", 0], vae: ["3", 0] } },
-    "15": { class_type: "SaveImage", inputs: { images: ["14", 0], filename_prefix: "fitz-qwen-edit" } },
+    "8": { class_type: "VAEDecode", inputs: { samples: ["7", 0], vae: ["3", 0] } },
+    "9": { class_type: "SaveImage", inputs: { images: ["8", 0], filename_prefix: "fitz-qwen-image-2.1-edit" } },
+    "10": { class_type: "EmptyLatentImage", inputs: { width: "{{width}}", height: "{{height}}", batch_size: 1 } },
   };
 }
 
@@ -331,6 +342,7 @@ export function createComfyUIPlaybook(options: ComfyUIPlaybookOptions): ComfyUIP
       limits: options.h3ReferenceEnabled
         ? { maxDurationSeconds: 6, maxFps: 30, maxResolution: "1344x768", maxRefs: 15, maxRefsByModality: { image: 9, video: 3, audio: 3 } }
         : { maxDurationSeconds: 6, maxFps: 30, maxResolution: "1344x768", maxRefs: 1 },
+      operations: options.h3ReferenceEnabled ? ["generate", "animate", "reference"] : ["generate", "animate"],
       configuration: {
         ...launch,
         expectedVramMiB: expectedVramMiB ?? 24_576,
@@ -362,6 +374,7 @@ export function createComfyUIPlaybook(options: ComfyUIPlaybookOptions): ComfyUIP
       displayName: "MiniMax Music 3 · Text to Music",
       modelId: "minimax-music3-fp16",
       modalities: { input: ["text"], output: ["audio"] },
+      operations: ["generate"],
       limits: { maxDurationSeconds: 300 },
       configuration: {
         ...launch,
@@ -379,6 +392,7 @@ export function createComfyUIPlaybook(options: ComfyUIPlaybookOptions): ComfyUIP
       displayName: "Krea 2 Turbo NVFP4 · Text to Image",
       modelId: "krea2-turbo-nvfp4",
       modalities: { input: ["text"], output: ["image"] },
+      operations: ["generate"],
       limits: { maxResolution: "2048x2048" },
       configuration: {
         ...launch,
@@ -396,6 +410,7 @@ export function createComfyUIPlaybook(options: ComfyUIPlaybookOptions): ComfyUIP
       displayName: "Krea 2 Turbo NVFP4 + NSFW LoRA · Text to Image",
       modelId: "krea2-turbo-nvfp4-nsfw",
       modalities: { input: ["text"], output: ["image"] },
+      operations: ["generate"],
       limits: { maxResolution: "2048x2048" },
       configuration: {
         ...launch,
@@ -410,21 +425,24 @@ export function createComfyUIPlaybook(options: ComfyUIPlaybookOptions): ComfyUIP
   if (recipeIds.has("qwen-image")) {
     recipes.push(recipe({
       id: "qwen-image",
-      displayName: "Qwen Image 2512 + Edit 2511",
-      modelId: "qwen-image-2512-edit-2511",
+      displayName: "Qwen Image 2.1",
+      modelId: "qwen-image-2.1-int8",
       modalities: { input: ["text", "image"], output: ["image"] },
-      limits: { maxResolution: "2048x2048", maxRefs: 1 },
+      operations: ["generate", "edit"],
+      limits: { maxResolution: "2048x2048", maxRefs: 10, maxRefsByModality: { image: 10 } },
       configuration: {
         ...launch,
-        // ComfyUI smart memory keeps the FP8 diffusion model resident while
-        // offloading the shared Qwen encoder as needed. This is a peak
+        // ComfyUI smart memory keeps the INT8 diffusion model resident while
+        // offloading the Qwen3-VL encoder as needed. This is a peak
         // dedicated-VRAM budget, not the sum of every model file on disk.
         expectedVramMiB: 24_576,
         readinessTimeoutMs: 300_000,
         comfyuiWorkflow: qwenImageWorkflow(),
         comfyuiEditWorkflow: qwenImageEditWorkflow(),
+        comfyuiEditReferenceBindings: { targetNodeId: "6", imageInputPrefix: "images.image_", indexBase: 1 },
         outputFormats: ["png"],
-        defaults: { resolution: "1024x1024", sampler: "euler", steps: 40, guidance: 4 },
+        sizeGrid: 32,
+        defaults: { resolution: "1024x1024", sampler: "euler", steps: 25, guidance: 1 },
       },
     }));
   }
@@ -475,6 +493,7 @@ function recipe(input: {
   displayName: string;
   modelId: string;
   modalities: { input: Array<"text" | "image" | "video" | "audio">; output: Array<"image" | "video" | "audio"> };
+  operations?: Array<"generate" | "edit" | "animate" | "reference">;
   limits?: {
     maxDurationSeconds?: number;
     maxFps?: number;
@@ -501,6 +520,7 @@ function recipe(input: {
       modalities: {
         input: input.modalities.input,
         output: input.modalities.output,
+        ...(input.operations ? { operations: input.operations } : {}),
         ...(input.limits ? { limits: input.limits } : {}),
       },
     },

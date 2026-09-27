@@ -45,12 +45,18 @@ describe("AgentRunCoordinator", () => {
       type: "queue.updated",
       data: { requestId: "request-42", routeId: "default", kind: "chat", lane: "gpu", runId: run.id, sessionId: "correlated", position: 0, depth: 1, status: "started" },
     });
+    store.recordRequestUsage({
+      id: "request-42", kind: "chat", status: "completed", routeId: "default",
+      sessionId: "correlated", runId: run.id, executionLane: "gpu",
+      enqueuedAt: now, completedAt: now, promptTokens: 120, completionTokens: 18,
+    });
     runtime.release("trace");
     await waitFor(() => coordinator.get(run.id)?.status === "completed");
 
     const events = coordinator.eventsAfter(run.id, 0);
     expect(events).toContainEqual(expect.objectContaining({ type: "model.request.updated", data: expect.objectContaining({ requestId: "request-42", lifecycleSequence: 42 }) }));
     expect(events).toContainEqual(expect.objectContaining({ type: "assistant.delta", data: expect.objectContaining({ text: "done:trace", requestId: "request-42" }) }));
+    expect(events.at(-1)).toEqual(expect.objectContaining({ type: "run.completed", data: { usage: expect.objectContaining({ id: "request-42", completionTokens: 18 }) } }));
     expect(store.transcriptAfter("correlated", 0)).toContainEqual(expect.objectContaining({
       kind: "message",
       role: "assistant",

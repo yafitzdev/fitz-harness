@@ -1,11 +1,12 @@
 import type { FastifyInstance } from "fastify";
 import { RouteNotFoundError, type InferenceScheduler } from "@fitz/inference-core";
-import { parseChatCompletionRequest, PROTOCOL_VERSION, type AgentRunCheckpoint, type AgentRunRequest, type TranscriptEntryRecord } from "@fitz/protocol";
+import { parseChatCompletionRequest, PROTOCOL_VERSION, type AgentRunCheckpoint, type AgentRunRecord, type AgentRunRequest, type TranscriptEntryRecord } from "@fitz/protocol";
 import { SecurityPolicyError, type AuthenticatedPrincipal, type SecurityService } from "@fitz/security";
 import type { ArtifactRepository, SqliteStore } from "@fitz/storage";
 import type { ContextManager, TranscriptMessageHydrator } from "@fitz/context";
 import { AgentCoordinatorClosedError, AgentQueueCapacityError, type AgentRunCoordinator } from "./agent-runs.js";
 import { prepareAttachment } from "./attachment-content.js";
+import type { ExecutionIntentManager } from "./execution-intents.js";
 
 export interface RegisterAgentRoutesOptions {
   app: FastifyInstance;
@@ -14,19 +15,36 @@ export interface RegisterAgentRoutesOptions {
   scheduler: InferenceScheduler;
   context: ContextManager;
   artifacts: ArtifactRepository;
+  executionIntents?: ExecutionIntentManager;
   principals: WeakMap<object, AuthenticatedPrincipal>;
   security?: SecurityService;
   contextTokensForRequest(request: AgentRunRequest, ownerUserId?: string): number;
 }
 
+export interface HostRestartRecoveryOptions {
+  store: SqliteStore;
+  agentRuns: AgentRunCoordinator;
+  context: ContextManager;
+  security?: SecurityService;
+  contextTokensForRequest(request: AgentRunRequest, ownerUserId?: string): number;
+  onSkip?: (run: AgentRunRecord, reason: string) => void;
+  onError?: (run: AgentRunRecord, error: unknown) => void;
+}
+
+export interface HostRestartRecoveryResult {
+  resumed: number;
+  skipped: number;
+  failed: number;
+}
+
 /** Owns durable agent-run creation, queue visibility, steering, cancellation,
  * replay, and live SSE delivery. */
 export function registerAgentRoutes(options: RegisterAgentRoutesOptions): void {
-  const { app, store, agentRuns, scheduler, context, artifacts, principals, security, contextTokensForRequest } = options;
+  const { app, store, agentRuns, scheduler, context, artifacts, principals, security, contextTokensForRequest, executionIntents } = options;
 
   app.post("/api/v1/agent/runs", async (request, reply) => {
     try {
-      const body = parseAgentRunRequest(request.body);
+      let body = parseAgentRunRequest(request.body);
       if (body.browserContext && !isLoopbackAddress(request.ip)) throw new TypeError("browserContext is available only to the local desktop");
       const source = requireRecord(request.body);
       const persistedMessageId = source.persistedMessageId === undefined
@@ -44,6 +62,11 @@ export function registerAgentRoutes(options: RegisterAgentRoutesOptions): void {
         if (!session) return reply.code(404).send({ error: "Session not found" });
         if (!canAccessOwner(principal, session.ownerUserId)) return reply.code(403).send({ error: "Session access denied" });
       }
+      // A completed native image job is the active visual result until the
+      // next conversation turn consumes it. Feed that first follow-up through
+      // the ordinary attachment pipeline so it is model-visible, durable, and
+      // replayable without screenshot side channels or pronoun heuristics.
+      if (!persistedMessageId) body = attachRecentImageResult(body, store);
       if (principal && !security?.authorizeRoute(principal, body.model)) {
         return reply.code(403).send({ error: "Route access denied" });
       }
@@ -55,16 +78,22 @@ export function registerAgentRoutes(options: RegisterAgentRoutesOptions): void {
         const promptChars = hydratedMessages.reduce((total, message) => total + contentTextLength(message.content), 0);
         security?.enforceQuota(principal, promptChars, body.maxTokens ?? principal.quota.maxOutputTokens, agentRuns.queue(principal.user.id).length);
       }
+      const executionIntentId = body.executionIntentId;
+      const intentReservationId = executionIntentId
+        ? await executionIntents?.adopt(executionIntentId, body.model, undefined, principal?.user.id)
+        : undefined;
       const executionRouteId = body.model;
-      // Edit/regenerate already committed their replacement user entry. Build
-      // execution context from that canonical transcript and do not append the
-      // same prompt a second time when the run is admitted.
+      // Saved sends and edited turns already have a canonical user entry.
+      // Prepare from that transcript without appending the prompt again.
       const { browserContext, ...durableBody } = body;
-      const durableRequest = { ...durableBody, model: executionRouteId, ...(persistedMessage ? { messages: [] } : {}) };
-      const executionRequest = { ...durableRequest, ...(browserContext ? { browserContext } : {}), messages: persistedMessage ? [] : hydratedMessages };
-      const prepared = await context.prepare(executionRequest, contextTokensForRequest(executionRequest, principal?.user.id));
+      let prepared: Awaited<ReturnType<ContextManager["prepare"]>>;
       let run;
       try {
+        // Reservation capabilities are live, host-local state. Keep them on
+        // the in-memory execution request, never in the durable run payload.
+        const durableRequest = { ...durableBody, model: executionRouteId, ...(persistedMessage ? { messages: [] } : {}) };
+        const executionRequest = { ...durableRequest, ...(intentReservationId ? { intentReservationId } : {}), ...(browserContext ? { browserContext } : {}), messages: persistedMessage ? [] : hydratedMessages };
+        prepared = await context.prepare(executionRequest, contextTokensForRequest(executionRequest, principal?.user.id));
         // Recheck after asynchronous context preparation to close the race
         // between two callers trying to claim the same durable replacement.
         if (persistedMessage) requireNoActiveReplacementRun(store, persistedMessage);
@@ -72,7 +101,13 @@ export function registerAgentRoutes(options: RegisterAgentRoutesOptions): void {
       }
       catch (error) {
         const concurrent = body.clientRequestId ? store.agentRunForClientRequest(body.clientRequestId) : undefined;
-        if (concurrent && canAccessOwner(principal, concurrent.ownerUserId)) return reply.code(200).send({ protocolVersion: PROTOCOL_VERSION, data: concurrent, idempotentReplay: true });
+        if (concurrent && canAccessOwner(principal, concurrent.ownerUserId)) {
+          if (executionIntentId) await executionIntents?.release(executionIntentId);
+          return reply.code(200).send({ protocolVersion: PROTOCOL_VERSION, data: concurrent, idempotentReplay: true });
+        }
+        // Adoption happens before context preparation and durable run creation;
+        // if either step fails, no real job owns the reservation anymore.
+        if (executionIntentId) await executionIntents?.release(executionIntentId);
         throw error;
       }
       security?.audit("agent-run.created", principal?.user.id, "agent-run", run.id, {
@@ -272,6 +307,103 @@ export function registerAgentRoutes(options: RegisterAgentRoutesOptions): void {
   });
 }
 
+/** Continue safe agent runs that were interrupted by an unexpected host
+ * restart. This is deliberately narrower than the manual resume endpoint:
+ * unfinished mutations or approvals require a human review and are never
+ * replayed automatically. The source run is claimed before asynchronous
+ * preparation so a desktop retry cannot race startup recovery. */
+export async function resumeHostRestartedRuns(options: HostRestartRecoveryOptions): Promise<HostRestartRecoveryResult> {
+  const result: HostRestartRecoveryResult = { resumed: 0, skipped: 0, failed: 0 };
+  for (const source of options.store.listResumableHostRestartAgentRuns()) {
+    const skip = (reason: string): void => {
+      result.skipped += 1;
+      options.onSkip?.(source, reason);
+    };
+    if (!source.sessionId || source.error !== "host_restarted") {
+      skip("not a host-restart interruption");
+      continue;
+    }
+    // Only the latest eligible attempt for a session may resume. This prevents
+    // repeated crashes from creating a fan-out of continuation runs.
+    if (options.store.latestSessionAgentRun(source.sessionId)?.id !== source.id) {
+      skip("a newer session attempt is already authoritative");
+      continue;
+    }
+    if (options.store.agentRunResumedFrom(source.id)) {
+      skip("continuation already exists");
+      continue;
+    }
+    const checkpoint = source.checkpoint;
+    if (!source.resumable || !checkpoint || checkpoint.resumeSafety !== "safe") {
+      skip("checkpoint requires review");
+      continue;
+    }
+    const durable = options.store.getAgentRunRequest(source.id);
+    if (!durable) {
+      skip("original request is not durably available");
+      continue;
+    }
+
+    let principal: AuthenticatedPrincipal | undefined;
+    if (options.security && source.ownerUserId) {
+      try {
+        principal = options.security.principalForUser(source.ownerUserId);
+      } catch (error) {
+        skip(`owner is no longer authorized: ${errorMessage(error)}`);
+        continue;
+      }
+    }
+    const ownerUserId = principal?.user.id ?? source.ownerUserId;
+    const recoveryInstruction = buildRecoveryInstruction(source.id, checkpoint);
+    const { clientRequestId: _sourceRequestId, ...resumeBase } = durable;
+    const resumeRequest: AgentRunRequest = {
+      ...resumeBase,
+      sessionId: source.sessionId,
+      messages: [{ role: "system", content: recoveryInstruction }],
+    };
+    if (principal && !options.security?.authorizeRoute(principal, resumeRequest.model)) {
+      skip("route is no longer authorized");
+      continue;
+    }
+    if (options.security && !principal && resumeRequest.model !== "default") {
+      skip("the owner identity needed to restore this route is unavailable");
+      continue;
+    }
+    if (!options.store.claimAgentRunResume(source.id)) {
+      skip(options.store.agentRunResumedFrom(source.id) ? "continuation won a concurrent race" : "continuation claim was lost");
+      continue;
+    }
+    try {
+      const prepared = await options.context.prepare(
+        resumeRequest,
+        options.contextTokensForRequest(resumeRequest, ownerUserId),
+      );
+      const run = options.agentRuns.start(
+        prepared.request,
+        ownerUserId,
+        [],
+        resumeRequest,
+        source.id,
+        [],
+        source.ownerDeviceId,
+      );
+      options.security?.audit("agent-run.resumed", ownerUserId, "agent-run", run.id, {
+        sourceRunId: source.id,
+        resumeSafety: checkpoint.resumeSafety,
+        automatic: true,
+      });
+      result.resumed += 1;
+    } catch (error) {
+      // If start created a child before surfacing an error, keep the source
+      // claimed; otherwise make the normal manual recovery path available.
+      if (!options.store.agentRunResumedFrom(source.id)) options.store.setAgentRunResumable(source.id, true);
+      result.failed += 1;
+      options.onError?.(source, error);
+    }
+  }
+  return result;
+}
+
 function buildRecoveryInstruction(sourceRunId: string, checkpoint: AgentRunCheckpoint): string {
   const completed = checkpoint.completedTools.map((tool) => `- ${tool.toolName} (${tool.toolCallId})${tool.isError ? " failed" : " completed"}`).join("\n") || "- none";
   const inFlight = checkpoint.inFlightTools.map((tool) => `- ${tool.toolName} (${tool.toolCallId})`).join("\n") || "- none";
@@ -293,6 +425,7 @@ function parseAgentRunRequest(value: unknown): AgentRunRequest {
     accessMode,
     ...(typeof source.clientRequestId === "string" && source.clientRequestId.trim() ? { clientRequestId: validateClientRequestId(source.clientRequestId) } : {}),
     ...(Number.isSafeInteger(source.clientRetryCount) && Number(source.clientRetryCount) > 0 ? { clientRetryCount: Number(source.clientRetryCount) } : {}),
+    ...(typeof source.executionIntentId === "string" && source.executionIntentId.trim() ? { executionIntentId: source.executionIntentId.trim() } : {}),
     ...(source.browserContext !== undefined ? { browserContext: parseBrowserAgentContext(source.browserContext) } : {}),
   };
 }
@@ -362,6 +495,33 @@ function parseAttachmentReferences(value: unknown): Array<{ artifactId: string }
     if (!artifactId || artifactId.length > 128) throw new TypeError(`attachments[${index}].artifactId is invalid`);
     return { artifactId };
   });
+}
+
+function attachRecentImageResult(request: AgentRunRequest, store: SqliteStore): AgentRunRequest {
+  if (!request.sessionId || request.attachments?.length || !request.messages.some((message) => message.role === "user")) return request;
+  const artifactId = recentImageResultArtifactId(request.sessionId, store);
+  return artifactId ? { ...request, attachments: [{ artifactId }] } : request;
+}
+
+export function recentImageResultArtifactId(sessionId: string, store: SqliteStore): string | undefined {
+  const job = store.listMediaJobs({ sessionId, status: "completed", limit: 100 })
+    .find((candidate) => candidate.modality === "image" && candidate.artifactId && candidate.completedAt);
+  if (!job?.artifactId || !job.completedAt) return undefined;
+  const completedAt = job.completedAt;
+  const artifact = store.getArtifact(job.artifactId);
+  if (!artifact || artifact.sessionId !== sessionId) return undefined;
+
+  // Native media commands are transcript messages created before their job
+  // completes. Any later user/assistant message means the visual result has
+  // already had its one implicit follow-up turn and must not leak forward.
+  let after = 0;
+  while (true) {
+    const page = store.transcriptAfter(sessionId, after, 1_000);
+    if (page.some((entry) => entry.kind === "message" && entry.createdAt > completedAt)) return undefined;
+    if (page.length < 1_000) break;
+    after = page.at(-1)!.sequence;
+  }
+  return job.artifactId;
 }
 
 /** Rebuild historical uploads from their canonical references, including for

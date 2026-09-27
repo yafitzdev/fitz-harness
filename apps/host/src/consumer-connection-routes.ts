@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import { RecipeNotFoundError, type RouteResolver } from "@fitz/inference-core";
-import { LOCAL_MAIN_CONTEXT_TOKENS, type HostAccessClass, type InferenceExecutionClass, type MediaModality, type Recipe, type Route } from "@fitz/protocol";
+import { LOCAL_MAIN_CONTEXT_TOKENS, type HostAccessClass, type InferenceExecutionClass, type MediaModality, type ModalityInput, type Recipe, type Route } from "@fitz/protocol";
 import type { AuthenticatedPrincipal, SecurityService } from "@fitz/security";
 import type { SqliteStore } from "@fitz/storage";
 import {
@@ -405,8 +405,9 @@ function saveMediaRecipes(
         minP: false,
         maxConcurrentGenerations: 1,
         modalities: {
-          input: ["text"],
+          input: ["text", ...((model.operations ?? []).some((operation) => operation !== "generate") ? ["image" as ModalityInput] : [])],
           output: model.modalities,
+          operations: model.operations ?? ["generate"],
           ...(model.limits ? { limits: model.limits } : {}),
         },
       },

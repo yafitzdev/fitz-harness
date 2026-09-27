@@ -11,11 +11,15 @@ import type {
   MediaModality,
   Recipe,
   RequestUsageRecord,
+  MediaPromptProvenance,
+  MediaResolutionMode,
+  MediaResolutionTrace,
 } from "@fitz/protocol";
 import { classifyArtifact, imageDimensions, normalizeMimeType, validateMediaGenerationParams, type ImageDimensions } from "@fitz/media";
 import { InferenceAdmissionError, type InferenceScheduler, type RouteResolver, type ScheduledMediaJob } from "@fitz/inference-core";
 import { SecurityPolicyError, type AuthenticatedPrincipal, type SecurityService } from "@fitz/security";
 import { ArtifactQuotaExceededError, BlobSizeLimitError, type ArtifactRepository, type BlobSource, type MediaJobEventEnvelope, type SqliteStore } from "@fitz/storage";
+import type { ExecutionIntentManager } from "./execution-intents.js";
 
 export interface MediaSubmitInput {
   routeId: string;
@@ -27,6 +31,8 @@ export interface MediaSubmitInput {
   sessionId?: string;
   userId?: string;
   deviceId?: string;
+  executionIntentId?: string;
+  promptProvenance?: MediaPromptProvenance;
 }
 
 export interface MediaJobCoordinatorOptions {
@@ -34,6 +40,7 @@ export interface MediaJobCoordinatorOptions {
   artifacts: ArtifactRepository;
   scheduler: InferenceScheduler;
   routes: RouteResolver;
+  executionIntents?: ExecutionIntentManager;
   security?: SecurityService;
 }
 
@@ -80,6 +87,7 @@ export class MediaJobCoordinator {
   readonly #scheduler: InferenceScheduler;
   readonly #routes: RouteResolver;
   readonly #security: SecurityService | undefined;
+  readonly #executionIntents: ExecutionIntentManager | undefined;
   readonly #active = new Map<string, ScheduledMediaJob>();
   readonly #consumers = new Map<string, Promise<void>>();
   readonly #listeners = new Map<string, Set<(event: MediaJobEventEnvelope) => void>>();
@@ -91,6 +99,7 @@ export class MediaJobCoordinator {
     this.#scheduler = options.scheduler;
     this.#routes = options.routes;
     this.#security = options.security;
+    this.#executionIntents = options.executionIntents;
   }
 
   /** Resolve → validate → authorize → quota → durable record → enqueue.
@@ -98,6 +107,9 @@ export class MediaJobCoordinator {
    *  slot always agree. Returns the freshly created queued record. */
   async submit(input: MediaSubmitInput, principal?: AuthenticatedPrincipal): Promise<MediaJobRecord> {
     if (!this.#accepting) throw new MediaCoordinatorClosedError();
+    if (input.promptProvenance && input.promptProvenance.selectedPrompt.trim() !== input.params.prompt.trim()) {
+      throw new TypeError("promptProvenance.selectedPrompt must match params.prompt");
+    }
     const resolved = this.#routes.resolve(input.routeId); // route still owns authorization and modality
     const route = resolved.route;
     const recipe = input.recipeId ? this.#routes.resolveRecipe(input.recipeId) : resolved.recipe;
@@ -119,12 +131,30 @@ export class MediaJobCoordinator {
       });
     }
 
-    const requestedParams = constrainMediaParams(validateMediaGenerationParams(input.params), recipe);
-    const typedParams = this.#resolveReferenceModalities(requestedParams);
-    this.#validateRecipeReferences(typedParams, recipe);
-    const resolvedParams = this.#scheduler.resolveMediaParams(route.id, typedParams, input.recipeId);
+    const validatedParams = validateMediaGenerationParams(input.params);
+    const typedParams = this.#resolveReferenceModalities(validatedParams);
+    const resolutionMode = mediaResolutionMode(validatedParams);
+    const requestedSize = validatedParams.size;
+    const geometryParams = await this.#preserveEditSourceGeometry(typedParams);
+    const requestedParams = constrainMediaParams(geometryParams, recipe);
+    this.#validateRecipeReferences(requestedParams, recipe);
+    const resolvedParams = this.#scheduler.resolveMediaParams(route.id, requestedParams, input.recipeId);
     const params = await this.#preserveAnimationAspectRatio(resolvedParams, recipe);
+    const defaults = isRecord(recipe.configuration.defaults) ? recipe.configuration.defaults : undefined;
+    const defaultSize = typeof defaults?.resolution === "string" ? defaults.resolution : undefined;
+    const effectiveSize = params.size ?? defaultSize;
+    const resolution: MediaResolutionTrace = {
+      mode: resolutionMode,
+      ...(requestedSize !== undefined ? { requestedSize } : {}),
+      ...(effectiveSize !== undefined ? { effectiveSize } : {}),
+    };
     const executionParams = await this.#materializeReferences(params);
+    const reservationId = input.executionIntentId
+      ? await this.#executionIntents?.adopt(input.executionIntentId, route.id, recipe.id, principal?.user.id)
+      : undefined;
+    const intentPriority = input.executionIntentId
+      ? this.#executionIntents?.getPriority(input.executionIntentId)
+      : undefined;
     const id = randomUUID();
     const now = new Date().toISOString();
     const record: MediaJobRecord = {
@@ -141,13 +171,20 @@ export class MediaJobCoordinator {
         adapter: recipe.adapter,
       },
       params,
+      resolution,
+      ...(input.promptProvenance ? { promptProvenance: input.promptProvenance } : {}),
       enqueuedAt: now,
       ...(input.sessionId ? { sessionId: input.sessionId } : {}),
       ...(principal ? { createdByUserId: principal.user.id } : input.userId ? { createdByUserId: input.userId } : {}),
       ...(principal?.device ? { createdByDeviceId: principal.device.id } : input.deviceId ? { createdByDeviceId: input.deviceId } : {}),
       ...(creditCostCents !== undefined ? { creditCostCents } : {}),
     };
-    this.#store.createMediaJob(record);
+    try {
+      this.#store.createMediaJob(record);
+    } catch (error) {
+      if (input.executionIntentId) await this.#executionIntents?.release(input.executionIntentId);
+      throw error;
+    }
     let scheduled: ScheduledMediaJob;
     try {
       scheduled = this.#scheduler.enqueueMedia(route.id, {
@@ -157,14 +194,17 @@ export class MediaJobCoordinator {
       }, undefined, {
         jobId: id,
         ...(input.recipeId ? { recipeId: input.recipeId } : {}),
-        context: { ...(principal ? { ownerUserId: principal.user.id } : input.userId ? { ownerUserId: input.userId } : {}), ...(principal?.device ? { ownerDeviceId: principal.device.id } : input.deviceId ? { ownerDeviceId: input.deviceId } : {}), ...(input.sessionId ? { sessionId: input.sessionId } : {}), label: `${input.modality} generation` },
+        ...(reservationId ? { reservationId } : {}),
+        context: { ...(principal ? { ownerUserId: principal.user.id } : input.userId ? { ownerUserId: input.userId } : {}), ...(principal?.device ? { ownerDeviceId: principal.device.id } : input.deviceId ? { ownerDeviceId: input.deviceId } : {}), ...(input.sessionId ? { sessionId: input.sessionId } : {}), ...(input.executionIntentId ? { intentId: input.executionIntentId } : {}), ...(intentPriority ? { priority: intentPriority } : {}), label: `${input.modality} generation` },
       });
     } catch (error) {
       if (error instanceof InferenceAdmissionError) {
         this.#fail(id, error.message, error.reason);
+        if (input.executionIntentId) await this.#executionIntents?.release(input.executionIntentId);
         throw new MediaJobAdmissionError(id, error);
       }
       this.#fail(id, errorMessage(error), "scheduler_admission_failed");
+      if (input.executionIntentId) await this.#executionIntents?.release(input.executionIntentId);
       throw error;
     }
     this.#active.set(id, scheduled);
@@ -197,7 +237,11 @@ export class MediaJobCoordinator {
       if (ref.modality && ref.modality !== modality) throw new TypeError(`Reference artifact ${ref.artifactId} is ${modality}, not ${ref.modality}`);
       const bytes = await this.#artifacts.read(ref.artifactId);
       if (!bytes) throw new TypeError(`Reference artifact content is unavailable: ${ref.artifactId}`);
-      refs.push({ url: `data:${artifact.mimeType};base64,${Buffer.from(bytes).toString("base64")}`, modality });
+      refs.push({
+        url: `data:${artifact.mimeType};base64,${Buffer.from(bytes).toString("base64")}`,
+        modality,
+        ...(ref.role ? { role: ref.role } : {}),
+      });
     }
     return { ...params, refs };
   }
@@ -214,25 +258,37 @@ export class MediaJobCoordinator {
         const modality = mediaModalityForArtifact(artifact);
         if (!modality) throw new TypeError(`Reference artifact is not image, video, or audio media: ${ref.artifactId}`);
         if (ref.modality && ref.modality !== modality) throw new TypeError(`Reference artifact ${ref.artifactId} is ${modality}, not ${ref.modality}`);
-        return { artifactId: ref.artifactId, modality };
+        return { artifactId: ref.artifactId, modality, ...(ref.role ? { role: ref.role } : {}) };
       }
       const modality = ref.modality ?? mediaModalityForUrl(ref.url)
         ?? (params.operation === "edit" || params.operation === "animate" ? "image" : undefined);
       if (!modality) throw new TypeError(`Reference ${index + 1} must declare whether it is image, video, or audio media`);
-      return { url: ref.url, modality };
+      return { url: ref.url, modality, ...(ref.role ? { role: ref.role } : {}) };
     });
     return { ...params, refs };
   }
 
   #validateRecipeReferences(params: MediaGenerationParams, recipe: Recipe): void {
-    if (!params.refs?.length) return;
     const capabilities = recipe.capabilities.modalities;
+    const operation = params.operation ?? "generate";
+    if (capabilities?.operations && !capabilities.operations.includes(operation)) {
+      throw new TypeError(`Recipe ${recipe.id} does not support the ${operation} media operation`);
+    }
+    if (!params.refs?.length) return;
     if (!capabilities) throw new TypeError(`Recipe ${recipe.id} does not accept media references`);
     const counts: Record<MediaModality, number> = { image: 0, video: 0, audio: 0 };
     for (const ref of params.refs) {
       const modality = ref.modality ?? "image";
       if (!capabilities.input.includes(modality)) throw new TypeError(`Recipe ${recipe.id} does not accept ${modality} references`);
       counts[modality]++;
+    }
+    if (operation === "edit" || operation === "animate") {
+      const sources = params.refs.filter((reference) => reference.role === "source");
+      if (sources.length !== 1) throw new TypeError(`${operation} operation requires exactly one source reference`);
+      if (sources[0]?.modality !== "image") throw new TypeError(`${operation} operation source must be an image`);
+    }
+    if (operation === "reference" && params.refs.some((reference) => reference.role === "source")) {
+      throw new TypeError("reference operation accepts context references, not a source reference");
     }
     const limits = capabilities.limits;
     if (typeof limits?.maxRefs === "number" && params.refs.length > limits.maxRefs) {
@@ -250,15 +306,27 @@ export class MediaJobCoordinator {
    * the source. Fit its aspect ratio inside that canvas and retain the recipe's
    * spatial grid so image and video latents remain compatible. */
   async #preserveAnimationAspectRatio(params: MediaGenerationParams, recipe: Recipe): Promise<MediaGenerationParams> {
-    if (params.operation !== "animate" || !params.refs?.[0]) return params;
+    const source = params.refs?.find((reference) => reference.role === "source");
+    if (params.operation !== "animate" || !source) return params;
     const defaults = isRecord(recipe.configuration.defaults) ? recipe.configuration.defaults : undefined;
     const budget = parseResolution(params.size ?? (typeof defaults?.resolution === "string" ? defaults.resolution : undefined));
     if (!budget) return params;
-    const source = await this.#referenceDimensions(params.refs[0]);
-    if (!source) return params;
+    const sourceDimensions = await this.#referenceDimensions(source);
+    if (!sourceDimensions) return params;
     const configuredGrid = recipe.configuration.sizeGrid;
     const grid = typeof configuredGrid === "number" && Number.isSafeInteger(configuredGrid) && configuredGrid > 0 ? configuredGrid : 1;
-    return { ...params, size: fitAspectRatio(source, budget, grid) };
+    return { ...params, size: fitAspectRatio(sourceDimensions, budget, grid) };
+  }
+
+  /** Image edits preserve the actual source geometry unless the caller
+   * explicitly requests another size. This is a shared semantic default;
+   * adapters translate it to their native image-conditioning controls. */
+  async #preserveEditSourceGeometry(params: MediaGenerationParams): Promise<MediaGenerationParams> {
+    if (params.operation !== "edit" || params.size !== undefined) return params;
+    const source = params.refs?.find((reference) => reference.role === "source");
+    if (!source) return params;
+    const dimensions = await this.#referenceDimensions(source);
+    return dimensions ? { ...params, size: `${dimensions.width}x${dimensions.height}` } : params;
   }
 
   async #referenceDimensions(ref: MediaGenerationReference): Promise<ImageDimensions | undefined> {
@@ -308,24 +376,24 @@ export class MediaJobCoordinator {
     return lineage;
   }
 
-  submitEdit(source: MediaJobRecord, prompt: string, principal?: AuthenticatedPrincipal): Promise<MediaJobRecord> {
+  submitEdit(source: MediaJobRecord, prompt: string, principal?: AuthenticatedPrincipal, promptProvenance?: MediaPromptProvenance): Promise<MediaJobRecord> {
     if (source.modality !== "image" || source.status !== "completed" || !source.artifactId) {
       throw new TypeError("Only completed image jobs can be edited");
     }
-    const inherited = inheritedImageEditParams(source.params);
     return this.submit({
       routeId: source.routeId,
       ...(source.execution?.recipeId ? { recipeId: source.execution.recipeId } : {}),
       sourceJobId: source.id,
       modality: "image",
-      params: { ...inherited, operation: "edit", prompt, refs: [{ artifactId: source.artifactId }] },
+      params: { operation: "edit", prompt, refs: [{ artifactId: source.artifactId, modality: "image", role: "source" }] },
+      ...(promptProvenance ? { promptProvenance } : {}),
       ...(source.sessionId ? { sessionId: source.sessionId } : {}),
       ...(!principal && source.createdByUserId ? { userId: source.createdByUserId } : {}),
       ...(!principal && source.createdByDeviceId ? { deviceId: source.createdByDeviceId } : {}),
     }, principal);
   }
 
-  submitAnimation(source: MediaJobRecord, prompt: string, principal?: AuthenticatedPrincipal): Promise<MediaJobRecord> {
+  submitAnimation(source: MediaJobRecord, prompt: string, principal?: AuthenticatedPrincipal, promptProvenance?: MediaPromptProvenance): Promise<MediaJobRecord> {
     if (source.modality !== "image" || source.status !== "completed" || !source.artifactId) {
       throw new TypeError("Only completed image jobs can be animated");
     }
@@ -333,7 +401,8 @@ export class MediaJobCoordinator {
       routeId: "video",
       sourceJobId: source.id,
       modality: "video",
-      params: { operation: "animate", prompt, refs: [{ artifactId: source.artifactId }] },
+      params: { operation: "animate", prompt, refs: [{ artifactId: source.artifactId, modality: "image", role: "source" }] },
+      ...(promptProvenance ? { promptProvenance } : {}),
       ...(source.sessionId ? { sessionId: source.sessionId } : {}),
       ...(!principal && source.createdByUserId ? { userId: source.createdByUserId } : {}),
       ...(!principal && source.createdByDeviceId ? { deviceId: source.createdByDeviceId } : {}),
@@ -347,6 +416,7 @@ export class MediaJobCoordinator {
       ...(original.sourceJobId ? { sourceJobId: original.sourceJobId } : {}),
       modality: original.modality,
       params: original.params,
+      ...(original.promptProvenance ? { promptProvenance: original.promptProvenance } : {}),
       ...(original.sessionId ? { sessionId: original.sessionId } : {}),
       ...(!principal && original.createdByUserId ? { userId: original.createdByUserId } : {}),
       ...(!principal && original.createdByDeviceId ? { deviceId: original.createdByDeviceId } : {}),
@@ -415,11 +485,13 @@ export class MediaJobCoordinator {
           try {
             const artifact = await this.#writeArtifact(id, event.result);
             const now = new Date().toISOString();
+            const resolution = currentResolutionWithArtifact(this.#store.getMediaJob(id)?.resolution, artifact.metadata);
             this.#store.updateMediaJob(id, {
               status: "completed",
               progress: 1,
               artifactId: artifact.id,
               completedAt: now,
+              ...(resolution ? { resolution } : {}),
             });
             // Persist completion metadata, not a second JSON expansion of the
             // complete media byte array. The external artifact object is the sole
@@ -461,9 +533,17 @@ export class MediaJobCoordinator {
       const limit = this.#artifactLimit(job.modality);
       const source = await resolveResultSource(result);
       const mimeType = normalizeMimeType(result.mimeType);
+      // The artifact bytes are authoritative when they are available. A few
+      // providers report the requested canvas rather than the encoded canvas;
+      // decoding the container prevents that metadata from masking an
+      // orientation or grid mistake.
+      const actualDimensions = mimeType.startsWith("image/") && result.data instanceof Uint8Array
+        ? imageDimensions(result.data)
+        : validDimensions(result.width ?? 0, result.height ?? 0);
       const extension = extensionFor(mimeType);
       const artifactId = randomUUID();
       const name = `${artifactTimestamp(new Date())}_${artifactId}${extension}`;
+      const sourceReference = job.params.refs?.find((reference) => reference.role === "source") ?? job.params.refs?.[0];
       try {
         return await this.#artifacts.create({
           id: artifactId,
@@ -483,11 +563,15 @@ export class MediaJobCoordinator {
               modelId: job.execution.modelId,
               adapter: job.execution.adapter,
             } : {}),
-            ...((job.params.operation === "edit" || job.params.operation === "animate") && job.params.refs?.[0] && "artifactId" in job.params.refs[0]
-              ? { sourceArtifactId: job.params.refs[0].artifactId }
+            ...((job.params.operation === "edit" || job.params.operation === "animate") && sourceReference && "artifactId" in sourceReference
+              ? { sourceArtifactId: sourceReference.artifactId }
               : {}),
-            ...(result.width !== undefined ? { width: result.width } : {}),
-            ...(result.height !== undefined ? { height: result.height } : {}),
+            ...(actualDimensions
+              ? { width: actualDimensions.width, height: actualDimensions.height }
+              : {
+                  ...(result.width !== undefined ? { width: result.width } : {}),
+                  ...(result.height !== undefined ? { height: result.height } : {}),
+                }),
             ...(result.durationSeconds !== undefined ? { durationSeconds: result.durationSeconds } : {}),
           },
         }, source, { maxBytes: limit });
@@ -583,22 +667,44 @@ export class MediaJobCoordinator {
   }
 }
 
+function mediaResolutionMode(params: MediaGenerationParams): MediaResolutionMode {
+  if (params.size !== undefined) return "explicit";
+  if ((params.operation === "edit" || params.operation === "animate") && params.refs?.some((ref) => ref.role === "source")) {
+    return "source";
+  }
+  return "route-default";
+}
+
+function currentResolutionWithArtifact(
+  resolution: MediaResolutionTrace | undefined,
+  metadata: ArtifactRecord["metadata"],
+): MediaResolutionTrace | undefined {
+  if (!resolution) return undefined;
+  const width = metadata.width;
+  const height = metadata.height;
+  if (typeof width !== "number" || typeof height !== "number") return resolution;
+  const actual = validDimensions(width, height);
+  return actual ? { ...resolution, actual } : resolution;
+}
+
 /** Honor a recipe's advertised generation ceiling at the queue boundary. Agent
  * tools are intentionally provider-agnostic and may request a generic 1080p
  * render; the selected local recipe remains the source of truth. */
 function constrainMediaParams(params: MediaGenerationParams, recipe: Recipe): MediaGenerationParams {
   const limits = recipe.capabilities.modalities?.limits;
-  if (!limits) return params;
   const next: MediaGenerationParams = { ...params };
-  if (typeof limits.maxDurationSeconds === "number" && typeof next.durationSeconds === "number") {
+  const defaults = isRecord(recipe.configuration.defaults) ? recipe.configuration.defaults : undefined;
+  const defaultSize = typeof defaults?.resolution === "string" ? defaults.resolution : undefined;
+  if (next.size === undefined && defaultSize !== undefined) next.size = defaultSize;
+  if (limits && typeof limits.maxDurationSeconds === "number" && typeof next.durationSeconds === "number") {
     next.durationSeconds = Math.min(next.durationSeconds, limits.maxDurationSeconds);
   }
-  if (typeof limits.maxFps === "number" && typeof next.fps === "number") {
+  if (limits && typeof limits.maxFps === "number" && typeof next.fps === "number") {
     next.fps = Math.min(next.fps, limits.maxFps);
   }
   if (typeof next.size === "string") {
     const grid = typeof recipe.configuration.sizeGrid === "number" ? recipe.configuration.sizeGrid : undefined;
-    const constrained = constrainResolution(next.size, parseResolution(limits.maxResolution), grid);
+    const constrained = constrainResolution(next.size, limits ? parseResolution(limits.maxResolution) : undefined, grid);
     if (constrained !== undefined) next.size = constrained;
   }
   return next;
@@ -608,7 +714,8 @@ function constrainMediaParams(params: MediaGenerationParams, recipe: Recipe): Me
  * Fits a requested resolution inside the recipe's maximum box, then snaps it
  * to the model's spatial grid. The box is orientation-agnostic — the two
  * numbers are the longest and shortest allowed side — so landscape AND
- * portrait 720p both fit "1280x720". The configured grid (32 pixels for H3)
+ * portrait 720p both fit "1280x720". The configured grid (32 pixels for
+ * Qwen/H3)
  * keeps latent dims integral: without it a request like "1920x1080"
  * would reach the model off-grid and fail mid-job.
  */
@@ -618,26 +725,32 @@ function constrainResolution(
   grid: number | undefined,
 ): string | undefined {
   const requested = parseResolution(size);
-  if (!requested || !maximum) return size;
-  const maxLong = Math.max(maximum.width, maximum.height);
-  const maxShort = Math.min(maximum.width, maximum.height);
+  if (!requested) return size;
   let { width, height } = requested;
-  const long = Math.max(width, height);
-  const short = Math.min(width, height);
-  if (long > maxLong || short > maxShort) {
-    const scale = Math.min(maxLong / long, maxShort / short);
-    width = Math.round(width * scale);
-    height = Math.round(height * scale);
+  if (maximum) {
+    const maxLong = Math.max(maximum.width, maximum.height);
+    const maxShort = Math.min(maximum.width, maximum.height);
+    const long = Math.max(width, height);
+    const short = Math.min(width, height);
+    if (long > maxLong || short > maxShort) {
+      const scale = Math.min(maxLong / long, maxShort / short);
+      width = Math.max(1, Math.round(width * scale));
+      height = Math.max(1, Math.round(height * scale));
+    }
   }
   if (grid && grid > 0) {
     width = Math.max(grid, Math.round(width / grid) * grid);
     height = Math.max(grid, Math.round(height / grid) * grid);
-    const snappedLong = Math.max(width, height);
-    const snappedShort = Math.min(width, height);
-    if (snappedLong > maxLong || snappedShort > maxShort) {
-      const scale = Math.min(maxLong / snappedLong, maxShort / snappedShort);
-      width = Math.max(grid, Math.floor((width * scale) / grid) * grid);
-      height = Math.max(grid, Math.floor((height * scale) / grid) * grid);
+    if (maximum) {
+      const maxLong = Math.max(maximum.width, maximum.height);
+      const maxShort = Math.min(maximum.width, maximum.height);
+      const snappedLong = Math.max(width, height);
+      const snappedShort = Math.min(width, height);
+      if (snappedLong > maxLong || snappedShort > maxShort) {
+        const scale = Math.min(maxLong / snappedLong, maxShort / snappedShort);
+        width = Math.max(grid, Math.floor((width * scale) / grid) * grid);
+        height = Math.max(grid, Math.floor((height * scale) / grid) * grid);
+      }
     }
   }
   return `${width}x${height}`;
@@ -647,7 +760,11 @@ function parseResolution(value: string | undefined): { width: number; height: nu
   if (!value) return undefined;
   const match = /^(\d+)[xX](\d+)$/.exec(value.trim());
   if (!match) return undefined;
-  return { width: Number(match[1]), height: Number(match[2]) };
+  const width = Number(match[1]);
+  const height = Number(match[2]);
+  return Number.isSafeInteger(width) && width > 0 && Number.isSafeInteger(height) && height > 0
+    ? { width, height }
+    : undefined;
 }
 
 function fitAspectRatio(source: ImageDimensions, canvas: ImageDimensions, grid: number): string {
@@ -744,17 +861,6 @@ function mediaModalityForUrl(value: string): MediaModality | undefined {
 
 function artifactTimestamp(value: Date): string {
   return value.toISOString().replace("T", "_").replaceAll(":", "-").replace(".", "-");
-}
-
-function inheritedImageEditParams(params: MediaGenerationParams): Omit<MediaGenerationParams, "prompt" | "operation" | "refs"> {
-  return {
-    ...(params.negativePrompt !== undefined ? { negativePrompt: params.negativePrompt } : {}),
-    ...(params.size !== undefined ? { size: params.size } : {}),
-    ...(params.seed !== undefined ? { seed: params.seed } : {}),
-    ...(params.sampler !== undefined ? { sampler: params.sampler } : {}),
-    ...(params.steps !== undefined ? { steps: params.steps } : {}),
-    ...(params.guidance !== undefined ? { guidance: params.guidance } : {}),
-  };
 }
 
 function isAbortError(error: unknown): boolean {

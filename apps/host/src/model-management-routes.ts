@@ -449,6 +449,7 @@ function parseRecipe(value: unknown, recipeId: string): Recipe {
       chatCompletions: booleanCapability("chatCompletions"),
       streaming: booleanCapability("streaming"),
       toolCalls: booleanCapability("toolCalls"),
+      ...(capabilities.strictToolSchemas === undefined ? {} : { strictToolSchemas: booleanCapability("strictToolSchemas") }),
       responseFormat: booleanCapability("responseFormat"),
       minP: booleanCapability("minP"),
       maxConcurrentGenerations: requireInteger(capabilities.maxConcurrentGenerations),
@@ -517,6 +518,10 @@ function parseModalities(value: Record<string, unknown>): ModalityCapabilities {
   if (!Array.isArray(output) || !output.every((item) => item === "image" || item === "video" || item === "audio")) {
     throw new TypeError("capabilities.modalities.output is invalid");
   }
+  const operations = value.operations;
+  if (operations !== undefined && (!Array.isArray(operations) || !operations.every((item) => item === "generate" || item === "edit" || item === "animate" || item === "reference"))) {
+    throw new TypeError("capabilities.modalities.operations is invalid");
+  }
   const limits = isRecord(value.limits)
     ? {
         ...(typeof value.limits.maxDurationSeconds === "number" ? { maxDurationSeconds: value.limits.maxDurationSeconds } : {}),
@@ -533,7 +538,13 @@ function parseModalities(value: Record<string, unknown>): ModalityCapabilities {
         ...(typeof value.limits.maxFrames === "number" ? { maxFrames: value.limits.maxFrames } : {}),
       }
     : undefined;
-  return { input: input as ModalityInput[], output: output as MediaModality[], ...(limits ? { limits } : {}) };
+  const parsedOperations = operations === undefined ? undefined : operations as ModalityCapabilities["operations"];
+  return {
+    input: input as ModalityInput[],
+    output: output as MediaModality[],
+    ...(parsedOperations === undefined ? {} : { operations: parsedOperations }),
+    ...(limits ? { limits } : {}),
+  };
 }
 
 function requireRecord(value: unknown): Record<string, unknown> {

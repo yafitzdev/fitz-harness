@@ -39,7 +39,7 @@ describe("llama.cpp model reconciliation", () => {
       capabilities: expect.objectContaining({ maxConcurrentGenerations: 3 }),
     })]);
     expect(store.listRecipes()[0]!.lifecycle).toMatchObject({ evictionPolicy: "never", idleTtlSeconds: 0 });
-    expect(store.listRecipes()[0]!.configuration.args).toContain("/opt/fitz/llm/models/gguf/org/repo/mmproj-Model-BF16.gguf");
+    expect(store.listRecipes()[0]!.configuration.args).toContain("/llm/models/gguf/org/repo/mmproj-Model-BF16.gguf");
     expect(store.listRecipes()[0]!.configuration.args).toEqual(expect.arrayContaining(["--alias", "{model}"]));
     expect(store.listRecipes()[0]!.configuration).toMatchObject({ runtime: "linux-managed", runtimeId: "inference-linux" });
     expect(store.listRecipes()[0]!.configuration.args).toEqual(expect.arrayContaining(["--parallel", "3", "--ctx-size", "131072", "--kv-unified", "--cache-type-k", "q8_0", "--cache-type-v", "q8_0"]));
@@ -102,7 +102,7 @@ describe("llama.cpp model reconciliation", () => {
       modelId: "Qwen3.8-27B-Q5_K_S",
       speculativeDecoding: {
         strategy: "draft-dflash",
-        drafter: { modelId: "Qwen3.8-27B-DFlash2-Q4_K_M", path: "/opt/fitz/llm/models/gguf/qwen/Qwen3.8-27B-DFlash2-Q4_K_M.gguf" },
+        drafter: { modelId: "Qwen3.8-27B-DFlash2-Q4_K_M", path: "/llm/models/gguf/qwen/Qwen3.8-27B-DFlash2-Q4_K_M.gguf" },
         maxDraftTokens: 4,
         gpuLayers: "all",
         source: "auto",
@@ -155,7 +155,7 @@ describe("llama.cpp model reconciliation", () => {
     const model = join(paths.ggufModelRoot, "qwen", "Qwen3.8-27B-Q5_K_S.gguf");
     const drafter = join(paths.ggufModelRoot, "qwen", "Qwen3.8-27B-DFlash2-Q4_K_M.gguf");
     mkdirSync(dirname(model), { recursive: true }); writeFileSync(model, "target"); writeFileSync(drafter, "drafter");
-    const stale = recipe("stale-dflash", "/opt/fitz/llm/models/gguf/qwen/Qwen3.8-27B-DFlash2-Q4_K_M.gguf");
+    const stale = recipe("stale-dflash", "/llm/models/gguf/qwen/Qwen3.8-27B-DFlash2-Q4_K_M.gguf");
     store.upsertRecipe(stale);
     const runtime = managedLinuxRuntimeLayout(paths);
     const registrationRoot = join(paths.ggufModelRoot, ".fitz"); mkdirSync(registrationRoot, { recursive: true });
@@ -220,7 +220,7 @@ function recipe(id: string, modelPath: string): Recipe {
     id, playbookId: "llama.cpp", displayName: id, adapter: "openai-managed", modelId: id, contextTokens: 100_000,
     capabilities: { chatCompletions: true, streaming: true, toolCalls: true, responseFormat: true, minP: true, maxConcurrentGenerations: 1 },
     lifecycle: { loadPolicy: "onDemand", evictionPolicy: "never", idleTtlSeconds: 0, minimumResidencySeconds: 0 },
-    configuration: { enginePath: "/opt/fitz/llm/engines/llama.cpp", runtime: "linux-managed", runtimeId: "inference-linux", command: "./server", args: ["--model", modelPath], workingDirectory: ".", healthPath: "/v1/models", readinessTimeoutMs: 30_000 },
+    configuration: { enginePath: "/llm/engines/llama.cpp", runtime: "linux-managed", runtimeId: "inference-linux", command: "./server", args: ["--model", modelPath], workingDirectory: ".", healthPath: "/v1/models", readinessTimeoutMs: 30_000 },
   };
 }
 

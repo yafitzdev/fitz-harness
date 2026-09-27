@@ -215,7 +215,8 @@ describe("Fitz host", () => {
 
   it("force-unloads the resident model when the desktop closes", async () => {
     const adapter = new FakeEngineAdapter();
-    const releaseLocalRuntime = vi.fn(async () => undefined);
+    const stopCountsAtRelease: number[] = [];
+    const releaseLocalRuntime = vi.fn(async () => { stopCountsAtRelease.push(adapter.stops.length); });
     const runtime = createHost({ fakeAdapter: adapter, releaseLocalRuntime });
     try {
       const warm = await runtime.app.inject({ method: "POST", url: "/api/v1/inference/warm", payload: { model: "default" } });
@@ -231,10 +232,35 @@ describe("Fitz host", () => {
       expect(stopped.statusCode, stopped.body).toBe(200);
       expect(stopped.json().engine.state).toBe("UNLOADED");
       expect(adapter.stops).toEqual([expect.objectContaining({ mode: "force" })]);
+      expect(releaseLocalRuntime).toHaveBeenCalledOnce();
       expect(releaseLocalRuntime).toHaveBeenCalledWith("desktop-quit");
+      expect(stopCountsAtRelease).toEqual([0]);
 
       const invalid = await runtime.app.inject({ method: "POST", url: "/api/v1/management/instances/stop", payload: { mode: "eventually" } });
       expect(invalid.statusCode).toBe(400);
+    } finally { await runtime.app.close(); }
+  });
+
+  it("retries WSL release after engine stop if early release fails", async () => {
+    const adapter = new FakeEngineAdapter();
+    let attempt = 0;
+    const releaseLocalRuntime = vi.fn(async () => {
+      attempt += 1;
+      if (attempt === 1) throw new Error("WSL temporarily busy");
+    });
+    const runtime = createHost({ fakeAdapter: adapter, releaseLocalRuntime });
+    try {
+      const warm = await runtime.app.inject({ method: "POST", url: "/api/v1/inference/warm", payload: { model: "default" } });
+      expect(warm.statusCode).toBe(202);
+      for (let index = 0; index < 50 && runtime.lifecycle.snapshot().state !== "READY"; index += 1) await new Promise((resolve) => setTimeout(resolve, 5));
+      const stopped = await runtime.app.inject({
+        method: "POST", url: "/api/v1/management/instances/stop",
+        payload: { mode: "force", reason: "desktop-quit" },
+      });
+      expect(stopped.statusCode, stopped.body).toBe(200);
+      expect(stopped.json().engine.state).toBe("UNLOADED");
+      expect(releaseLocalRuntime).toHaveBeenCalledTimes(2);
+      expect(adapter.stops).toHaveLength(1);
     } finally { await runtime.app.close(); }
   });
 
@@ -1321,6 +1347,54 @@ describe("Fitz host", () => {
     } finally { await runtime.app.close(); }
   });
 
+  it("automatically resumes a safe run after an unexpected host restart", async () => {
+    const store = SqliteStore.memory(); const now = new Date(0).toISOString();
+    store.createProject({ id: "auto-resume-project", name: "Auto resume", createdAt: now, updatedAt: now });
+    store.createSession({ id: "auto-resume-session", projectId: "auto-resume-project", title: "Auto resume", status: "active", createdAt: now, updatedAt: now });
+    store.createAgentRun({ id: "auto-resume-source", routeId: "default", sessionId: "auto-resume-session", status: "running", createdAt: now, updatedAt: now, lastSequence: 0 }, { model: "default", sessionId: "auto-resume-session", accessMode: "full", messages: [{ role: "user", content: "finish the implementation" }] });
+    const seen: string[] = [];
+    const runtime = createHost({
+      store,
+      autoResumeHostRestarts: true,
+      agentRuntime: {
+        id: "automatic-recovery-agent",
+        run: (request) => {
+          seen.push(String(request.messages.at(-1)?.content ?? ""));
+          const events = (async function* () { yield { type: "assistant.delta" as const, text: "Recovered automatically." }; })();
+          return Object.assign(events, { cancel: () => undefined });
+        },
+      },
+    });
+    try {
+      await runtime.hostRestartRecovery;
+      const resumed = store.agentRunResumedFrom("auto-resume-source");
+      expect(resumed).toEqual(expect.objectContaining({ resumeOfRunId: "auto-resume-source" }));
+      await vi.waitFor(() => expect(runtime.agentRuns.get(resumed!.id)?.status).toBe("completed"));
+      expect(seen.at(-1)).toContain("do not blindly repeat mutations");
+      expect(store.getAgentRun("auto-resume-source")).toMatchObject({ status: "interrupted", resumable: false, error: "host_restarted" });
+    } finally { await runtime.app.close(); }
+  });
+
+  it("leaves review-required host restarts for explicit recovery", async () => {
+    const store = SqliteStore.memory(); const now = new Date(0).toISOString();
+    store.createProject({ id: "auto-review-project", name: "Auto review", createdAt: now, updatedAt: now });
+    store.createSession({ id: "auto-review-session", projectId: "auto-review-project", title: "Auto review", status: "active", createdAt: now, updatedAt: now });
+    store.createAgentRun({ id: "auto-review-source", routeId: "default", sessionId: "auto-review-session", status: "running", createdAt: now, updatedAt: now, lastSequence: 0 }, { model: "default", sessionId: "auto-review-session", accessMode: "full", messages: [{ role: "user", content: "publish the implementation" }] });
+    store.appendAgentEvent({ protocolVersion: "1", runId: "auto-review-source", sequence: 1, timestamp: now, type: "run.started", data: {} });
+    store.appendAgentEvent({ protocolVersion: "1", runId: "auto-review-source", sequence: 2, timestamp: now, type: "tool.started", data: { toolCallId: "publish-1", toolName: "publish", input: { target: "remote" } } });
+    const runtime = createHost({
+      store,
+      autoResumeHostRestarts: true,
+      agentRuntime: { id: "review-gate-agent", run: () => { const events = (async function* () { yield { type: "assistant.delta" as const, text: "Should not start automatically." }; })(); return Object.assign(events, { cancel: () => undefined }); } },
+    });
+    try {
+      const recovery = await runtime.hostRestartRecovery;
+      expect(recovery.resumed).toBe(0);
+      expect(store.agentRunResumedFrom("auto-review-source")).toBeUndefined();
+      expect(store.getAgentRun("auto-review-source")).toMatchObject({ status: "interrupted", resumable: true, checkpoint: expect.objectContaining({ resumeSafety: "review-required" }) });
+    } finally { await runtime.app.close(); }
+  });
+
   it("requires explicit review before continuing a run with an in-flight tool", async () => {
     const store = SqliteStore.memory(); const now = new Date(0).toISOString();
     store.createProject({ id: "unsafe-project", name: "Unsafe", createdAt: now, updatedAt: now });
@@ -1435,6 +1509,72 @@ describe("Fitz host", () => {
       await send();
       expect(JSON.stringify(seen.at(-1))).toContain("Attachment unavailable: diagram.png");
       expect(JSON.stringify(seen.at(-1))).not.toContain(base64);
+    } finally { await runtime.app.close(); }
+  });
+
+  it("attaches the newest completed image result to exactly its first chat follow-up", async () => {
+    const seen: Array<Array<{ role: string; content: unknown }>> = [];
+    const runtime = createHost({ agentRuntime: { id: "generated-image-follow-up", run(request) {
+      seen.push(request.messages);
+      return Object.assign((async function* () { yield { type: "assistant.delta" as const, text: "I can see it." }; })(), { cancel() {} });
+    } } });
+    try {
+      const sessionId = "generated-image-session";
+      runtime.store.createSession({ id: sessionId, title: "Generated image", status: "active", createdAt: "2026-01-01T00:00:00.000Z", updatedAt: "2026-01-01T00:00:00.000Z" });
+      runtime.store.appendTranscriptEntry({ id: "image-command", sessionId, kind: "message", role: "user", content: { text: "/image a lighthouse" }, createdAt: "2026-01-01T00:00:01.000Z" });
+      const base64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Wl6KJAAAAAASUVORK5CYII=";
+      const upload = await runtime.app.inject({ method: "POST", url: `/api/v1/sessions/${sessionId}/artifacts`, payload: { name: "lighthouse.png", mimeType: "image/png", contentBase64: base64 } });
+      expect(upload.statusCode, upload.body).toBe(201);
+      const artifactId = upload.json().data.id as string;
+      runtime.store.createMediaJob({
+        id: "generated-image-job", sessionId, routeId: "image", modality: "image", status: "completed",
+        params: { prompt: "a lighthouse" }, artifactId,
+        enqueuedAt: "2026-01-01T00:00:02.000Z", completedAt: "2026-01-01T00:00:03.000Z",
+      });
+
+      const send = async (content: string) => {
+        const response = await runtime.app.inject({ method: "POST", url: "/api/v1/agent/runs", payload: { model: "default", sessionId, messages: [{ role: "user", content }] } });
+        expect(response.statusCode, response.body).toBe(202);
+        await vi.waitFor(() => expect(runtime.agentRuns.get(response.json().data.id)?.status).toBe("completed"));
+      };
+      await send("What do you think about this image?");
+      expect(JSON.stringify(seen[0]?.at(-1))).toContain(`data:image/png;base64,${base64}`);
+      const firstFollowUp = runtime.store.transcriptAfter(sessionId, 0).find((entry) => entry.role === "user" && entry.content.text === "What do you think about this image?");
+      expect(firstFollowUp?.content.attachments).toEqual([expect.objectContaining({ id: artifactId, name: "lighthouse.png" })]);
+
+      await send("Now answer an unrelated question.");
+      expect(JSON.stringify(seen[1]?.at(-1))).not.toContain("data:image/png");
+    } finally { await runtime.app.close(); }
+  });
+
+  it("runs from a saved user turn and includes its first generated-image follow-up", async () => {
+    const seen: unknown[] = [];
+    const runtime = createHost({ agentRuntime: { id: "saved-turn-follow-up", run(request) {
+      seen.push(request.messages);
+      return Object.assign((async function* () { yield { type: "assistant.delta" as const, text: "I see it." }; })(), { cancel() {} });
+    } } });
+    try {
+      const sessionId = "saved-turn-image-session";
+      runtime.store.createSession({ id: sessionId, title: "Saved image follow-up", status: "active", createdAt: "2026-01-01T00:00:00.000Z", updatedAt: "2026-01-01T00:00:00.000Z" });
+      runtime.store.appendTranscriptEntry({ id: "image-command", sessionId, kind: "message", role: "user", content: { text: "/image a lighthouse" }, createdAt: "2026-01-01T00:00:01.000Z" });
+      const base64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Wl6KJAAAAAASUVORK5CYII=";
+      const upload = await runtime.app.inject({ method: "POST", url: `/api/v1/sessions/${sessionId}/artifacts`, payload: { name: "lighthouse.png", mimeType: "image/png", contentBase64: base64 } });
+      expect(upload.statusCode, upload.body).toBe(201);
+      const artifactId = upload.json().data.id as string;
+      runtime.store.createMediaJob({
+        id: "saved-image-job", sessionId, routeId: "image", modality: "image", status: "completed",
+        params: { prompt: "a lighthouse" }, artifactId,
+        enqueuedAt: "2026-01-01T00:00:02.000Z", completedAt: "2026-01-01T00:00:03.000Z",
+      });
+
+      const saved = await runtime.app.inject({ method: "POST", url: `/api/v1/sessions/${sessionId}/messages`, payload: { clientMessageId: "follow-up-1", text: "What is in this image?", includeRecentImageResult: true } });
+      expect(saved.statusCode, saved.body).toBe(201);
+      expect(saved.json().data.content.attachments).toEqual([expect.objectContaining({ id: artifactId })]);
+      const run = await runtime.app.inject({ method: "POST", url: "/api/v1/agent/runs", payload: { model: "default", sessionId, persistedMessageId: saved.json().data.id, messages: [{ role: "user", content: "What is in this image?" }] } });
+      expect(run.statusCode, run.body).toBe(202);
+      await vi.waitFor(() => expect(runtime.agentRuns.get(run.json().data.id)?.status).toBe("completed"));
+      expect(JSON.stringify(seen[0])).toContain(`data:image/png;base64,${base64}`);
+      expect(runtime.store.transcriptAfter(sessionId, 0).filter((entry) => entry.role === "user" && entry.content.text === "What is in this image?")).toHaveLength(1);
     } finally { await runtime.app.close(); }
   });
 
@@ -1657,6 +1797,36 @@ describe("Fitz host", () => {
       payload: { clientMessageId: "media-command-1", text: "/video something else" },
     });
     expect(conflict.statusCode).toBe(409);
+    await runtime.app.close();
+  });
+
+  it("persists media-command reference images with the user prompt", async () => {
+    const runtime = createHost();
+    const sessionId = (await runtime.app.inject({ method: "POST", url: "/api/v1/chats", payload: { title: "Image edit" } })).json().data.id as string;
+    const upload = await runtime.app.inject({
+      method: "POST", url: `/api/v1/sessions/${sessionId}/artifacts`,
+      payload: { name: "reference.png", mimeType: "image/png", contentBase64: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Wl6KJAAAAAASUVORK5CYII=" },
+    });
+    expect(upload.statusCode, upload.body).toBe(201);
+    const artifactId = upload.json().data.id as string;
+    const created = await runtime.app.inject({
+      method: "POST", url: `/api/v1/sessions/${sessionId}/messages`,
+      payload: { clientMessageId: "image-edit-1", text: "/image change the background", attachmentIds: [artifactId] },
+    });
+    expect(created.statusCode, created.body).toBe(201);
+    const query = await runtime.app.inject({ method: "GET", url: `/api/v1/sessions/${sessionId}/query?section=transcript` });
+    expect(query.json().data.transcript).toContainEqual(expect.objectContaining({
+      role: "user", content: expect.objectContaining({
+        text: "/image change the background",
+        attachments: [expect.objectContaining({ id: artifactId, name: "reference.png", mimeType: "image/png" })],
+      }),
+    }));
+    const attachmentOnly = await runtime.app.inject({
+      method: "POST", url: `/api/v1/sessions/${sessionId}/messages`,
+      payload: { clientMessageId: "attachment-only-1", text: "", attachmentIds: [artifactId] },
+    });
+    expect(attachmentOnly.statusCode, attachmentOnly.body).toBe(201);
+    expect(attachmentOnly.json().data.content).toMatchObject({ text: "", attachments: [expect.objectContaining({ id: artifactId })] });
     await runtime.app.close();
   });
 

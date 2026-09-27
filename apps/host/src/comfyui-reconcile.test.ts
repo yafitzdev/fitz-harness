@@ -16,7 +16,7 @@ describe("local ComfyUI reconciliation", () => {
     const paths: FitzRuntimePaths = {
       dataRoot: join(root, "data"), databasePath: join(root, "data", "fitz.db"), piAgentDir: join(root, "data", "pi"),
       logsDir: join(root, "data", "logs"), cacheDir: join(root, "data", "cache"), llmRoot: join(root, "llm"),
-      engineRoot: join(root, "llm", "engines"), modelRoot: join(root, "llm", "models"), ggufModelRoot: join(root, "llm", "models", "gguf"), environmentRoot: join(root, "llm", "environments"), runtimeRoot: join(root, "data", "runtimes"), snapshotsDir: join(root, "data", "snapshots"), artifactsDir: join(root, "data", "artifacts"), backupsDir: join(root, "data", "backups"),
+      engineRoot: join(root, "llm", "engines"), modelRoot: join(root, "llm", "models"), ggufModelRoot: join(root, "llm", "models", "gguf"), runtimeRoot: join(root, "data", "runtimes"), snapshotsDir: join(root, "data", "snapshots"), artifactsDir: join(root, "data", "artifacts"), backupsDir: join(root, "data", "backups"),
     };
     const local = localComfyUIPaths(paths);
     for (const file of [
@@ -57,7 +57,7 @@ describe("local ComfyUI reconciliation", () => {
     const paths: FitzRuntimePaths = {
       dataRoot: join(root, "data"), databasePath: join(root, "data", "fitz.db"), piAgentDir: join(root, "data", "pi"),
       logsDir: join(root, "data", "logs"), cacheDir: join(root, "data", "cache"), llmRoot: join(root, "llm"),
-      engineRoot: join(root, "llm", "engines"), modelRoot: join(root, "llm", "models"), ggufModelRoot: join(root, "llm", "models", "gguf"), environmentRoot: join(root, "llm", "environments"), runtimeRoot: join(root, "data", "runtimes"), snapshotsDir: join(root, "data", "snapshots"), artifactsDir: join(root, "data", "artifacts"), backupsDir: join(root, "data", "backups"),
+      engineRoot: join(root, "llm", "engines"), modelRoot: join(root, "llm", "models"), ggufModelRoot: join(root, "llm", "models", "gguf"), runtimeRoot: join(root, "data", "runtimes"), snapshotsDir: join(root, "data", "snapshots"), artifactsDir: join(root, "data", "artifacts"), backupsDir: join(root, "data", "backups"),
     };
     const local = localComfyUIPaths(paths);
     for (const file of [
@@ -65,17 +65,17 @@ describe("local ComfyUI reconciliation", () => {
       join(paths.modelRoot, "comfyui", "diffusion_models", "minimax_h3_fl2va_pruned_int8_convrot.safetensors"),
       join(paths.modelRoot, "comfyui", "diffusion_models", "minimax_music3_dit_fp16.safetensors"),
       join(paths.modelRoot, "comfyui", "diffusion_models", "krea2_turbo_nvfp4.safetensors"),
-      join(paths.modelRoot, "comfyui", "diffusion_models", "qwen_image_2512_fp8_e4m3fn.safetensors"),
-      join(paths.modelRoot, "comfyui", "diffusion_models", "qwen_image_edit_2511_int8_convrot.safetensors"),
+      join(paths.modelRoot, "comfyui", "diffusion_models", "qwen_image_2.1_int8_convrot.safetensors"),
       join(paths.modelRoot, "comfyui", "loras", "KNP_V2_copy_copy.safetensors"),
       join(paths.modelRoot, "comfyui", "text_encoders", "qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors"),
       join(paths.modelRoot, "comfyui", "text_encoders", "minimax_music3_text_encoder_pruned_int8_convrot.safetensors"),
       join(paths.modelRoot, "comfyui", "text_encoders", "qwen3vl_4b_fp8_scaled.safetensors"),
-      join(paths.modelRoot, "comfyui", "text_encoders", "qwen_2.5_vl_7b_fp8_scaled.safetensors"),
+      join(paths.modelRoot, "comfyui", "text_encoders", "qwen3vl_8b_int8_convrot.safetensors"),
       join(paths.modelRoot, "comfyui", "vae", "minimax_h3_video_vae_fp16.safetensors"),
       join(paths.modelRoot, "comfyui", "vae", "minimax_h3_audio_vae_fp32.safetensors"),
       join(paths.modelRoot, "comfyui", "vae", "minimax_music3_dav.safetensors"),
       join(paths.modelRoot, "comfyui", "vae", "qwen_image_vae.safetensors"),
+      join(paths.modelRoot, "comfyui", "vae", "qwen_image_2.1_vae_bf16.safetensors"),
     ]) { mkdirSync(dirname(file), { recursive: true }); writeFileSync(file, "fixture"); }
 
     expect(localComfyUIRecipeIds(paths)).toEqual(["h3-video", "minimax-music3-audio", "krea2-turbo-image", "krea2-nsfw-image", "qwen-image"]);
@@ -91,6 +91,14 @@ describe("local ComfyUI reconciliation", () => {
     expect(store.listRoutes()).toContainEqual(expect.objectContaining({ id: "video", recipeId: "h3-video" }));
     expect(store.listRoutes()).toContainEqual(expect.objectContaining({ id: "audio", recipeId: "minimax-music3-audio" }));
     expect(store.listRoutes()).toContainEqual(expect.objectContaining({ id: "image", recipeId: "qwen-image" }));
+    const qwen = store.listRecipes().find((recipe) => recipe.id === "qwen-image")!;
+    expect(qwen).toMatchObject({ displayName: "Qwen Image 2.1", modelId: "qwen-image-2.1-int8" });
+    store.upsertRecipe({ ...qwen, displayName: "Qwen Image 2512 + Edit 2511" });
+    expect(reconcileLocalComfyUIConfiguration(store, paths)).toBe(true);
+    expect(store.listRecipes().find((recipe) => recipe.id === "qwen-image")).toMatchObject({
+      displayName: "Qwen Image 2.1",
+      modelId: "qwen-image-2.1-int8",
+    });
     store.close();
   });
 
@@ -99,7 +107,7 @@ describe("local ComfyUI reconciliation", () => {
     const paths: FitzRuntimePaths = {
       dataRoot: join(root, "data"), databasePath: join(root, "data", "fitz.db"), piAgentDir: join(root, "data", "pi"),
       logsDir: join(root, "data", "logs"), cacheDir: join(root, "data", "cache"), llmRoot: join(root, "llm"),
-      engineRoot: join(root, "llm", "engines"), modelRoot: join(root, "llm", "models"), ggufModelRoot: join(root, "llm", "models", "gguf"), environmentRoot: join(root, "llm", "environments"), runtimeRoot: join(root, "data", "runtimes"), snapshotsDir: join(root, "data", "snapshots"), artifactsDir: join(root, "data", "artifacts"), backupsDir: join(root, "data", "backups"),
+      engineRoot: join(root, "llm", "engines"), modelRoot: join(root, "llm", "models"), ggufModelRoot: join(root, "llm", "models", "gguf"), runtimeRoot: join(root, "data", "runtimes"), snapshotsDir: join(root, "data", "snapshots"), artifactsDir: join(root, "data", "artifacts"), backupsDir: join(root, "data", "backups"),
     };
     const local = localComfyUIPaths(paths);
     for (const file of [
@@ -126,7 +134,7 @@ describe("local ComfyUI reconciliation", () => {
     const paths: FitzRuntimePaths = {
       dataRoot: join(root, "data"), databasePath: join(root, "data", "fitz.db"), piAgentDir: join(root, "data", "pi"),
       logsDir: join(root, "data", "logs"), cacheDir: join(root, "data", "cache"), llmRoot: join(root, "llm"),
-      engineRoot: join(root, "llm", "engines"), modelRoot: join(root, "llm", "models"), ggufModelRoot: join(root, "llm", "models", "gguf"), environmentRoot: join(root, "llm", "environments"), runtimeRoot: join(root, "data", "runtimes"), snapshotsDir: join(root, "data", "snapshots"), artifactsDir: join(root, "data", "artifacts"), backupsDir: join(root, "data", "backups"),
+      engineRoot: join(root, "llm", "engines"), modelRoot: join(root, "llm", "models"), ggufModelRoot: join(root, "llm", "models", "gguf"), runtimeRoot: join(root, "data", "runtimes"), snapshotsDir: join(root, "data", "snapshots"), artifactsDir: join(root, "data", "artifacts"), backupsDir: join(root, "data", "backups"),
     };
     const local = localComfyUIPaths(paths);
     for (const file of [
@@ -156,7 +164,7 @@ describe("local ComfyUI reconciliation", () => {
     const paths: FitzRuntimePaths = {
       dataRoot: join(root, "data"), databasePath: join(root, "data", "fitz.db"), piAgentDir: join(root, "data", "pi"),
       logsDir: join(root, "data", "logs"), cacheDir: join(root, "data", "cache"), llmRoot: join(root, "llm"),
-      engineRoot: join(root, "llm", "engines"), modelRoot: join(root, "llm", "models"), ggufModelRoot: join(root, "llm", "models", "gguf"), environmentRoot: join(root, "llm", "environments"), runtimeRoot: join(root, "data", "runtimes"), snapshotsDir: join(root, "data", "snapshots"), artifactsDir: join(root, "data", "artifacts"), backupsDir: join(root, "data", "backups"),
+      engineRoot: join(root, "llm", "engines"), modelRoot: join(root, "llm", "models"), ggufModelRoot: join(root, "llm", "models", "gguf"), runtimeRoot: join(root, "data", "runtimes"), snapshotsDir: join(root, "data", "snapshots"), artifactsDir: join(root, "data", "artifacts"), backupsDir: join(root, "data", "backups"),
     };
     const local = localComfyUIPaths(paths);
     for (const file of [

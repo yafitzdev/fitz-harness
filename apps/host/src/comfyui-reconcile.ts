@@ -27,12 +27,12 @@ export function localComfyUIPaths(paths: FitzRuntimePaths): LocalComfyUIPaths {
   return {
     hostBaseDir: join(paths.llmRoot, "config", "comfyui"),
     hostEngineDir: join(paths.engineRoot, "ComfyUI"),
-    hostEnvironmentMarker: join(paths.environmentRoot, "comfyui", "pyvenv.cfg"),
+    hostEnvironmentMarker: join(paths.engineRoot, "ComfyUI", ".venv", "pyvenv.cfg"),
     hostModelConfigPath: join(paths.llmRoot, "config", "comfyui-extra-model-paths.yaml"),
     hostOutputDir: join(paths.llmRoot, "logs", "comfyui-output"),
     baseDir: `${runtime.guestRoot}/config/comfyui`,
     engineDir: `${runtime.engineRoot}/ComfyUI`,
-    executable: `${runtime.environmentRoot}/comfyui/bin/python`,
+    executable: `${runtime.engineRoot}/ComfyUI/.venv/bin/python`,
     modelConfigPath: `${runtime.guestRoot}/config/comfyui-extra-model-paths.yaml`,
     outputDir: `${runtime.logRoot}/comfyui-output`,
   };
@@ -77,10 +77,9 @@ export function localComfyUIRecipeIds(paths: FitzRuntimePaths, local = localComf
   if ([...krea2BaseFiles, join(models, "loras", "KNP_V2_copy_copy.safetensors")]
     .every((path) => existsSync(path))) installed.push("krea2-nsfw-image");
   const qwenImageFiles = [
-    join(models, "diffusion_models", "qwen_image_2512_fp8_e4m3fn.safetensors"),
-    join(models, "diffusion_models", "qwen_image_edit_2511_int8_convrot.safetensors"),
-    join(models, "text_encoders", "qwen_2.5_vl_7b_fp8_scaled.safetensors"),
-    join(models, "vae", "qwen_image_vae.safetensors"),
+    join(models, "diffusion_models", "qwen_image_2.1_int8_convrot.safetensors"),
+    join(models, "text_encoders", "qwen3vl_8b_int8_convrot.safetensors"),
+    join(models, "vae", "qwen_image_2.1_vae_bf16.safetensors"),
   ];
   if (qwenImageFiles.every((path) => existsSync(path))) installed.push("qwen-image");
   return installed;
@@ -136,12 +135,18 @@ export function reconcileLocalComfyUIConfiguration(store: SqliteStore, paths: Fi
       updatedAt: now,
     });
   }
+  if (existingEngine?.launchCommand?.includes("/environments/comfyui/")) {
+    store.upsertEngine({ ...existingEngine, launchCommand: local.executable, updatedAt: now });
+  }
   const existingRecipes = new Map(store.listRecipes().map((recipe) => [recipe.id, recipe]));
   for (const recipe of playbook.recipes) {
     const existing = existingRecipes.get(recipe.id);
     // Discovery owns the executable model contract, while the display name is
     // user-owned. Reapplying the manifest must never undo a rename on restart.
-    store.upsertRecipe(existing ? { ...recipe, displayName: existing.displayName } : recipe);
+    const displayName = existing?.id === "qwen-image" && existing.displayName === "Qwen Image 2512 + Edit 2511"
+      ? recipe.displayName
+      : existing?.displayName ?? recipe.displayName;
+    store.upsertRecipe({ ...recipe, displayName });
   }
 
   const recipes = store.listRecipes();

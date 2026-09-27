@@ -111,7 +111,11 @@ describe("Fitz host media jobs", () => {
       await assignRoute(runtime, "image", "h3-img");
       const originalResponse = await runtime.app.inject({
         method: "POST", url: "/api/v1/media/jobs",
-        payload: { routeId: "image", modality: "image", params: { prompt: "a dog swimming" } },
+        payload: {
+          routeId: "image",
+          modality: "image",
+          params: { prompt: "a dog swimming", negativePrompt: "source-only", size: "512x384", seed: 12, sampler: "source-only", steps: 40, guidance: 9 },
+        },
       });
       const original = await waitForJobStatus(runtime, originalResponse.json().data.id, "completed");
       const originalArtifact = runtime.store.getArtifact(original.artifactId);
@@ -129,8 +133,10 @@ describe("Fitz host media jobs", () => {
       expect(editResponse.json().data.sourceJobId).toBe(original.id);
       expect(editResponse.json().data.execution.recipeId).toBe("h3-img");
       expect(editResponse.json().data.params).toEqual({
-        operation: "edit", prompt: "change the dog to a cat", refs: [{ artifactId: original.artifactId, modality: "image" }],
+        operation: "edit", prompt: "change the dog to a cat", size: "1x1",
+        refs: [{ artifactId: original.artifactId, modality: "image", role: "source" }],
       });
+      expect(editResponse.json().data.resolution).toEqual({ mode: "source", effectiveSize: "1x1" });
       const edited = await waitForJobStatus(runtime, editResponse.json().data.id, "completed");
       const artifact = runtime.store.getArtifact(edited.artifactId);
       expect(artifact?.metadata).toMatchObject({
@@ -147,6 +153,31 @@ describe("Fitz host media jobs", () => {
       expect(lineageResponse.json().data.map((job: { id: string }) => job.id)).toEqual([original.id, edited.id]);
       const recentWithLineage = await runtime.app.inject({ method: "GET", url: "/api/v1/media/jobs?limit=1&includeLineage=true" });
       expect(recentWithLineage.json().data.map((job: { id: string }) => job.id)).toEqual([edited.id, original.id]);
+    } finally {
+      await runtime.app.close();
+    }
+  });
+
+  it("rejects an edit when the selected recipe advertises generation only", async () => {
+    const runtime = createHost({ adapters: [new FakeEngineAdapter(), new FakeMediaEngineAdapter()] });
+    try {
+      const recipe = mediaRecipe("generate-only-img", ["image"]);
+      recipe.capabilities.modalities!.operations = ["generate"];
+      const registered = await runtime.app.inject({ method: "PUT", url: "/api/v1/management/recipes/generate-only-img", payload: recipe });
+      expect(registered.statusCode, registered.body).toBe(200);
+      await assignRoute(runtime, "image", "generate-only-img");
+      const originalResponse = await runtime.app.inject({
+        method: "POST", url: "/api/v1/media/jobs",
+        payload: { routeId: "image", modality: "image", params: { prompt: "a dog" } },
+      });
+      const original = await waitForJobStatus(runtime, originalResponse.json().data.id, "completed");
+
+      const editResponse = await runtime.app.inject({
+        method: "POST", url: `/api/v1/media/jobs/${original.id}/edits`,
+        payload: { prompt: "make the dog a cat" },
+      });
+      expect(editResponse.statusCode, editResponse.body).toBe(400);
+      expect(editResponse.json().error.message).toContain("does not support the edit media operation");
     } finally {
       await runtime.app.close();
     }
@@ -177,7 +208,7 @@ describe("Fitz host media jobs", () => {
       expect(response.json().data).toMatchObject({
         sourceJobId: original.id, routeId: "video", modality: "video",
         execution: { recipeId: "h3-video" },
-        params: { operation: "animate", prompt: "slow camera orbit", size: "768x768", refs: [{ artifactId: original.artifactId }] },
+        params: { operation: "animate", prompt: "slow camera orbit", size: "768x768", refs: [{ artifactId: original.artifactId, modality: "image", role: "source" }] },
       });
       const animated = await waitForJobStatus(runtime, response.json().data.id, "completed");
       expect(runtime.store.getArtifact(animated.artifactId)?.metadata).toMatchObject({
@@ -398,6 +429,38 @@ describe("Fitz host media jobs", () => {
     }
   });
 
+  it("keeps portrait geometry when normalizing an explicit image canvas", async () => {
+    const mediaFake = new FakeMediaEngineAdapter();
+    const runtime = createHost({ adapters: [new FakeEngineAdapter(), mediaFake] });
+    try {
+      const recipe = mediaRecipe("qwen-image", ["image"]);
+      recipe.capabilities.modalities!.limits = { maxResolution: "2048x2048" };
+      recipe.configuration = { sizeGrid: 32 };
+      const registered = await runtime.app.inject({ method: "PUT", url: "/api/v1/management/recipes/qwen-image", payload: recipe });
+      expect(registered.statusCode, registered.body).toBe(200);
+      await assignRoute(runtime, "image", "qwen-image");
+
+      const submitted = await runtime.app.inject({
+        method: "POST", url: "/api/v1/media/jobs",
+        payload: { routeId: "image", modality: "image", params: { prompt: "portrait", size: "1500x2000" } },
+      });
+      expect(submitted.statusCode, submitted.body).toBe(202);
+      expect(submitted.json().data).toEqual(expect.objectContaining({
+        params: expect.objectContaining({ size: "1504x2016" }),
+        resolution: { mode: "explicit", requestedSize: "1500x2000", effectiveSize: "1504x2016" },
+      }));
+
+      const completed = await waitForJobStatus(runtime, submitted.json().data.id, "completed");
+      expect(completed.resolution).toEqual({
+        mode: "explicit", requestedSize: "1500x2000", effectiveSize: "1504x2016", actual: { width: 1, height: 1 },
+      });
+      expect(runtime.store.getArtifact(completed.artifactId)?.metadata).toMatchObject({ width: 1, height: 1 });
+      expect(mediaFake.submitted.at(-1)?.params.size).toBe("1504x2016");
+    } finally {
+      await runtime.app.close();
+    }
+  });
+
   it("admits typed Ref2VA artifacts and materializes every modality for the engine", async () => {
     const mediaFake = new FakeMediaEngineAdapter();
     const runtime = createHost({ adapters: [new FakeEngineAdapter(), mediaFake] });
@@ -420,7 +483,7 @@ describe("Fitz host media jobs", () => {
         { name: "motion.mp4", mimeType: "video/mp4", bytes: Buffer.from("video"), modality: "video" },
         { name: "voice.wav", mimeType: "audio/wav", bytes: Buffer.from("audio"), modality: "audio" },
       ] as const;
-      const refs: Array<{ artifactId: string; modality: MediaModality }> = [];
+      const refs: Array<{ artifactId: string; modality: MediaModality; role: "context" }> = [];
       for (const fixture of fixtures) {
         const uploaded = await runtime.app.inject({
           method: "POST",
@@ -428,7 +491,7 @@ describe("Fitz host media jobs", () => {
           payload: { name: fixture.name, mimeType: fixture.mimeType, contentBase64: fixture.bytes.toString("base64") },
         });
         expect(uploaded.statusCode, uploaded.body).toBe(201);
-        refs.push({ artifactId: uploaded.json().data.id as string, modality: fixture.modality });
+        refs.push({ artifactId: uploaded.json().data.id as string, modality: fixture.modality, role: "context" });
       }
 
       const submitted = await runtime.app.inject({
@@ -619,10 +682,9 @@ describe("Fitz host media jobs", () => {
       hostRoot: "C:\\Users\\tester\\.llm\\runtimes\\inference-linux",
       guestRoot: "/opt/fitz/llm",
       engineRoot: "/opt/fitz/llm/engines",
-      environmentRoot: "/opt/fitz/llm/environments",
       logRoot: "/opt/fitz/llm/logs",
       modelRoot: "/opt/fitz/llm/models/ninfer",
-      executable: "/opt/fitz/llm/environments/ninfer/bin/ninfer-serve",
+      executable: "/opt/fitz/llm/engines/ninfer/build/apps/ninfer-serve",
     });
 
     const image = store.listRoutes().find((route) => route.id === "image");

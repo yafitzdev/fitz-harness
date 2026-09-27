@@ -75,7 +75,7 @@ export class VllmModelReconciler {
     mkdirSync(this.#registrationRoot, { recursive: true });
     const registrations = this.#readRegistrations();
     if (registrations.size === 0) return this.#removeAll(routes);
-    const executable = `${this.#layout.environmentRoot}/vllm/bin/vllm`;
+    const executable = `${this.#layout.engineRoot}/vllm/.venv/bin/vllm`;
     const engineAvailable = this.#runtimePathExists(executable, "executable");
     const runnable = new Map<string, VllmModelRegistration>();
     if (engineAvailable) {
