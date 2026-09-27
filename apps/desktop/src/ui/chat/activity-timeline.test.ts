@@ -194,6 +194,28 @@ describe("ActivityTimeline", () => {
     timeline.finishWork();
   });
 
+  it("orders startup at hierarchy 0 before restored reasoning and tools", () => {
+    const { messages, timeline } = setup();
+    const reasoning = timeline.appendReasoning(false, "2026-08-03T08:00:00.000Z");
+    const tool = timeline.appendTool("read", { path: "README.md" }, "tool-1", false, "2026-08-03T08:00:01.000Z");
+    const laterReasoning = timeline.appendReasoning(false, "2026-08-03T08:00:02.000Z");
+
+    const startup = timeline.appendRun("Reconnecting");
+    const details = messages.querySelector<HTMLElement>(".work-summary-details")!;
+
+    expect([...details.children]).toEqual([
+      startup,
+      reasoning,
+      tool.closest(".activity-burst"),
+      laterReasoning,
+    ]);
+    expect(startup.dataset.activityHierarchy).toBe("0");
+    expect(reasoning.dataset.activityHierarchy).toBe("1.1");
+    expect(tool.dataset.activityHierarchy).toBe("1.2");
+    expect(tool.closest<HTMLElement>(".activity-burst")?.dataset.activityHierarchy).toBe("1.2");
+    expect(laterReasoning.dataset.activityHierarchy).toBe("1.3");
+  });
+
   it("ends the previous tool burst when a reasoning segment starts", () => {
     const { messages, timeline } = setup();
     timeline.appendTool("bash", { command: "pnpm test" }, "tool-1", true, "2026-08-03T08:00:00.000Z");

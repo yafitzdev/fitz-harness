@@ -9,7 +9,8 @@ import { activityKind, burstIconPath, describeTool, iconPathFor, projectRelative
 import { scrollToLatestIfFollowing } from "./conversation-scroll.js";
 
 type Json = Record<string, any>;
-type WorkSummary = { root: HTMLElement; toggle: HTMLButtonElement; label: HTMLElement; details: HTMLElement; startedAt: number; lastAt: number; status: string; timer: ReturnType<typeof setInterval> };
+type ActivityHierarchy = { level: 0 | 1; ordinal: number };
+type WorkSummary = { root: HTMLElement; toggle: HTMLButtonElement; label: HTMLElement; details: HTMLElement; startedAt: number; lastAt: number; status: string; timer: ReturnType<typeof setInterval>; nextActivityOrdinal: number };
 type ActivityBurst = {
   root: HTMLElement;
   toggle: HTMLButtonElement;
@@ -139,6 +140,8 @@ export class ActivityTimeline {
 
   appendTool(toolName: string, input: unknown, toolCallId: string, running: boolean, createdAt?: string): HTMLElement {
     this.#removeLanding();
+    const work = this.#ensureWork(createdAt);
+    const hierarchy = this.#nextActivityHierarchy(work);
     const row = document.createElement("div");
     row.className = `message agent-activity${running ? " running" : ""}`;
     row.dataset.toolCallId = toolCallId;
@@ -186,7 +189,8 @@ export class ActivityTimeline {
       summary.setAttribute("aria-expanded", String(open));
     });
     row.append(summary, details);
-    const burst = this.#ensureBurst(createdAt);
+    this.#setActivityHierarchy(row, hierarchy);
+    const burst = this.#ensureBurst(createdAt, hierarchy);
     this.#touchWork(createdAt);
     const kind = activityKind(toolName);
     if (kind === "edit") burst.edits += 1;
@@ -285,7 +289,7 @@ export class ActivityTimeline {
     const startup = new StartupTimeline(value);
     this.#startups.set(value, startup);
     startup.label(text);
-    this.appendWork(value);
+    this.appendWork(value, undefined, { level: 0, ordinal: 0 });
     this.#setWorkStatus("Preparing response");
     return value;
   }
@@ -302,10 +306,12 @@ export class ActivityTimeline {
     if (status === "completed") this.#setWorkStatus("Working");
   }
 
-  appendWork(node: HTMLElement, createdAt?: string): void {
+  appendWork(node: HTMLElement, createdAt?: string, hierarchy?: ActivityHierarchy): void {
     const work = this.#ensureWork(createdAt);
     this.#touchWork(createdAt);
-    work.details.append(node);
+    const position = hierarchy ?? this.#nextActivityHierarchy(work);
+    this.#setActivityHierarchy(node, position);
+    this.#insertActivity(work, node, position);
     this.#scroll();
   }
 
@@ -357,12 +363,12 @@ export class ActivityTimeline {
     const timestamp = this.#timestamp(createdAt);
     const timer = setInterval(() => this.#renderWorkStatus(), 1_000);
     if (typeof timer === "object" && "unref" in timer && typeof timer.unref === "function") timer.unref();
-    this.#work = { root, toggle, label, details, startedAt: timestamp, lastAt: timestamp, status: "Working", timer };
+    this.#work = { root, toggle, label, details, startedAt: timestamp, lastAt: timestamp, status: "Working", timer, nextActivityOrdinal: 0 };
     this.#renderWorkStatus();
     return this.#work;
   }
 
-  #ensureBurst(createdAt?: string): ActivityBurst {
+  #ensureBurst(createdAt: string | undefined, hierarchy: ActivityHierarchy): ActivityBurst {
     if (this.#burst) return this.#burst;
     const work = this.#ensureWork(createdAt);
     const root = document.createElement("section");
@@ -391,9 +397,34 @@ export class ActivityTimeline {
       toggle.setAttribute("aria-expanded", String(open));
     });
     root.append(toggle, details);
-    work.details.append(root);
+    this.#setActivityHierarchy(root, hierarchy);
+    this.#insertActivity(work, root, hierarchy);
     this.#burst = { root, toggle, icon, label, details, commands: 0, edits: 0, running: 0, tools: {} };
     return this.#burst;
+  }
+
+  #nextActivityHierarchy(work: WorkSummary): ActivityHierarchy {
+    work.nextActivityOrdinal += 1;
+    return { level: 1, ordinal: work.nextActivityOrdinal };
+  }
+
+  #setActivityHierarchy(node: HTMLElement, hierarchy: ActivityHierarchy): void {
+    node.dataset.activityHierarchy = hierarchy.level === 0 ? "0" : `1.${hierarchy.ordinal}`;
+    node.dataset.activityLevel = String(hierarchy.level);
+    node.dataset.activityOrdinal = String(hierarchy.ordinal);
+  }
+
+  /** Inserts by semantic hierarchy rather than arrival time. A startup card can
+   * therefore be created after transcript replay and still remain the first
+   * item in its reasoning stream. Equal positions retain insertion order. */
+  #insertActivity(work: WorkSummary, node: HTMLElement, hierarchy: ActivityHierarchy): void {
+    const successor = [...work.details.children].find((candidate) => {
+      if (!(candidate instanceof HTMLElement)) return false;
+      const level = Number(candidate.dataset.activityLevel);
+      const ordinal = Number(candidate.dataset.activityOrdinal);
+      return level > hierarchy.level || (level === hierarchy.level && ordinal > hierarchy.ordinal);
+    });
+    work.details.insertBefore(node, successor ?? null);
   }
 
   #touchWork(createdAt?: string): void {
