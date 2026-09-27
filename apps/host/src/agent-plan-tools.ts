@@ -99,6 +99,7 @@ export function createAgentPlanTool(options: AgentPlanToolsOptions, context: { r
 export function planPromptInstruction(): string {
   return [
     "If the request can be answered directly without tools, answer normally. Before other tool work, create the durable prerequisite plan with agent_plan action=set.",
+    "The durable plan replaces narrated planning: do not restate it in reasoning, announce each tool call, or update unchanged items.",
     "Keep critical-path work with the main agent and mark only independent, bounded tasks as worker_eligible. Do not add a summary, orientation, or final synthesis as a plan item.",
     "Update main-owned items as work advances, continue independent parent work after delegation, and use status only after ready parent work is exhausted.",
     "Completing the last required item automatically opens the final-answer phase; then provide the standalone final answer. Failed worker items return to the main agent.",

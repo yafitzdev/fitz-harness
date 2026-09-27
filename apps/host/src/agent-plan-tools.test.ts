@@ -25,6 +25,7 @@ describe("durable agent plans", () => {
     const store = harness();
     const direct = createAgentRunPlanPolicy(store, "parent");
     expect(planPromptInstruction()).toContain("answered directly without tools");
+    expect(planPromptInstruction()).toContain("replaces narrated planning");
     expect(direct.required?.()).toBe(false);
     expect(direct.completionIssue()).toBeUndefined();
     expect(direct.admissionReason({ toolCallId: "read", toolName: "read", input: { path: "README.md" } })).toContain("plan");
