@@ -23,7 +23,7 @@ import { SharedHostGateway, TailscaleFunnelManager } from "@fitz/connectivity";
 import { FitzConfigService } from "@fitz/config";
 import { assertExternalInferenceRegistry, migrateLegacyDataRoot, resolveRuntimePaths } from "./runtime-paths.js";
 import { NInferRuntimeManager } from "./ninfer-runtime.js";
-import { NINFER_MODEL_PROFILES, ninferProfileFileNames } from "./ninfer-model-profiles.js";
+import { NINFER_MODEL_PROFILES, ninferProfileDiscoveryFileNames } from "./ninfer-model-profiles.js";
 import { managedLinuxRuntimeLayout, managedLinuxRuntimeMap, terminateManagedLinuxRuntime } from "./managed-linux-runtime.js";
 import { AgentSafetyService } from "./agent-safety/index.js";
 import { localComfyUIPaths, localComfyUIRecipeIds, localH3ReferenceModelInstalled, reconcileLocalComfyUIConfiguration } from "./comfyui-reconcile.js";
@@ -316,10 +316,9 @@ function ninferOptions() {
 }
 
 function installedNInferModelFiles(): Set<string> {
-  const root = join(runtimePaths.modelRoot, "ninfer");
   return new Set(NINFER_MODEL_PROFILES
-    .flatMap(ninferProfileFileNames)
-    .filter((fileName) => existsSync(join(root, fileName))));
+    .flatMap((profile) => ninferProfileDiscoveryFileNames(profile)
+      .filter((fileName) => existsSync(join(runtimePaths.modelRoot, profile.engineId, fileName)))));
 }
 
 function installedLocalComfyUIPlaybook() {

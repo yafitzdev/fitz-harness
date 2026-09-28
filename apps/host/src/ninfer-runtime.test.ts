@@ -44,6 +44,44 @@ describe("managed NInfer runtime", () => {
     await expect(runtime.status()).resolves.toMatchObject({ state: "ready", stage: "ready", progress: 100 });
   });
 
+  it("recognizes an ext-only Flash Next installation as ready", async () => {
+    const current = "qwen3_8_flash_next_nvfp4.ninfer";
+    const extExecutable = "/llm/engines/ninfer-ext/build/apps/ninfer-serve";
+    const artifactBytes = new Map([
+      [current, 32_000_000_000],
+      [`${current}.part-0001`, 32_000_000_000],
+      [`${current}.part-0002`, 32_000_000_000],
+      [`${current}.part-0003`, 30_857_912_580],
+    ]);
+    const run = vi.fn(async (_file: string, args: string[]) => {
+      if (args.includes("--list")) return { stdout: "wsl-inference\0\r\0\n\0", stderr: "" };
+      if (args.includes("stat")) {
+        if (!args.at(-1)?.startsWith("/llm/models/ninfer-ext/")) throw new Error("wrong engine directory");
+        const fileName = args.at(-1)?.split("/").at(-1) ?? "";
+        const bytes = artifactBytes.get(fileName);
+        if (bytes !== undefined) return { stdout: `${bytes}\n`, stderr: "" };
+        throw new Error("missing");
+      }
+      if (args.includes("test")) {
+        if (args.at(-1) === extExecutable || args.at(-1)?.endsWith("libcudart.so.13")) return { stdout: "", stderr: "" };
+        throw new Error("missing");
+      }
+      throw new Error("unexpected command");
+    });
+    const runtime = new NInferRuntimeManager({ paths: resolveRuntimePaths({ FITZ_LLM_ROOT: "D:\\registry" }), platform: "win32", run });
+
+    const status = await runtime.status();
+
+    expect(status).toMatchObject({ state: "ready" });
+    expect(status.models).toContainEqual(expect.objectContaining({
+      id: "qwen3.8-flash-next-nvfp4",
+      fileName: current,
+      runtimePresent: true,
+      runtimeBytes: 126_857_912_580,
+    }));
+    expect(run).not.toHaveBeenCalledWith("wsl.exe", expect.arrayContaining([runtime.layout.executable]), expect.anything());
+  });
+
   it("reports the official Qwen 3.6 artifact as the installed model", async () => {
     const current = "qwen3_6_35b_a3b.ninfer";
     const run = vi.fn(async (_file: string, args: string[]) => {
@@ -107,6 +145,16 @@ describe("managed NInfer runtime", () => {
       },
       bytes: 21_492_695_040,
       sha256: "abc123",
+    });
+  });
+
+  it("registers Flash Next under its own engine and payload directory", () => {
+    const runtime = new NInferRuntimeManager({ paths: resolveRuntimePaths({ FITZ_LLM_ROOT: "D:\\registry" }), platform: "win32", run: vi.fn() });
+    expect(createNInferModelRegistration({
+      id: "qwen3.8-flash-next-nvfp4", fileName: "qwen3_8_flash_next_nvfp4.ninfer", bytes: 126_857_912_580, sha256: "test",
+    }, runtime.layout)).toMatchObject({
+      engine: "ninfer-ext", format: "ninfer",
+      payload: { path: "/llm/models/ninfer-ext/qwen3_8_flash_next_nvfp4.ninfer" },
     });
   });
 

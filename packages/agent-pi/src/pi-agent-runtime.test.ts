@@ -19,6 +19,17 @@ function testTool(name: string): ToolDefinition {
 }
 
 describe("PiAgentRuntime", () => {
+  it("reserves output and tool growth before the 131K main-agent ceiling", async () => {
+    const runtime = new PiAgentRuntime({
+      contextWindow: 131_072,
+      createSession: async (options) => {
+        expect(options.maxTokens).toBe(10_240);
+        expect(options.compaction).toEqual({ reserveTokens: 18_432, keepRecentTokens: 20_000 });
+        return { subscribe: (listener) => { listener({ type: "message_update", assistantMessageEvent: { type: "text_delta", delta: "ok" } }); return () => undefined; }, prompt: async () => undefined, abort: async () => undefined, dispose: () => undefined };
+      },
+    });
+    for await (const _event of runtime.run({ model: "default", maxTokens: 10_240, messages: [{ role: "user", content: "test" }] })) { /* consume */ }
+  });
   it("passes Fitz runtime locations to the session factory", async () => {
     const runtime = new PiAgentRuntime({
       cwd: "C:/projects/example",
@@ -1364,7 +1375,7 @@ describe("PiAgentRuntime", () => {
     expect(events).toEqual([]);
   });
 
-  it("reserves compaction headroom for delegated workers", async () => {
+  it.each([false, true])("reserves compaction headroom in small windows (delegated: %s)", async (delegated) => {
     const runtime = new PiAgentRuntime({
       contextWindow: 32_768,
       createSession: async (options) => {
@@ -1380,7 +1391,7 @@ describe("PiAgentRuntime", () => {
     for await (const _event of runtime.run({
       model: "subagent",
       maxTokens: 4_096,
-      delegation: { role: role(24), parentRunId: "parent" },
+      ...(delegated ? { delegation: { role: role(24), parentRunId: "parent" } } : {}),
       messages: [{ role: "user", content: "research" }],
     })) { /* consume */ }
   });

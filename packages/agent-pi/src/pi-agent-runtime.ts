@@ -270,6 +270,15 @@ export class PiAgentRuntime implements AgentRuntime {
     const cancel = () => { controller.abort(); void session?.abort(); }; if (signal) { if (signal.aborted) cancel(); else signal.addEventListener("abort", cancel, { once: true }); }
     const cwd = typeof this.#cwd === "function" ? this.#cwd(request) : this.#cwd;
     const contextWindow = typeof this.#contextWindow === "function" ? this.#contextWindow(request, options) : this.#contextWindow;
+    const maxTokens = Math.min(request.maxTokens ?? 16_384, Math.floor(contextWindow / 2));
+    const compaction = request.delegation || contextWindow <= 32_768
+      ? delegatedCompaction(contextWindow, maxTokens)
+      : contextWindow <= 131_072 ? {
+        // Reserve output plus tool/schema growth, rather than letting the
+        // global 8K default exceed even a 10K requested output allowance.
+        reserveTokens: Math.min(Math.floor(contextWindow / 2), Math.max(16_384, maxTokens + 8_192)),
+        keepRecentTokens: Math.min(20_000, Math.floor(contextWindow / 4)),
+      } : undefined;
     const thinkingLevel = typeof this.#thinkingLevel === "function" ? this.#thinkingLevel(request, options) : this.#thinkingLevel;
     const thinkingFormat = typeof this.#thinkingFormat === "function" ? this.#thinkingFormat(request, options) : this.#thinkingFormat;
     const reasoningControls = typeof this.#reasoningControls === "function" ? this.#reasoningControls(request, options) : this.#reasoningControls;
@@ -295,7 +304,7 @@ export class PiAgentRuntime implements AgentRuntime {
         baseUrl: this.#baseUrl,
         apiKey: this.#apiKey,
         contextWindow,
-        maxTokens: request.maxTokens ?? 16_384,
+        maxTokens,
         input,
         agentDir: this.#agentDir,
         llmRoot: this.#llmRoot,
@@ -305,7 +314,7 @@ export class PiAgentRuntime implements AgentRuntime {
         ...(supportsStrictMode !== undefined ? { supportsStrictMode } : {}),
         maxToolResultChars: request.delegation ? 8_000 : 12_000,
         ...(this.#spillToolResult ? { spillResult: (spill) => this.#spillToolResult!({ ...spill, ...(options?.runId ? { runId: options.runId } : {}), ...(request.sessionId ? { sessionId: request.sessionId } : {}) }) } : {}),
-        ...(request.delegation ? { compaction: delegatedCompaction(contextWindow, request.maxTokens ?? 16_384) } : {}),
+        ...(compaction ? { compaction } : {}),
         approveTool: (toolCall) => {
           const admissionReason = runPlan?.admissionReason(toolCall) ?? delegation.admissionReason(toolCall) ?? workTools.admissionReason(toolCall);
           if (admissionReason) return Promise.resolve({ allowed: false, reason: admissionReason });

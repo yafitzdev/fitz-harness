@@ -17,6 +17,31 @@ const runtime = {
 };
 
 describe("reconcileNInferConfiguration", () => {
+  it("migrates Flash Next ownership while preserving its selected route and display name", () => {
+    const store = SqliteStore.memory();
+    try {
+      const current = createNInferPlaybook(runtime).recipes.find((recipe) => recipe.modelId === "qwen3.8-flash-next")!;
+      store.upsertRecipe({ ...current, contextTokens: 262_144, playbookId: "ninfer", displayName: "My Flash Next", configuration: {
+        ...current.configuration, maxContext: 32_768, artifact: `${runtime.modelRoot}/qwen3_8_flash_next_nvfp4.ninfer`,
+      } });
+      store.upsertRoute({ id: "default", displayName: "Local", recipeId: current.id, enabled: true, isDefault: true });
+      reconcileNInferConfiguration(store, runtime);
+      expect(store.listRecipes().find((recipe) => recipe.id === current.id)).toMatchObject({
+        playbookId: "ninfer-ext", adapter: "ninfer", displayName: "My Flash Next",
+        contextTokens: 131_072,
+        capabilities: { maxConcurrentGenerations: 1 },
+        configuration: {
+          artifact: `${runtime.guestRoot}/models/ninfer-ext/qwen3_8_flash_next_nvfp4.ninfer`,
+          maxContext: 131_072, maxConcurrency: 1, speculativeMode: "none",
+          extraArgs: ["--ngram-residency", "stream", "--host-cache-mib", "5120", "--expert-cache", "auto"],
+        },
+      });
+      expect(store.getEngine("ninfer-ext")).toMatchObject({ folderName: "ninfer-ext", launchCommand: `${runtime.engineRoot}/ninfer-ext/build/apps/ninfer-serve` });
+      expect(store.getEngine("ninfer")).toMatchObject({ folderName: "ninfer", launchCommand: runtime.executable });
+      expect(store.listRoutes().find((route) => route.id === "default")?.recipeId).toBe(current.id);
+    } finally { store.close(); }
+  });
+
   it("registers an artifact downloaded after startup in both SQLite and the live resolver", () => {
     const store = SqliteStore.memory();
     try {
@@ -169,7 +194,7 @@ describe("reconcileNInferConfiguration", () => {
 
       const recipe = store.listRecipes().find((candidate) => candidate.id === QWEN38_GROUPWISE_RECIPE_ID);
       expect(recipe).toMatchObject({
-        contextTokens: 262_144,
+        contextTokens: 131_072,
         capabilities: { maxConcurrentGenerations: 1 },
         configuration: {
           maxContext: 131_072,

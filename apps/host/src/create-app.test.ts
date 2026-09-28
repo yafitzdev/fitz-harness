@@ -702,7 +702,11 @@ describe("Fitz host", () => {
     } finally { await runtime.app.close(); }
   });
 
-  it("ignores legacy recipe topology and applies the global local-agent policy", async () => {
+  it.each([
+    { maxContext: 1, expectedContext: 131_072 },
+    { maxContext: 65_536, expectedContext: 65_536 },
+    { maxContext: 32_768, expectedContext: 32_768 },
+  ])("preserves NInfer concurrency and normalizes context $maxContext to $expectedContext", async ({ maxContext, expectedContext }) => {
     const runtime = createHost();
     try {
       const response = await runtime.app.inject({
@@ -716,14 +720,15 @@ describe("Fitz host", () => {
           contextTokens: 262_144,
           capabilities: { chatCompletions: true, streaming: true, toolCalls: true, responseFormat: false, minP: false, maxConcurrentGenerations: 3 },
           lifecycle: { loadPolicy: "onDemand", evictionPolicy: "never", idleTtlSeconds: 0, minimumResidencySeconds: 0 },
-          configuration: { executable: "ninfer-serve", artifact: "qwen.ninfer", maxContext: 1, maxConcurrency: 3 },
+          configuration: { executable: "ninfer-serve", artifact: "qwen.ninfer", maxContext, maxConcurrency: 2 },
           agentTopology: { sharedContextTokens: 272_320, workers: { count: 2, contextTokens: 64_000 } },
         },
       });
       expect(response.statusCode, response.body).toBe(200);
       expect(response.json().data).toMatchObject({
-        contextTokens: 262_144,
-        configuration: { maxContext: 131_072 },
+        contextTokens: expectedContext,
+        capabilities: { maxConcurrentGenerations: 2 },
+        configuration: { maxContext: expectedContext, maxConcurrency: 2 },
       });
       expect(response.json().data).not.toHaveProperty("agentTopology");
 

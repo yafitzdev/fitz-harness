@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { readNInferConfiguration, validateNInferConfiguration } from "@fitz/adapter-ninfer";
+import { NInferEngineAdapter, readNInferConfiguration, validateNInferConfiguration } from "@fitz/adapter-ninfer";
 import { createNInferPlaybook, NINFER_PLAYBOOK_ID } from "./ninfer-playbook.js";
 
 describe("production NiNfer playbook", () => {
@@ -18,14 +18,14 @@ describe("production NiNfer playbook", () => {
     const playbook = createNInferPlaybook(runtime);
 
     expect(playbook).toMatchObject({ id: "ninfer", displayName: "ninfer" });
-    expect(new Set(playbook.recipes.map((recipe) => recipe.playbookId))).toEqual(new Set([NINFER_PLAYBOOK_ID]));
-    expect(playbook.recipes).toHaveLength(3);
+    expect(new Set(playbook.recipes.map((recipe) => recipe.playbookId))).toEqual(new Set([NINFER_PLAYBOOK_ID, "ninfer-ext"]));
+    expect(playbook.recipes).toHaveLength(4);
     expect(playbook.recipes.every((recipe) => validateNInferConfiguration(recipe).length === 0)).toBe(true);
     expect(playbook.recipes.every((recipe) => recipe.lifecycle.evictionPolicy === "never" && recipe.lifecycle.idleTtlSeconds === 0)).toBe(true);
-    expect(playbook.recipes.map((recipe) => recipe.capabilities.maxConcurrentGenerations)).toEqual([1, 3, 3]);
+    expect(playbook.recipes.map((recipe) => recipe.capabilities.maxConcurrentGenerations)).toEqual([1, 3, 3, 1]);
     expect(playbook.recipes.every((recipe) => readNInferConfiguration(recipe).thinking)).toBe(true);
-    expect(playbook.recipes.map((recipe) => readNInferConfiguration(recipe).draftTokens)).toEqual([4, 4, 4]);
-    expect(playbook.recipes.map((recipe) => readNInferConfiguration(recipe).kvCapacity)).toEqual(["auto", 131_072, "auto"]);
+    expect(playbook.recipes.map((recipe) => readNInferConfiguration(recipe).draftTokens)).toEqual([4, 4, 4, 0]);
+    expect(playbook.recipes.map((recipe) => readNInferConfiguration(recipe).kvCapacity)).toEqual(["auto", 131_072, "auto", "auto"]);
     expect(playbook.routes).toEqual([expect.objectContaining({ id: "default", recipeId: playbook.recipes[0]!.id, isDefault: true })]);
   });
 
@@ -35,7 +35,7 @@ describe("production NiNfer playbook", () => {
     expect(playbook.recipes.every((recipe) => recipe.configuration.runtimeDistribution === undefined)).toBe(true);
     expect(playbook.recipes[0]).toMatchObject({
       modelId: "qwen3.8-27b",
-      contextTokens: 262_144,
+      contextTokens: 131_072,
       capabilities: {
         maxConcurrentGenerations: 1,
         modalities: { input: ["text", "image"], output: [] },
@@ -68,7 +68,64 @@ describe("production NiNfer playbook", () => {
       engineRef: "llm://engines/ninfer",
       modelRef: "llm://models/qwen3.6-35b-a3b",
     });
+    expect(playbook.recipes[3]).toMatchObject({
+      playbookId: "ninfer-ext",
+      modelId: "qwen3.8-flash-next",
+      contextTokens: 131_072,
+      capabilities: { maxConcurrentGenerations: 1 },
+      configuration: {
+        executable: "/opt/fitz/llm/engines/ninfer-ext/build/apps/ninfer-serve",
+        artifact: "/opt/fitz/llm/models/ninfer-ext/qwen3_8_flash_next_nvfp4.ninfer",
+        requestLogJsonl: "/opt/fitz/llm/logs/ninfer-ext-requests.jsonl",
+        maxContext: 131_072,
+        kvCapacity: "auto",
+        maxConcurrency: 1,
+        kvDtype: "fp8",
+        speculativeMode: "none",
+        draftTokens: 0,
+        extraArgs: ["--ngram-residency", "stream", "--host-cache-mib", "5120", "--expert-cache", "auto"],
+        lmHeadDraft: false,
+        vision: false,
+        readinessTimeoutMs: 900_000,
+        engineRef: "llm://engines/ninfer-ext",
+        modelRef: "llm://models/qwen3.8-flash-next-nvfp4",
+      },
+    });
     expect(playbook.recipes.every((recipe) => !("agentTopology" in recipe))).toBe(true);
+  });
+
+  it("launches Flash Next with the verified single-lane SSD-streaming profile", async () => {
+    const recipe = createNInferPlaybook(runtime).recipes.find((recipe) => recipe.playbookId === "ninfer-ext")!;
+    const launch = await new NInferEngineAdapter({ validatePaths: false }).buildLaunchSpec(recipe, { host: "127.0.0.1", port: 19000 });
+    expect(launch.args).toEqual(expect.arrayContaining([
+      "--max-context", "131072", "--max-concurrency", "1", "--kv-dtype", "fp8",
+      "--ngram-residency", "stream", "--host-cache-mib", "5120", "--expert-cache", "auto",
+    ]));
+    for (const omitted of ["--spec", "--draft-tokens", "--lm-head-draft", "--no-cuda-graph", "--vision"]) {
+      expect(launch.args).not.toContain(omitted);
+    }
+  });
+
+  it("registers Flash Next only for its exact converted artifact", () => {
+    const fileName = "qwen3_8_flash_next_nvfp4.ninfer";
+    const files = new Set([
+      fileName,
+      `${fileName}.part-0001`,
+      `${fileName}.part-0002`,
+      `${fileName}.part-0003`,
+    ]);
+    const playbook = createNInferPlaybook(runtime, files);
+
+    expect(playbook.recipes).toHaveLength(1);
+    expect(playbook.recipes[0]).toMatchObject({
+      id: "qwen38-flash-next-nvfp4-mtp7-64k",
+      displayName: "Qwen 3.8 Flash Next · Qwen4 · NVFP4 · Best",
+      configuration: {
+        executable: `${runtime.engineRoot}/ninfer-ext/build/apps/ninfer-serve`,
+        artifact: `${runtime.guestRoot}/models/ninfer-ext/${fileName}`,
+      },
+    });
+    expect(createNInferPlaybook(runtime, new Set([fileName])).recipes).toEqual([]);
   });
 
   it("omits profiles whose model artifact is not installed", () => {

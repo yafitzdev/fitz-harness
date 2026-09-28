@@ -68,6 +68,41 @@ describe("NInferEngineAdapter launch contract", () => {
     expect(spec.args).not.toContain("--no-thinking");
   });
 
+  it("renders the Flash Next FP8 profile with the full MTP proposal head", async () => {
+    const recipe = buildCurrentNInferRecipe(
+      "flash-next",
+      "qwen3.8-flash-next",
+      "/models/ninfer/qwen3_8_flash_next_nvfp4.ninfer",
+      7,
+      "/engines/ninfer-ext/build/apps/ninfer-serve",
+      { maxContext: 65_536, kvCapacity: "auto", maxConcurrency: 2, kvDtype: "fp8", lmHeadDraft: false },
+    );
+    const spec = await new NInferEngineAdapter({ validatePaths: false })
+      .buildLaunchSpec(recipe, { host: "127.0.0.1", port: 19_001 });
+
+    expect(validateNInferConfiguration(recipe)).toEqual([]);
+    expect(spec.args).toEqual(expect.arrayContaining([
+      "--max-context", "65536",
+      "--kv-capacity", "auto",
+      "--max-concurrency", "2",
+      "--kv-dtype", "fp8",
+      "--spec", "mtp",
+      "--draft-tokens", "7",
+    ]));
+    expect(spec.args).not.toContain("--lm-head-draft");
+  });
+
+  it("reads modern capacity logs and measured startup phases", async () => {
+    const adapter = new NInferEngineAdapter({ fetch: async () => new Response('{}') });
+    const instance = { logs: ["stderr: loading weights 59.3% | 40.4 GiB/68.1 GiB"] } as NInferInstanceHandle;
+    expect(adapter.startupProgress(instance)).toEqual({ phase: "loading_weights", completed: 59.3, total: 100 });
+    instance.logs.push("stderr: pinning host KV | 2.95 GiB");
+    expect(adapter.startupProgress(instance)).toEqual({ phase: "pinning_host_kv", completed: 0, total: 0 });
+    instance.logs.push("stderr: capacity | KV 131,072 tokens, fp8, auto | pages 2048/2048");
+    const recipe = buildCurrentNInferRecipe("qwen", "qwen", "/model.ninfer", 0, "/ninfer", { kvCapacity: "auto" });
+    expect(await adapter.contextCapacity(instance, recipe)).toBe(131_072);
+  });
+
   it("reports the KV capacity selected by the loaded engine", async () => {
     const recipe = buildCurrentNInferRecipe(
       "qwen38-vision",

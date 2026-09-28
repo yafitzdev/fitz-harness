@@ -4,17 +4,33 @@ import { LOCAL_MAIN_CONTEXT_TOKENS, LOCAL_MAX_CONCURRENT_AGENTS, type Recipe } f
 // Qwen profile inside a 32 GB card while honoring Fitz's configured VRAM reserve.
 const LLAMA_CPP_NATIVE_MTP_BF16_CONTEXT_TOKENS = 98_304;
 
-/** Host-wide local inference capacity. The scheduler has three GPU lanes, so
- * every tool-capable local chat engine exposes one main agent plus two workers. */
+/** Host-wide local inference capacity. The scheduler has three GPU lanes, but
+ * an engine-specific hard limit may cap a recipe below that ceiling. */
 export function withLocalAgentCapacity(recipe: Recipe): Recipe {
   if (!recipe.capabilities.chatCompletions || !recipe.capabilities.toolCalls) return recipe;
+  if (recipe.adapter === "ninfer") {
+    const configuredConcurrency = recipe.configuration.maxConcurrency;
+    const maxConcurrentGenerations = Number.isInteger(configuredConcurrency)
+      ? configuredConcurrency as number
+      : recipe.capabilities.maxConcurrentGenerations;
+    const contextTokens = Math.min(LOCAL_MAIN_CONTEXT_TOKENS, recipe.contextTokens,
+      Number.isInteger(recipe.configuration.maxContext) && Number(recipe.configuration.maxContext) >= 2048
+        ? Number(recipe.configuration.maxContext) : LOCAL_MAIN_CONTEXT_TOKENS);
+    return {
+      ...recipe,
+      contextTokens,
+      capabilities: { ...recipe.capabilities, maxConcurrentGenerations },
+      configuration: {
+        ...recipe.configuration,
+        maxContext: contextTokens,
+        maxConcurrency: maxConcurrentGenerations,
+      },
+    };
+  }
   const normalized = {
     ...recipe,
     capabilities: { ...recipe.capabilities, maxConcurrentGenerations: LOCAL_MAX_CONCURRENT_AGENTS },
   };
-  if (normalized.adapter === "ninfer") {
-    return { ...normalized, configuration: { ...normalized.configuration, maxContext: Math.min(LOCAL_MAIN_CONTEXT_TOKENS, normalized.contextTokens) } };
-  }
   if (normalized.adapter !== "openai-managed" || !Array.isArray(normalized.configuration.args)) return normalized;
   const args = normalized.configuration.args.filter((argument): argument is string => typeof argument === "string");
   if (normalized.playbookId === "llama.cpp") {

@@ -8,7 +8,7 @@ export interface NInferRecipeConfiguration {
   maxConcurrency: number;
   maxPendingRequests: number;
   pendingTimeoutMs: number;
-  kvDtype: "int8" | "bf16" | "fp16";
+  kvDtype: "int8" | "bf16" | "fp16" | "fp8";
   speculativeMode: "mtp" | "none";
   draftTokens: number;
   lmHeadDraft: boolean;
@@ -32,7 +32,7 @@ export function readNInferConfiguration(recipe: Recipe): NInferRecipeConfigurati
   const maxConcurrency = integerValue(value.maxConcurrency ?? recipe.capabilities.maxConcurrentGenerations, "maxConcurrency");
   const maxPendingRequests = integerValue(value.maxPendingRequests ?? 16, "maxPendingRequests");
   const pendingTimeoutMs = integerValue(value.pendingTimeoutMs ?? 30_000, "pendingTimeoutMs");
-  const kvDtype = enumValue(value.kvDtype ?? "int8", ["int8", "bf16", "fp16"], "kvDtype");
+  const kvDtype = enumValue(value.kvDtype ?? "int8", ["int8", "bf16", "fp16", "fp8"], "kvDtype");
   const speculativeMode = enumValue(
     value.speculativeMode ?? "mtp",
     ["mtp", "none"],

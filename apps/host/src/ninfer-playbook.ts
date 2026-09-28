@@ -1,6 +1,13 @@
 import { buildCurrentNInferRecipe } from "@fitz/adapter-ninfer";
 import type { Recipe, Route } from "@fitz/protocol";
-import { installedNInferProfileFile, NINFER_MODEL_PROFILES, type NInferModelProfile } from "./ninfer-model-profiles.js";
+import {
+  installedNInferProfileFile,
+  NINFER_MODEL_PROFILES,
+  ninferProfileDiscoveryFileNames,
+  ninferProfileExecutable,
+  ninferModelRoot,
+  type NInferModelProfile,
+} from "./ninfer-model-profiles.js";
 import type { NInferRuntimeLayout } from "./ninfer-runtime.js";
 
 export const NINFER_PLAYBOOK_ID = "ninfer";
@@ -14,7 +21,7 @@ export interface NInferPlaybook {
 
 export function createNInferPlaybook(
   runtime: NInferRuntimeLayout,
-  availableModelFiles: ReadonlySet<string> = new Set(NINFER_MODEL_PROFILES.map((profile) => profile.fileName)),
+  availableModelFiles: ReadonlySet<string> = new Set(NINFER_MODEL_PROFILES.flatMap(ninferProfileDiscoveryFileNames)),
 ): NInferPlaybook {
   const recipes = NINFER_MODEL_PROFILES
     .flatMap((profile) => {
@@ -42,13 +49,15 @@ function recipe(
   const value = buildCurrentNInferRecipe(
     profile.recipeId,
     profile.modelId,
-    `${runtime.modelRoot}/${fileName}`,
+    `${ninferModelRoot(profile.engineId, runtime.guestRoot)}/${fileName}`,
     profile.draftTokens,
-    runtime.executable,
+    ninferProfileExecutable(profile, runtime.engineRoot),
     {
       maxContext: profile.maxContextTokens,
       kvCapacity: profile.kvCapacityTokens,
       maxConcurrency: profile.maxConcurrency,
+      lmHeadDraft: profile.lmHeadDraft,
+      speculativeMode: profile.speculativeMode ?? "mtp",
       vision: profile.vision,
       thinking: true,
       kvDtype: profile.kvDtype,
@@ -56,16 +65,19 @@ function recipe(
   );
   return {
     ...value,
-    contextTokens: profile.modelContextTokens,
-    playbookId: NINFER_PLAYBOOK_ID,
+    // The agent must budget against the serving limit, not the checkpoint's
+    // architectural ceiling. Shared KV capacity is discovered separately.
+    contextTokens: Math.min(profile.modelContextTokens, profile.maxContextTokens),
+    playbookId: profile.engineId,
     displayName: fileName === profile.fileName ? profile.displayName : profile.legacyDisplayName ?? profile.displayName,
     lifecycle: { ...value.lifecycle, evictionPolicy: "never", idleTtlSeconds: 0, minimumResidencySeconds: 0 },
     configuration: {
       ...value.configuration,
-      readinessTimeoutMs: 180_000,
-      requestLogJsonl: `${runtime.guestRoot}/logs/ninfer-requests.jsonl`,
+      ...(profile.extraArgs ? { extraArgs: [...profile.extraArgs] } : {}),
+      readinessTimeoutMs: profile.readinessTimeoutMs,
+      requestLogJsonl: `${runtime.guestRoot}/logs/${profile.engineId}-requests.jsonl`,
       runtimeId: runtime.id,
-      engineRef: "llm://engines/ninfer",
+      engineRef: `llm://engines/${profile.engineId}`,
       modelRef: `llm://models/${profile.registrationId}`,
     },
   };

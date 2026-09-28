@@ -2,7 +2,13 @@ import type { SqliteStore } from "@fitz/storage";
 import type { Recipe } from "@fitz/protocol";
 import type { RouteResolver } from "@fitz/inference-core";
 import { createNInferPlaybook } from "./ninfer-playbook.js";
-import { NINFER_MODEL_PROFILES, QWEN36_35B_RECIPE_ID, QWEN38_GROUPWISE_RECIPE_ID } from "./ninfer-model-profiles.js";
+import {
+  NINFER_MODEL_PROFILES,
+  ninferProfileDiscoveryFileNames,
+  ninferProfileExecutable,
+  QWEN36_35B_RECIPE_ID,
+  QWEN38_GROUPWISE_RECIPE_ID,
+} from "./ninfer-model-profiles.js";
 import type { NInferRuntimeLayout } from "./ninfer-runtime.js";
 
 /** Well-known media route ids created by `ensureMediaRoutes` (model-management-routes.ts).
@@ -23,9 +29,30 @@ const RETIRED_NINFER_RECIPES = new Map([
 export function reconcileNInferConfiguration(
   store: SqliteStore,
   runtime: NInferRuntimeLayout,
-  availableModelFiles: ReadonlySet<string> = new Set(NINFER_MODEL_PROFILES.map((profile) => profile.fileName)),
+  availableModelFiles: ReadonlySet<string> = new Set(NINFER_MODEL_PROFILES.flatMap(ninferProfileDiscoveryFileNames)),
 ): void {
   const playbook = createNInferPlaybook(runtime, availableModelFiles);
+  for (const engineId of new Set(playbook.recipes.map((recipe) => recipe.playbookId))) {
+    const profile = NINFER_MODEL_PROFILES.find((profile) => profile.engineId === engineId)!;
+    const previous = store.getEngine(engineId);
+    const now = new Date().toISOString();
+    store.upsertEngine({
+      ...previous,
+      id: engineId,
+      folderName: engineId,
+      displayName: previous?.displayName ?? engineId,
+      connectionMode: "managed",
+      runtime: "linux-managed",
+      runtimeId: runtime.id,
+      baseUrl: "http://127.0.0.1",
+      healthPath: "/health",
+      launchCommand: ninferProfileExecutable(profile, runtime.engineRoot),
+      launchArguments: previous?.launchArguments ?? [],
+      workingDirectory: `${runtime.engineRoot}/${engineId}`,
+      createdAt: previous?.createdAt ?? now,
+      updatedAt: now,
+    });
+  }
   const existingEngine = store.getEngine(playbook.id);
   if (existingEngine?.launchCommand?.includes("/environments/ninfer/")) {
     store.upsertEngine({ ...existingEngine, launchCommand: runtime.executable, updatedAt: new Date().toISOString() });

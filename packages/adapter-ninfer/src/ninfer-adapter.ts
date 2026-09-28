@@ -13,6 +13,7 @@ import type {
   StopReport,
 } from "@fitz/inference-core";
 import type {
+  EngineStartupProgress,
   InferenceRequest,
   LaunchSpec,
   Recipe,
@@ -234,6 +235,21 @@ export class NInferEngineAdapter implements EngineAdapter<NInferInstanceHandle> 
     );
   }
 
+  startupProgress(instance: NInferInstanceHandle): EngineStartupProgress | undefined {
+    for (const line of [...instance.logs].reverse()) {
+      if (/engine ready|warmup complete|listening on/.test(line)) return { phase: "ready", completed: 1, total: 1 };
+      if (/host KV pinned|CUDA graphs ready/.test(line)) return { phase: "preparing_cuda_graphs", completed: 0, total: 0 };
+      if (/pinning host KV/.test(line)) return { phase: "pinning_host_kv", completed: 0, total: 0 };
+      if (/pinning host state|host state pinned/.test(line)) return { phase: "pinning_host_state", completed: 0, total: 0 };
+      if (/weights ready/.test(line)) return { phase: "loading_weights", completed: 100, total: 100 };
+      const match = /loading weights\s+([\d.]+)%/.exec(line);
+      if (match) return { phase: "loading_weights", completed: Number(match[1]), total: 100 };
+      if (/loading weights/.test(line)) return { phase: "loading_weights", completed: 0, total: 100 };
+      if (/starting engine/.test(line)) return { phase: "opening_artifact", completed: 0, total: 0 };
+    }
+    return undefined;
+  }
+
   async contextCapacity(instance: NInferInstanceHandle, recipe: Recipe): Promise<number | undefined> {
     const configured = readNInferConfiguration(recipe).kvCapacity;
     if (typeof configured === "number") return configured;
@@ -263,6 +279,11 @@ export class NInferEngineAdapter implements EngineAdapter<NInferInstanceHandle> 
     if (hasExited(instance.process)) return { stopped: true };
     if (this.#managedLinux && instance.guestProcess?.pid) {
       await this.#signalGuest(instance.guestProcess.pid, mode === "force" ? "KILL" : "TERM");
+      // The Windows wsl.exe bridge can remain alive after its guest process is
+      // gone, especially while a large mmap/pinned-memory startup is being
+      // interrupted. A forced stop has already killed the guest PID, so also
+      // close the bridge instead of reporting a false cleanup failure.
+      if (mode === "force") instance.process.kill("SIGKILL");
     } else {
       instance.process.kill(mode === "force" ? "SIGKILL" : "SIGTERM");
     }
@@ -286,6 +307,7 @@ export class NInferEngineAdapter implements EngineAdapter<NInferInstanceHandle> 
     try {
       const response = await this.#fetch(`${instance.baseUrl}/health`, {
         headers: authorization(instance.apiKey),
+        signal: AbortSignal.timeout(2_000),
       });
       return { healthy: response.ok, modelId: instance.modelId };
     } catch (error) {
@@ -345,6 +367,8 @@ export function buildCurrentNInferRecipe(
     vision?: boolean;
     thinking?: boolean;
     kvDtype?: NInferRecipeConfiguration["kvDtype"];
+    lmHeadDraft?: boolean;
+    speculativeMode?: NInferRecipeConfiguration["speculativeMode"];
   } = {},
 ): Recipe {
   const maxContext = options.maxContext ?? 100_000;
@@ -359,9 +383,9 @@ export function buildCurrentNInferRecipe(
     maxPendingRequests: options.maxPendingRequests ?? 16,
     pendingTimeoutMs: options.pendingTimeoutMs ?? 30_000,
     kvDtype: options.kvDtype ?? "int8",
-    speculativeMode: "mtp",
+    speculativeMode: options.speculativeMode ?? "mtp",
     draftTokens,
-    lmHeadDraft: true,
+    lmHeadDraft: options.lmHeadDraft ?? true,
     vision,
     thinking: options.thinking ?? false,
     temperature: 0.4,
@@ -413,7 +437,7 @@ function findContextCapacity(value: unknown): number | undefined {
 
 function capacityFromLogs(logs: string[]): number | undefined {
   for (const line of [...logs].reverse()) {
-    const match = /(?:kv[ _-]?(?:cache[ _-]?)?capacity|shared[ _-]?context)[^0-9]{0,32}([0-9][0-9,]*)\s*(?:tokens?)?/i.exec(line);
+    const match = /(?:kv[ _-]?(?:cache[ _-]?)?capacity|shared[ _-]?context|capacity\s*\|\s*KV)[^0-9]{0,32}([0-9][0-9,]*)\s*(?:tokens?)?/i.exec(line);
     if (!match) continue;
     const value = Number.parseInt(match[1]!.replaceAll(",", ""), 10);
     if (Number.isSafeInteger(value) && value > 0) return value;
@@ -423,13 +447,19 @@ function capacityFromLogs(logs: string[]): number | undefined {
 
 function captureLines(stream: Readable, logs: string[], source: string, onLine?: (line: string) => void): void {
   stream.setEncoding("utf8");
+  let pending = "";
+  const append = (line: string) => {
+    if (!line) return;
+    onLine?.(line);
+    logs.push(`${source}: ${line}`);
+    if (logs.length > 500) logs.shift();
+  };
   stream.on("data", (chunk: string) => {
-    for (const line of chunk.split(/\r?\n/).filter(Boolean)) {
-      onLine?.(line);
-      logs.push(`${source}: ${line}`);
-      if (logs.length > 500) logs.shift();
-    }
+    const lines = (pending + chunk).split(/\r\n|[\r\n]/);
+    pending = lines.pop() ?? "";
+    for (const line of lines) append(line);
   });
+  stream.on("end", () => { append(pending); pending = ""; });
 }
 
 async function waitForSpawn(child: ChildProcessWithoutNullStreams, signal: AbortSignal): Promise<void> {

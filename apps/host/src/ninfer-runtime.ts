@@ -10,11 +10,21 @@ import {
   type ManagedLinuxRuntimeManifest,
   type ManagedLinuxRuntimeLayout,
 } from "./managed-linux-runtime.js";
-import { NINFER_MODEL_PROFILES, ninferProfileFileNames } from "./ninfer-model-profiles.js";
+import {
+  NINFER_MODEL_PROFILES,
+  ninferProfileExecutable,
+  ninferProfileFileNames,
+  ninferModelRoot,
+} from "./ninfer-model-profiles.js";
 
 const execFileAsync = promisify(execFile);
 
-const KNOWN_MODELS = NINFER_MODEL_PROFILES.map((profile) => ({ id: profile.registrationId, fileNames: ninferProfileFileNames(profile) }));
+const KNOWN_MODELS = NINFER_MODEL_PROFILES.map((profile) => ({
+  id: profile.registrationId,
+  engineId: profile.engineId,
+  fileNames: ninferProfileFileNames(profile),
+  companionFileNames: profile.companionFileNames ?? [],
+}));
 const CUDA_CUDART_PATH = "/usr/local/cuda-13.1/targets/x86_64-linux/lib/libcudart.so.13";
 const CUDA_KEYRING_URL = "https://developer.download.nvidia.com/compute/cuda/repos/ubuntu2404/x86_64/cuda-keyring_1.1-1_all.deb";
 
@@ -57,6 +67,7 @@ export interface NInferRuntimeManagerOptions {
 
 export interface NInferRuntimeManifestModel {
   id: string;
+  engineId?: string;
   fileName: string;
   bytes: number;
   sha256: string;
@@ -65,7 +76,7 @@ export interface NInferRuntimeManifestModel {
 export interface NInferModelRegistration {
   schemaVersion: 1;
   id: string;
-  engine: "ninfer";
+  engine: string;
   format: "ninfer";
   payload: {
     backend: "runtime-filesystem";
@@ -77,15 +88,16 @@ export interface NInferModelRegistration {
 }
 
 export function createNInferModelRegistration(model: NInferRuntimeManifestModel, layout: NInferRuntimeLayout): NInferModelRegistration {
+  const engineId = model.engineId ?? NINFER_MODEL_PROFILES.find((profile) => profile.registrationId === model.id)?.engineId ?? "ninfer";
   return {
     schemaVersion: 1,
     id: model.id,
-    engine: "ninfer",
+    engine: engineId,
     format: "ninfer",
     payload: {
       backend: "runtime-filesystem",
       runtimeId: layout.id,
-      path: `${layout.modelRoot}/${model.fileName}`,
+      path: `${ninferModelRoot(engineId, layout.guestRoot)}/${model.fileName}`,
     },
     bytes: model.bytes,
     sha256: model.sha256,
@@ -125,10 +137,15 @@ export class NInferRuntimeManager {
     const models = installed ? await this.#modelStatus() : await this.#sourceModelStatus();
     if (this.#failure) return this.#base("failed", "failed", 0, this.#failure, models);
     if (!installed) return this.#base("not-installed", "not-installed", 0, "Set up the canonical inference runtime.", models);
-    const engineReady = await this.#guestTest("-x", this.layout.executable);
     const dependenciesReady = await this.#guestTest("-r", CUDA_CUDART_PATH);
     const installedModels = models.filter((model) => model.sourcePresent || model.runtimePresent);
-    const complete = engineReady && dependenciesReady && installedModels.length > 0 && installedModels.every((model) => model.runtimePresent);
+    const installedModelIds = new Set(installedModels.map((model) => model.id));
+    const requiredEngines = new Set(NINFER_MODEL_PROFILES
+      .filter((profile) => installedModelIds.has(profile.registrationId))
+      .map((profile) => ninferProfileExecutable(profile, this.layout.engineRoot)));
+    const enginesReady = (await Promise.all([...requiredEngines].map((path) => this.#guestTest("-x", path))))
+      .every(Boolean);
+    const complete = enginesReady && dependenciesReady && installedModels.length > 0 && installedModels.every((model) => model.runtimePresent);
     return this.#base(complete ? "ready" : "not-installed", complete ? "ready" : "migration-needed", complete ? 100 : 25, complete ? "Ready." : "The NInfer engine or its registered models are incomplete.", models);
   }
 
@@ -155,45 +172,80 @@ export class NInferRuntimeManager {
     await this.#installRuntimeDependencies();
     await this.#guestShell(`install -d -m 0755 ${shellQuote(this.layout.modelRoot)} ${shellQuote(dirname(this.layout.executable))} ${shellQuote(`${this.layout.guestRoot}/logs`)}`, 30_000);
 
-    if (!await this.#guestTest("-x", this.layout.executable)) {
-      throw new Error(`NInfer executable was not found at ${this.layout.executable}`);
-    }
-
     const installedModels: NInferRuntimeManifestModel[] = [];
-    const candidates = [] as Array<{ id: string; fileName: string; bytes: number }>;
+    const candidates = [] as Array<{
+      id: string;
+      engineId: string;
+      fileName: string;
+      files: Array<{ fileName: string; bytes: number }>;
+      bytes: number;
+    }>;
     for (const known of KNOWN_MODELS) {
+      const modelRoot = ninferModelRoot(known.engineId, this.layout.guestRoot);
       for (const fileName of known.fileNames) {
-        const runtimeBytes = await this.#guestSize(`${this.layout.modelRoot}/${fileName}`);
+        const runtimeBytes = await this.#guestSize(`${modelRoot}/${fileName}`);
         if (runtimeBytes === undefined) continue;
-        candidates.push({ id: known.id, fileName, bytes: runtimeBytes });
+        const files = [{ fileName, bytes: runtimeBytes }];
+        if (fileName === known.fileNames[0]) {
+          for (const companionFileName of known.companionFileNames) {
+            const companionBytes = await this.#guestSize(`${modelRoot}/${companionFileName}`);
+            if (companionBytes === undefined) {
+              files.length = 0;
+              break;
+            }
+            files.push({ fileName: companionFileName, bytes: companionBytes });
+          }
+        }
+        if (!files.length) continue;
+        candidates.push({
+          id: known.id,
+          engineId: known.engineId,
+          fileName,
+          files,
+          bytes: files.reduce((sum, file) => sum + file.bytes, 0),
+        });
         break;
       }
     }
     if (!candidates.length) throw new Error(`No NInfer model artifacts were found in ${this.layout.modelRoot}`);
-    const totalBytes = candidates.reduce((sum, candidate) => sum + candidate.bytes, 0);
-    let completedBytes = 0;
+    const requiredEnginePaths = [...new Set(candidates.map((candidate) =>
+      `${this.layout.engineRoot}/${candidate.engineId}/build/apps/ninfer-serve`
+    ))];
+    for (const executable of requiredEnginePaths) {
+      if (!await this.#guestTest("-x", executable)) {
+        throw new Error(`NInfer executable was not found at ${executable}`);
+      }
+    }
     for (const candidate of candidates) {
-      const destination = `${this.layout.modelRoot}/${candidate.fileName}`;
-      const copiedBytes = await this.#guestSize(destination);
-      if (copiedBytes !== candidate.bytes) throw new Error(`Verification failed for ${candidate.fileName}: expected ${candidate.bytes} bytes, found ${copiedBytes}`);
+      const destinations = candidate.files.map((file) => `${ninferModelRoot(candidate.engineId, this.layout.guestRoot)}/${file.fileName}`);
+      for (const [index, destination] of destinations.entries()) {
+        const expectedBytes = candidate.files[index]!.bytes;
+        const copiedBytes = await this.#guestSize(destination);
+        if (copiedBytes !== expectedBytes) throw new Error(`Verification failed for ${candidate.files[index]!.fileName}: expected ${expectedBytes} bytes, found ${copiedBytes}`);
+      }
       this.#setWorking("verifying-models", 90, `Verifying ${candidate.fileName}…`);
-      const runtimeHash = (await this.#guestShell(`sha256sum ${shellQuote(destination)} | cut -d ' ' -f 1`, 60 * 60_000)).stdout.trim();
+      const hashCommand = destinations.length === 1
+        ? `sha256sum ${shellQuote(destinations[0]!)} | cut -d ' ' -f 1`
+        : `sha256sum ${destinations.map(shellQuote).join(" ")} | sha256sum | cut -d ' ' -f 1`;
+      const runtimeHash = (await this.#guestShell(hashCommand, 60 * 60_000)).stdout.trim();
       if (!runtimeHash) throw new Error(`Checksum verification failed for ${candidate.fileName}`);
-      installedModels.push({ id: candidate.id, fileName: candidate.fileName, bytes: candidate.bytes, sha256: runtimeHash });
-      completedBytes += candidate.bytes;
+      installedModels.push({ id: candidate.id, engineId: candidate.engineId, fileName: candidate.fileName, bytes: candidate.bytes, sha256: runtimeHash });
     }
     const manifestPath = join(this.#paths.llmRoot, "manifest.json");
     const existingManifest = await readRuntimeManifest(manifestPath);
-    const manifest = mergeManagedLinuxRuntimeComponent(this.layout, "ninfer", {
-      enginePath: this.layout.executable,
-      modelRoot: this.layout.modelRoot,
-      models: installedModels,
-    }, existingManifest);
+    let manifest = existingManifest;
+    for (const engineId of new Set(installedModels.map((model) => model.engineId!))) {
+      manifest = mergeManagedLinuxRuntimeComponent(this.layout, engineId, {
+        enginePath: `${this.layout.engineRoot}/${engineId}/build/apps/ninfer-serve`,
+        modelRoot: ninferModelRoot(engineId, this.layout.guestRoot),
+        models: installedModels.filter((model) => model.engineId === engineId),
+      }, manifest);
+    }
     await writeFile(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`, "utf8");
-    const registrationRoot = resolve(join(this.#paths.modelRoot, "ninfer"));
-    assertInside(this.#paths.modelRoot, registrationRoot);
-    await mkdir(registrationRoot, { recursive: true });
     await Promise.all(installedModels.map(async (model) => {
+      const registrationRoot = resolve(join(this.#paths.modelRoot, model.engineId!));
+      assertInside(this.#paths.modelRoot, registrationRoot);
+      await mkdir(registrationRoot, { recursive: true });
       const registrationPath = resolve(join(registrationRoot, `${model.id}.json`));
       assertInside(registrationRoot, registrationPath);
       await writeFile(registrationPath, `${JSON.stringify(createNInferModelRegistration(model, this.layout), null, 2)}\n`, "utf8");
@@ -221,10 +273,24 @@ export class NInferRuntimeManager {
   async #modelStatus(): Promise<NInferRuntimeModelStatus[]> {
     const values: NInferRuntimeModelStatus[] = [];
     for (const known of KNOWN_MODELS) {
+      const modelRoot = ninferModelRoot(known.engineId, this.layout.guestRoot);
       let found: { fileName: string; runtimeBytes: number } | undefined;
       for (const fileName of known.fileNames) {
-        const runtimeBytes = await this.#guestSize(`${this.layout.modelRoot}/${fileName}`);
-        if (runtimeBytes !== undefined) { found = { fileName, runtimeBytes }; break; }
+        const runtimeBytes = await this.#guestSize(`${modelRoot}/${fileName}`);
+        if (runtimeBytes === undefined) continue;
+        let totalBytes = runtimeBytes;
+        let complete = true;
+        if (fileName === known.fileNames[0]) {
+          for (const companionFileName of known.companionFileNames) {
+            const companionBytes = await this.#guestSize(`${modelRoot}/${companionFileName}`);
+            if (companionBytes === undefined) {
+              complete = false;
+              break;
+            }
+            totalBytes += companionBytes;
+          }
+        }
+        if (complete) { found = { fileName, runtimeBytes: totalBytes }; break; }
       }
       values.push({ id: known.id, fileName: found?.fileName ?? known.fileNames[0]!, sourcePresent: false, runtimePresent: Boolean(found), ...(found ? { runtimeBytes: found.runtimeBytes } : {}) });
     }
