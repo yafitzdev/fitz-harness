@@ -13,6 +13,8 @@
     "dev": "node scripts/dev.mjs",
     "dev:ninfer": "node scripts/dev.mjs",
     "dev:fake": "node scripts/dev.mjs --fake",
+    "dev:desktop": "node scripts/dev.mjs --desktop",
+    "dev:desktop:fake": "node scripts/dev.mjs --desktop --fake",
     "dev:web": "node scripts/dev.mjs --web",
     "dev:web:fake": "node scripts/dev.mjs --web --fake",
     "start": "pnpm --filter @fitz/host start",

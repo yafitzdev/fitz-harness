@@ -112,6 +112,7 @@
 !/scripts/
 !/scripts/**/
 !/scripts/**/*.cjs
+!/scripts/**/*.cs
 !/scripts/**/*.mjs
 !/scripts/**/*.ps1
 !/scripts/**/*.ts

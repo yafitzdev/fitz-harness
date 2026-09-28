@@ -39,14 +39,12 @@ cd fitz-harness
 corepack enable
 pnpm install
 pnpm check
-pnpm dev:fake
+pnpm dev:desktop:fake
 ```
 
-In a second terminal:
-
-```powershell
-pnpm --filter @fitz/desktop start
-```
+This builds the workspace, starts the development host, and opens the desktop
+app. Closing the app also stops the host. Use `pnpm dev:desktop` with the
+configured local NInfer engine.
 
 To use the same GUI in a local browser instead of Electron, run
 `pnpm dev:web:fake` and open [http://127.0.0.1:8787/](http://127.0.0.1:8787/).
@@ -54,9 +52,7 @@ Use `pnpm dev:web` with the configured NInfer environment. The browser and
 desktop share the renderer bundle and the host database; the browser pairs as
 its own local device when authentication is enabled.
 
-You need Git, Node.js `22.19` or newer, and pnpm `11.9.0`. Replace
-`pnpm dev:fake` with `pnpm dev` when the local NInfer environment and Default
-model are configured.
+You need Git, Node.js `22.19` or newer, and pnpm `11.9.0`.
 
 ---
 
@@ -162,6 +158,8 @@ a separate bounded lane.
 | `pnpm check` | Run TypeScript typechecking and the complete test suite |
 | `pnpm dev:fake` | Start the development host with deterministic fake inference |
 | `pnpm dev` | Start the development host with the real NInfer configuration |
+| `pnpm dev:desktop:fake` | Build, start the fake development host, and open the desktop from one terminal |
+| `pnpm dev:desktop` | Build, start the NInfer development host, and open the desktop from one terminal |
 | `pnpm dev:web:fake` | Serve the shared GUI at `http://127.0.0.1:8787/` with fake inference |
 | `pnpm dev:web` | Serve the shared GUI with the real NInfer configuration |
 | `pnpm --filter @fitz/desktop start` | Build and open the Electron desktop |

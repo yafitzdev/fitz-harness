@@ -1,6 +1,9 @@
 import { spawn } from "node:child_process";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { createRequire } from "node:module";
+import { setTimeout as delay } from "node:timers/promises";
+import { ensureWslReady } from "./ensure-wsl-ready.mjs";
 import {
   acquireDevSession,
   stopLegacyDevSessions,
@@ -11,6 +14,8 @@ import {
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const mode = process.argv.includes("--fake") ? "fake" : "ninfer";
 const web = process.argv.includes("--web");
+const desktop = process.argv.includes("--desktop");
+if (web && desktop) throw new Error("Choose either --web or --desktop");
 const port = parsePort(process.env.FITZ_PORT ?? "8787");
 const dataRoot = resolve(process.env.FITZ_DATA_ROOT ?? join(root, "data"));
 
@@ -19,6 +24,7 @@ try {
   await stopLegacyDevSessions(root);
   await waitForPortAvailable(port);
   await buildPackages();
+  await ensureWslReady(process.env.FITZ_LLM_ROOT ?? "\\\\wsl.localhost\\wsl-inference\\llm");
   startDevelopmentProcesses(mode, devSession);
 } catch (error) {
   devSession.release();
@@ -65,19 +71,39 @@ function startDevelopmentProcesses(engineMode, session) {
     },
   );
   if (web) console.info(`Fitz web UI: http://127.0.0.1:${port}/`);
+  let desktopProcess;
   let stopping = false;
+  let settlingDesktop = false;
   const stop = () => {
     if (stopping) return;
     stopping = true;
+    if (desktopProcess?.pid && desktopProcess.exitCode === null) terminateProcessTree(desktopProcess.pid);
     if (compiler.pid) terminateProcessTree(compiler.pid);
     if (host.pid) terminateProcessTree(host.pid);
     session.release();
   };
-  process.once("SIGINT", stop);
-  process.once("SIGTERM", stop);
+  const stopAfterDesktop = async (code) => {
+    if (stopping || settlingDesktop) return;
+    settlingDesktop = true;
+    // Electron finishes its own model-unload-on-quit handler before exiting.
+    // Let the host close its resources before terminating the dev watchers.
+    try {
+      const response = await fetch(`http://127.0.0.1:${port}/__fitz/dev/shutdown`, {
+        method: "POST",
+        headers: { authorization: `Bearer ${session.token}` },
+        signal: AbortSignal.timeout(2_000),
+      });
+      if (response.status === 202) await waitForPortAvailable(port, 10_000).catch(() => undefined);
+    } catch { /* The host may already have exited. */ }
+    stop();
+    process.exitCode = code ?? 1;
+  };
+  const onSignal = () => { if (desktop) void stopAfterDesktop(0); else stop(); };
+  process.once("SIGINT", onSignal);
+  process.once("SIGTERM", onSignal);
   const failed = () => {
-    process.removeListener("SIGINT", stop);
-    process.removeListener("SIGTERM", stop);
+    process.removeListener("SIGINT", onSignal);
+    process.removeListener("SIGTERM", onSignal);
     stop();
   };
   compiler.once("error", failed);
@@ -90,6 +116,26 @@ function startDevelopmentProcesses(engineMode, session) {
   };
   compiler.once("exit", exited);
   host.once("exit", exited);
+  if (desktop) {
+    void (async () => {
+      const deadline = Date.now() + 30_000;
+      while (!stopping && Date.now() < deadline) {
+        try {
+          const response = await fetch(`http://127.0.0.1:${port}/health`, { signal: AbortSignal.timeout(800) });
+          if (response.ok && (await response.json()).status === "ok") break;
+        } catch { /* Host is still starting. */ }
+        await delay(250);
+      }
+      if (stopping) return;
+      if (Date.now() >= deadline) throw new Error(`Fitz host did not become ready on port ${port}`);
+      const desktopRoot = join(root, "apps", "desktop");
+      const electron = createRequire(join(desktopRoot, "package.json"))("electron");
+      desktopProcess = spawn(electron, [".", `--host-port=${port}`], { cwd: desktopRoot, stdio: "inherit" });
+      console.info("Fitz Desktop is opening. Close the app to stop the development host.");
+      desktopProcess.once("error", (error) => { console.error("Could not open Fitz Desktop:", error); void stopAfterDesktop(1); });
+      desktopProcess.once("exit", (code) => { void stopAfterDesktop(code); });
+    })().catch((error) => { console.error("Could not open Fitz Desktop:", error); void stopAfterDesktop(1); });
+  }
 }
 
 // Workspace packages resolve to built dist, so build first: a stale dist is the #1 cause
