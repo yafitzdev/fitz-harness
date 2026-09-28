@@ -12,7 +12,7 @@ import {
   type OpenAIErrorResponse,
 } from "@fitz/protocol";
 import { SecurityPolicyError, type AuthenticatedPrincipal, type SecurityService } from "@fitz/security";
-import { writeSse, writeSseDone } from "./stream-response.js";
+import { startSseHeartbeat, writeSse, writeSseDone } from "./stream-response.js";
 import { LOCAL_OWNER_ID, type UserRouteResolver } from "./user-route-resolver.js";
 
 interface InternalWorkContext {
@@ -144,6 +144,7 @@ export function registerOpenAIRoutes(options: OpenAIRouteOptions): void {
     const onClose = () => { if (!reply.raw.writableEnded) abort(); };
     request.raw.once("aborted", abort);
     reply.raw.once("close", onClose);
+    const stopHeartbeat = startSseHeartbeat(reply.raw, responseController.signal, abort);
 
     try {
       await writeSse(reply.raw, streamChunk(completionId, created, responseModel, { role: "assistant" }, null), responseController.signal);
@@ -166,6 +167,7 @@ export function registerOpenAIRoutes(options: OpenAIRouteOptions): void {
         await writeSseDone(reply.raw).catch(() => undefined);
       }
     } finally {
+      stopHeartbeat();
       request.raw.removeListener("aborted", abort);
       reply.raw.removeListener("close", onClose);
       if (!reply.raw.destroyed && !reply.raw.writableEnded) reply.raw.end();

@@ -424,6 +424,7 @@ export class LifecycleManager {
         if (signal.aborted) throw abortError();
         this.#cancelEviction();
         const sameRecipe = sameRuntimeRecipe(this.#recipe, recipe);
+        if (this.#state === "READY" && sameRecipe) await this.#checkReadyInstance();
         if (this.#state === "BUSY") {
           if (!sameRecipe || this.#activeLeases >= recipe.capabilities.maxConcurrentGenerations) {
             wait = this.#waitForLeaseChange(signal);
@@ -558,6 +559,7 @@ export class LifecycleManager {
       let wait: Promise<void> | undefined;
       const ready = await this.#withAdmissionLock(async () => {
         this.#cancelEviction();
+        if (this.#state === "READY" && sameRuntimeRecipe(this.#recipe, recipe)) await this.#checkReadyInstance();
         if ((this.#state === "READY" || this.#state === "BUSY") && sameRuntimeRecipe(this.#recipe, recipe)) return true;
         if (this.#state === "BUSY") {
           wait = this.#waitForLeaseChange(signal);
@@ -569,6 +571,29 @@ export class LifecycleManager {
       if (ready) return;
       await wait;
     }
+  }
+
+  /** A runtime may be stopped outside Fitz (for example by WSL shutdown).
+   * Check an idle resident before handing out a lease or accepting a warm hit.
+   * Recovery happens before submitting any prompt, so no generation is replayed. */
+  async #checkReadyInstance(): Promise<void> {
+    if (!this.#adapter || !this.#handle) return;
+    let timeout: ReturnType<typeof setTimeout> | undefined;
+    try {
+      const inspection = await Promise.race([
+        this.#adapter.inspect(this.#handle),
+        new Promise<never>((_, reject) => {
+          timeout = setTimeout(() => reject(new Error("Engine health check timed out")), 5_000);
+        }),
+      ]);
+      if (inspection.healthy) return;
+      this.#failureReason = inspection.detail ?? "Resident engine is no longer healthy";
+    } catch (error) {
+      this.#failureReason = errorMessage(error);
+    } finally {
+      if (timeout) clearTimeout(timeout);
+    }
+    this.#transition("FAILED", "resident-engine-unavailable");
   }
 
   async #loadRecipe(recipe: Recipe, signal: AbortSignal): Promise<void> {

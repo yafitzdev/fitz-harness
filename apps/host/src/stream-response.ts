@@ -54,6 +54,29 @@ export function writeSseDone(writable: BackpressureWritable, signal?: AbortSigna
   return writeWithBackpressure(writable, "data: [DONE]\n\n", signal);
 }
 
+/** Keep idle model-load/prefill streams alive without manufacturing deltas.
+ * At most one heartbeat can wait for drain, even with a stalled consumer. */
+export function startSseHeartbeat(writable: BackpressureWritable, signal: AbortSignal, onError: () => void, intervalMs = 15_000): () => void {
+  const controller = new AbortController();
+  let pending = false;
+  const stop = () => {
+    clearInterval(timer);
+    controller.abort();
+    signal.removeEventListener("abort", stop);
+  };
+  const timer = setInterval(() => {
+    if (pending || controller.signal.aborted) return;
+    pending = true;
+    void writeWithBackpressure(writable, ": keep-alive\n\n", controller.signal)
+      .catch(() => { if (!controller.signal.aborted) { stop(); onError(); } })
+      .finally(() => { pending = false; });
+  }, intervalMs);
+  timer.unref?.();
+  signal.addEventListener("abort", stop, { once: true });
+  if (signal.aborted) stop();
+  return stop;
+}
+
 function abortError(): Error {
   const error = new Error("Response stream was aborted");
   error.name = "AbortError";
