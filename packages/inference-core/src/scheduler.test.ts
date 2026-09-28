@@ -10,6 +10,38 @@ import { RouteResolver } from "./route-resolver.js";
 import { InferenceScheduler } from "./scheduler.js";
 
 describe("InferenceScheduler", () => {
+  it("does not report loading or replay old load steps for a resident model", async () => {
+    const adapter = new FakeEngineAdapter();
+    const lifecycle = new LifecycleManager({ resources: testResources(), adapters: new EngineAdapterRegistry([adapter]) });
+    const selected = recipe("resident", 600);
+    await lifecycle.warm(selected);
+    const scheduler = new InferenceScheduler(new RouteResolver([route("default", selected.id)], [selected]), lifecycle);
+    await collect(scheduler.enqueue("default", { messages: [{ role: "user", content: "hello" }] }));
+    const events = lifecycle.events.after(0).filter((event) => event.type === "request.startup.updated");
+    expect(events.map((event) => event.data.phase)).toEqual(["prompt", "first-token"]);
+    expect(events.every((event) => event.data.steps.length === 0 && !event.data.loadId)).toBe(true);
+    expect(adapter.starts).toHaveLength(1);
+    await lifecycle.stop();
+  });
+  it.each(["chat", "warm"])("reloads an externally stopped resident before %s", async (operation) => {
+    const adapter = new FakeEngineAdapter();
+    const lifecycle = new LifecycleManager({ resources: testResources(), adapters: new EngineAdapterRegistry([adapter]) });
+    const selected = recipe("resident", 600);
+    await lifecycle.warm(selected);
+    // Simulate an external process exit while Fitz still records READY.
+    adapter.starts[0]!.stopped = true;
+    expect(lifecycle.snapshot().state).toBe("READY");
+    if (operation === "warm") await lifecycle.warm(selected);
+    else {
+      const scheduler = new InferenceScheduler(new RouteResolver([route("default", selected.id)], [selected]), lifecycle);
+      expect(await collect(scheduler.enqueue("default", { messages: [{ role: "user", content: "retry" }] }))).toContain("retry");
+    }
+    expect(adapter.starts).toHaveLength(2);
+    expect(adapter.starts[1]!.stopped).toBe(false);
+    expect(lifecycle.snapshot().state).toBe("READY");
+    await lifecycle.stop();
+  });
+
   it("does not publish a previous failed load trace for a new request using the same recipe", async () => {
     class RecoversAfterFailedWarmup extends FakeEngineAdapter {
       override async waitUntilReady(instance: FakeInstanceHandle, signal: AbortSignal) {

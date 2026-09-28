@@ -394,7 +394,10 @@ export class InferenceScheduler {
       if (job.kind === "chat") {
         chatRecipe = job.recipeId ? this.routes.resolveRecipe(job.recipeId) : this.routes.resolve(job.routeId).recipe;
         evidenceRecipe = chatRecipe;
-        let startupPhase: "engine" | "prompt" | "first-token" = "engine";
+        const initial = job.lane === "gpu" ? this.lifecycle.snapshot() : undefined;
+        let startupPhase: "engine" | "prompt" | "first-token" = job.lane === "cloud"
+          || (initial?.recipeId === chatRecipe.id && (initial.state === "READY" || initial.state === "BUSY")) ? "prompt" : "engine";
+        let observedLoadId: string | undefined;
         let lastStartup = "";
         const publishStartup = () => {
           try {
@@ -404,8 +407,13 @@ export class InferenceScheduler {
             // so a new request for the same recipe must not briefly inherit
             // those failed steps before #loadRecipe resets them.
             const activeLoad = snapshot?.state === "PREPARING" || snapshot?.state === "LOADING";
-            const matching = snapshot?.startupRecipeId === chatRecipe?.id && (startupPhase !== "engine" || activeLoad);
+            if (snapshot && snapshot.startupRecipeId === chatRecipe?.id && (activeLoad || snapshot.id !== initial?.id)) {
+              observedLoadId = snapshot.id;
+              if (activeLoad && startupPhase !== "first-token") startupPhase = "engine";
+            }
+            const matching = observedLoadId !== undefined && snapshot?.id === observedLoadId && snapshot.startupRecipeId === chatRecipe?.id;
             const data = { requestId: job.id, ...(job.context.runId ? { runId: job.context.runId } : {}), phase: startupPhase,
+              ...(observedLoadId ? { loadId: observedLoadId } : {}),
               steps: matching ? snapshot?.startupSteps ?? [] : [],
               ...(matching && startupPhase === "engine" && snapshot?.startupProgress ? { progress: snapshot.startupProgress } : {}),
             };

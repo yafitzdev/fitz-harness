@@ -103,6 +103,7 @@ export class AgentRunController {
     const activity = this.#options.activity.appendRun("Preparing conversation");
     const startedAt = Date.now();
     let stopped = false;
+    let observedLoadId: string | undefined;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const submission = { sessionId, activity, startedAt, stop: () => {
       stopped = true;
@@ -117,7 +118,12 @@ export class AgentRunController {
         if (stopped || !intent.data?.recipeId) return;
         const health = await this.#options.api("/health");
         if (stopped) return;
-        if (health.engine?.startupRecipeId === intent.data.recipeId) this.#options.activity.setStartup?.(activity, { phase: "engine", admitted: false, steps: health.engine.startupSteps ?? [], progress: health.engine.startupProgress });
+        if (health.engine?.startupRecipeId === intent.data.recipeId && ["PREPARING", "LOADING"].includes(health.engine.state)) {
+          observedLoadId = health.engine.id;
+          this.#options.activity.setStartup?.(activity, { phase: "engine", loadId: health.engine.id, admitted: false, steps: health.engine.startupSteps ?? [], progress: health.engine.startupProgress });
+        } else if (observedLoadId && health.engine?.id === observedLoadId && ["READY", "BUSY"].includes(health.engine.state)) {
+          this.#options.activity.setStartup?.(activity, { phase: "prompt", loadId: observedLoadId, admitted: false, steps: health.engine.startupSteps ?? [] });
+        }
       } catch { /* Request submission owns errors; progress remains available. */ }
       finally { if (!stopped) timer = setTimeout(() => void poll(), 500); }
     };
@@ -180,6 +186,7 @@ export class AgentRunController {
       const response = await this.#options.api(`/api/v1/agent/runs/${sourceRunId}/resume`, "POST", { confirmUnsafe });
       if (this.#generation !== generation) return;
       const runId = String(response.data.id);
+      this.#options.activity.bindRun?.(activity, runId);
       this.#runId = runId; this.#sessionId = typeof response.data?.sessionId === "string" ? response.data.sessionId : undefined; this.#starting = false;
       onAccepted?.();
       if (this.#cancelPending) await this.cancel();
@@ -254,6 +261,7 @@ export class AgentRunController {
       catch (error) { this.#options.showStatus(this.#options.errorMessage(error), "error"); }
       if (this.#generation !== generation) return;
       submission?.stop();
+      this.#options.activity.bindRun?.(activity, acceptedRunId);
       this.#options.activity.setRun(activity, "Working", startedAt);
       this.#runId = acceptedRunId;
       this.#sessionId = request.sessionId;
@@ -414,7 +422,8 @@ export class AgentRunController {
             if (state === "PREPARING" || state === "LOADING") {
               const label = state === "PREPARING" ? "Preparing model" : "Loading model";
               this.#options.setStatus(label, "loading");
-              this.#options.activity.setRun(activity, label, startedAt, management.engine?.startupProgress);
+              // Uncorrelated global health must not create a model-load card.
+              this.#options.activity.setRun(activity, label, startedAt);
             }
             else if (state === "READY" || state === "BUSY") this.#options.activity.setRun(activity, "Thinking", startedAt);
             else if (state === "FAILED") activity.textContent = `Model failed: ${management.engine?.failureReason ?? "Unknown error"}`;

@@ -59,7 +59,7 @@ Local scheduling is deliberately engine-agnostic:
 - local media may temporarily displace Default and must restore it afterward;
 - changing the chat choice does not start or test an engine.
 
-Consequently, tool-capable vLLM, llama.cpp, and NInfer recipes launch with three generation slots: one main call and up to two same-model workers. The global policy gives the main agent at most 131,072 tokens and targets 32,768 tokens per worker. Near a capacity boundary, local workers may shrink uniformly to no less than 29,492 tokens so an otherwise viable worker is not lost. Adapters report loaded context capacity through the same contract, regardless of engine implementation.
+Consequently, tool-capable vLLM and llama.cpp recipes launch with three generation slots: one main call and up to two same-model workers. NInfer profiles retain their engine-specific limit, with `maxConcurrency` matching `capabilities.maxConcurrentGenerations`; Flash Next uses one slot. The global policy gives the main agent at most 131,072 tokens, bounded by the engine's configured context, and targets 32,768 tokens per worker. Near a capacity boundary, local workers may shrink uniformly to no less than 29,492 tokens so an otherwise viable worker is not lost. Adapters report loaded context capacity through the same contract, regardless of engine implementation.
 
 An agent-capable recipe does not own topology. It describes the model and its launch; the adapter reports the loaded engine's capacity; the global policy derives main and worker allocation. Recipe configuration never stores a main-agent prompt, worker count, worker context, worker roles, or worker instructions. At dispatch time the main agent selects a role identifier; the host resolves it deterministically from the global versioned role registry and snapshots that definition into the child run.
 
@@ -76,7 +76,35 @@ Credentials are stored by the desktop using Electron safe storage and are regist
 
 ## Runtime adapters and test support
 
-- **NInfer**: managed local text engine optimized for its supported model set.
+- **NInfer**: managed local text engine optimized for its supported model set. A model profile selects
+  its compatible engine checkout, so Qwen 3.8 Flash Next uses `ninfer-ext` without moving the older
+  Qwen recipes away from `ninfer`. Its text-optimized profile uses the complete four-part NVFP4
+  artifact, 131,072 active context, FP8 KV, one generation lane, and plain decode with CUDA graphs.
+  It explicitly streams n-grams from SSD (`--ngram-residency stream`), uses a 5 GiB Host cache
+  (`--host-cache-mib 5120`), and automatically sizes the device expert cache. The historical recipe
+  ID is retained for existing chat/route references; it does not describe the current launch settings.
+  `ninfer-ext` has a separate engine registration and playbook, stores its checkpoint and all
+  split parts in `/llm/models/ninfer-ext`, and writes `/llm/logs/ninfer-ext-requests.jsonl`.
+  Both installations reuse the `ninfer` adapter implementation for their compatible API/CLI.
+  Recipe context is the configured per-request limit, not the checkpoint's 262,144-token ceiling.
+  The RTX 5090 validation on 2026-09-28 loaded in 71.8s and completed a 125,028-token
+  prompt plus 42 output tokens in 89.0s. This is a capacity/transport smoke test,
+  not a long-context accuracy or sustained decode benchmark. Automatic expert caching
+  trades some expert-cache space for the larger KV allocation. 262K is not hardware-validated.
+  NInfer startup telemetry includes a load-instance identity and measured weight progress;
+  a warm request reports prompt processing without replaying historical model-load steps.
+  The chat model-load card is shown only while a model is loading; submission, queueing,
+  prompt processing, and warm requests do not create one. An observed load uses cumulative stage
+  shares: preparation/launch 5%, artifact opening 45%, weights 25%, host state 7%,
+  host KV 7%, CUDA initialization 8%, readiness checks 2%, and final capacity check 1%.
+  These are work-stage allocations, not an ETA. Phases without a measured fraction
+  hold until the next milestone; same-load updates/retries cannot lower progress.
+  Adapter-local 100% is never whole-load 100%. Only host-confirmed readiness or
+  actual inference dispatch completes the card. Completed cards remain in the reasoning
+  stream and are restored with the conversation.
+  The completion gateway sends SSE comment heartbeats while waiting for a model or prompt.
+  Idle resident engines are checked before reuse; if WSL or a process was stopped externally,
+  Fitz reloads the selected recipe before submitting the next prompt.
 - **llama.cpp**: managed local GGUF text/VLM server.
 - **vLLM**: managed local Linux text server materialized from strict registration JSON.
 - **FreeToken**: managed OpenAI-compatible FTW/NVFP4 server, including explicit external-WSL registrations for large existing payloads.

@@ -45,6 +45,7 @@ export type QueueUpdatedEvent = EventEnvelope<
 >;
 
 export type RequestStartupEvent = EventEnvelope<"request.startup.updated", {
+  loadId?: string;
   requestId: string;
   runId?: string;
   phase: "engine" | "prompt" | "first-token";

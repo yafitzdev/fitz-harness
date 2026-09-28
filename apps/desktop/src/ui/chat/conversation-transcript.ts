@@ -259,6 +259,7 @@ export class ConversationTranscript {
       this.#options.activity.setStartup?.(row, {
         phase,
         steps: Array.isArray(startup?.steps) ? startup.steps : [],
+        ...(typeof startup?.loadId === "string" ? { loadId: startup.loadId } : {}),
         ...(startup?.progress && typeof startup.progress === "object" ? { progress: startup.progress } : {}),
       });
       const status = startup?.status;

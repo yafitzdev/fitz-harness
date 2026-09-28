@@ -25,6 +25,14 @@ function commentary(text: string): HTMLElement {
 beforeEach(() => document.body.replaceChildren());
 
 describe("ActivityTimeline", () => {
+  it("binds the pre-submission card to the admitted run for reattachment", () => {
+    const { messages, timeline } = setup();
+    const activity = timeline.appendRun("Preparing conversation");
+    timeline.bindRun(activity, "admitted");
+    expect(timeline.appendRun("Reconnecting", "admitted")).toBe(activity);
+    expect(messages.querySelectorAll(".run-startup-card")).toHaveLength(1);
+    timeline.finishWork();
+  });
   it("reuses a restored startup card when the same run reattaches", () => {
     const messages = document.createElement("main");
     const timeline = new ActivityTimeline({ messages, inspectResource: vi.fn(), decideApproval: vi.fn(async () => "approved" as const), showStatus: vi.fn() });
@@ -188,30 +196,59 @@ describe("ActivityTimeline", () => {
     }
   });
 
-  it("shows the complete shared card through prompt processing and retains completed steps after first token", () => {
+  it("creates a card only for a real load and retains it as ready during prefill", () => {
     const { messages, timeline } = setup();
     const activity = timeline.appendRun("Preparing conversation");
-    expect(activity.querySelector(".progress-card-copy strong")?.textContent).toBe("Preparing response");
-    expect(activity.textContent).toContain("Message received");
-    expect(activity.textContent).toContain("Generating first token");
+    expect(activity.hidden).toBe(true);
+    timeline.setStartup(activity, { phase: "engine", loadId: "load", steps: [{ id: "weights-0", label: "Loading weights", status: "running" }], progress: { phase: "loading_weights", completed: 60, total: 100 } });
+    expect(activity.hidden).toBe(false);
+    expect(activity.querySelector(".progress-card-copy strong")?.textContent).toBe("Loading model");
     activity.click();
     expect(activity.getAttribute("aria-expanded")).toBe("true");
-    timeline.setStartup(activity, { phase: "engine", steps: [{ id: "weights-0", label: "Loading weights", status: "running" }], progress: { phase: "weights", completed: 25, total: 100 } });
-    expect(activity.querySelector(".progress-card-progress")?.getAttribute("aria-valuenow")).toBe("25");
+    expect(activity.querySelector(".progress-card-progress")?.getAttribute("aria-valuenow")).toBe("65");
     expect(activity.querySelector<HTMLElement>(".progress-card-steps")?.hidden).toBe(false);
-    timeline.setStartup(activity, { phase: "engine", steps: [{ id: "weights-0", label: "Loading weights", status: "running" }], progress: { phase: "warmup", completed: 0, total: 0 } });
-    expect(activity.querySelector(".progress-card-progress")?.hasAttribute("aria-valuenow")).toBe(false);
-    expect(activity.querySelector(".progress-card-copy small")?.textContent).toBe("Warmup");
+    timeline.setStartup(activity, { phase: "engine", loadId: "load", steps: [], progress: { phase: "preparing_cuda_graphs", completed: 0, total: 0 } });
+    expect(activity.querySelector(".progress-card-progress")?.getAttribute("aria-valuenow")).toBe("89");
     timeline.setStartup(activity, { phase: "prompt", steps: [{ id: "ready", label: "Model ready", status: "completed" }] });
-    expect(activity.querySelector('[data-step-id="prompt"]')?.getAttribute("data-status")).toBe("running");
-    expect(activity.querySelector('[data-step-id="first-token"]')?.getAttribute("data-status")).toBe("pending");
-    expect(activity.querySelector(".progress-card-progress.indeterminate")).not.toBeNull();
+    expect(activity.hidden).toBe(false);
+    expect(activity.querySelector("strong")?.textContent).toBe("Model ready");
+    expect(activity.querySelector('[data-step-id="prompt"]')).toBeNull();
+    expect(activity.querySelector('[data-step-id="first-token"]')).toBeNull();
     timeline.finishStartup(activity, "completed");
     expect(activity.isConnected).toBe(true);
     expect(activity.querySelector(".progress-card-progress")).toBeNull();
-    expect(activity.querySelector('[data-step-id="first-token"]')?.getAttribute("data-status")).toBe("completed");
-    expect(messages.textContent).toContain("First token received");
+    expect(activity.hidden).toBe(false);
+    expect(messages.textContent).not.toContain("First token received");
     timeline.finishWork();
+  });
+
+  it("keeps a live loading card visible across disclosure toggles, idle time and reconnect, then retains it in history", () => {
+    vi.useFakeTimers();
+    const { messages, timeline } = setup();
+    try {
+      const card = timeline.appendRun("Preparing conversation", "run");
+      const details = messages.querySelector<HTMLElement>(".work-summary-details")!;
+      const toggle = messages.querySelector<HTMLButtonElement>(".work-summary-toggle")!;
+      timeline.setStartup(card, { phase: "engine", loadId: "load", steps: [], progress: { phase: "loading_weights", completed: 100, total: 100 } });
+      const bar = card.querySelector(".progress-card-progress");
+      expect(details.hidden).toBe(true);
+      expect(card.closest("[hidden]")).toBeNull();
+      toggle.click(); toggle.click();
+      vi.advanceTimersByTime(30_000);
+      expect(timeline.appendRun("Reconnecting", "run")).toBe(card);
+      timeline.setStartup(card, { phase: "engine", loadId: "load", steps: [], progress: { phase: "pinning_host_kv", completed: 0, total: 0 } });
+      expect(card.closest("[hidden]")).toBeNull();
+      expect(card.querySelector(".progress-card-progress")).toBe(bar);
+      expect(bar?.getAttribute("aria-valuenow")).toBe("82");
+      timeline.setStartup(card, { phase: "prompt", loadId: "load", steps: [{ id: "ready", label: "Model ready", status: "completed" }] });
+      timeline.finishWork();
+      expect(card.parentElement).toBe(details);
+      expect(card.hidden).toBe(false);
+      toggle.click();
+      expect(card.closest("[hidden]")).toBeNull();
+      expect(card.querySelector("strong")?.textContent).toBe("Model ready");
+      expect(messages.querySelectorAll(".run-startup-card")).toHaveLength(1);
+    } finally { timeline.clear(); vi.useRealTimers(); }
   });
 
   it("orders startup at hierarchy 0 before restored reasoning and tools", () => {

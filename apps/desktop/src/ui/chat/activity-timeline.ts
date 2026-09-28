@@ -55,6 +55,7 @@ export class ActivityTimeline {
   readonly #reasoningByRow = new WeakMap<HTMLElement, ReasoningView>();
   readonly #approvalRequests = new WeakMap<HTMLElement, Json>();
   readonly #startups = new WeakMap<HTMLElement, StartupTimeline>();
+  readonly #startupWork = new WeakMap<HTMLElement, WorkSummary>();
   readonly #startupsByRun = new Map<string, HTMLElement>();
   readonly #toolsByCall = new Map<string, { row: HTMLElement; toolName: string; input: unknown }>();
   readonly #approvalsById = new Map<string, HTMLElement>();
@@ -310,19 +311,27 @@ export class ActivityTimeline {
     this.#startups.set(value, startup);
     startup.label(text);
     this.appendWork(value, createdAt, { level: 0, ordinal: 0 });
+    this.#startupWork.set(value, this.#work!);
     this.#setWorkStatus("Preparing response");
     return value;
   }
 
   setStartup(activity: HTMLElement, update: StartupUpdate): void {
     const startup = this.#startups.get(activity);
-    if (!startup || startup.complete) return;
+    if (!startup) return;
     startup.update(update);
-    this.#setWorkStatus(update.phase === "first-token" ? "Working" : update.phase === "prompt" ? "Waiting for first token" : "Loading model");
+    this.#placeStartup(activity);
+    this.#setWorkStatus(startup.workLabel);
+  }
+
+  bindRun(activity: HTMLElement, runId: string): void {
+    activity.dataset.runId = runId;
+    this.#startupsByRun.set(runId, activity);
   }
 
   finishStartup(activity: HTMLElement, status: "completed" | "failed" | "cancelled", detail?: string): void {
     this.#startups.get(activity)?.finish(status, detail);
+    this.#placeStartup(activity);
     if (status === "completed") this.#setWorkStatus("Working");
   }
 
@@ -358,7 +367,7 @@ export class ActivityTimeline {
     this.#renderRun(activity, label, startedAt, progress);
     if (this.#work) {
       this.#work.startedAt = startedAt;
-      this.#setWorkStatus(label);
+      this.#setWorkStatus(this.#startups.get(activity)?.workLabel ?? label);
     }
   }
 
@@ -367,6 +376,20 @@ export class ActivityTimeline {
     if (!startup) return;
     startup.label(label);
     if (progress) startup.update({ phase: "engine", steps: [], progress });
+    this.#placeStartup(activity);
+  }
+
+  /** Loading must remain visible independently of the reasoning disclosure.
+   * Move the same card into history once ready; never recreate it on polls. */
+  #placeStartup(activity: HTMLElement): void {
+    const work = this.#startupWork.get(activity);
+    const startup = this.#startups.get(activity);
+    if (!work || !startup) return;
+    if (startup.loading) {
+      if (activity.parentElement !== work.root) work.root.insertBefore(activity, work.details);
+    } else if (activity.parentElement !== work.details) {
+      this.#insertActivity(work, activity, { level: 0, ordinal: 0 });
+    }
   }
 
   #ensureWork(createdAt?: string): WorkSummary {

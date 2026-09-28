@@ -114,6 +114,7 @@ export interface ConversationRunState {
   eventSequence: number;
   status: AgentRunStatus;
   startup: {
+    loadId?: string;
     status: ConversationStartupStatus;
     phase: "engine" | "prompt" | "first-token";
     steps: EngineStartupStep[];
@@ -144,14 +145,20 @@ export function advanceConversationRunState(state: ConversationRunState, event: 
   }
   if (event.type === "run.started") return { ...state, status: "running", updatedAt: event.timestamp, eventSequence: event.sequence };
   if (event.type === "model.startup.updated") {
-    if (state.startup.status === "completed") return state;
     const phase = event.data.phase === "prompt" || event.data.phase === "first-token" ? event.data.phase : "engine";
+    const loadId = stringValue(event.data.loadId);
+    const newLoad = phase === "engine" && loadId && loadId !== state.startup.loadId
+      && (state.status === "running" || state.status === "queued")
+      && engineSteps(event.data.steps).some((step) => step.status === "running");
+    if ((state.startup.status !== "running" && !newLoad) || event.sequence <= state.eventSequence) return state;
+    if (phase === "engine" && state.startup.phase === "prompt" && (!loadId || loadId === state.startup.loadId)) return state;
     const progress = engineProgress(event.data.progress);
     return {
       ...state,
       updatedAt: event.timestamp,
       eventSequence: event.sequence,
       startup: {
+        ...(loadId ? { loadId } : state.startup.loadId ? { loadId: state.startup.loadId } : {}),
         status: phase === "first-token" ? "completed" : "running",
         phase,
         steps: engineSteps(event.data.steps),
@@ -204,6 +211,7 @@ export function conversationRunState(value: unknown): ConversationRunState | und
     status: value.status,
     startup: {
       status: startup.status,
+      ...(typeof startup.loadId === "string" ? { loadId: startup.loadId } : {}),
       phase: startup.phase,
       steps: engineSteps(startup.steps),
       ...(progress ? { progress } : {}),

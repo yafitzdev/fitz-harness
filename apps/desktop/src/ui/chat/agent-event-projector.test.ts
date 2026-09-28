@@ -58,6 +58,13 @@ function setup(overrides: Partial<AgentEventProjectorOptions> = {}) {
 }
 
 describe("AgentEventProjector", () => {
+  it("renders a genuine subsequent model load after the first response", async () => {
+    const { projector, activity } = setup();
+    await projector.apply({ sequence: 1, type: "run.started", data: {} });
+    await projector.apply({ sequence: 2, type: "model.startup.updated", data: { phase: "first-token", loadId: "first", steps: [] } });
+    await projector.apply({ sequence: 3, type: "model.startup.updated", data: { phase: "engine", loadId: "replacement", steps: [{ id: "weights-0", label: "Loading", status: "running" }] } });
+    expect(activity.setStartup).toHaveBeenLastCalledWith(expect.anything(), expect.objectContaining({ phase: "engine", loadId: "replacement" }));
+  });
   it("continues from the restored canonical lifecycle instead of reconstructing state from DOM", async () => {
     const initialRunState = {
       version: 1 as const,

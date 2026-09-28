@@ -41,6 +41,7 @@ export function updateProgressCard(card: HTMLElement, options: ProgressBarOption
 /** Complete job presentation: status, title, detail, actions, disclosure,
  * ordered steps, custom details, and progress. Callers supply data and actions. */
 export function renderProgressCard(card: HTMLElement, state: ProgressCardState): void {
+  const previousState = states.get(card);
   states.set(card, state);
   card.classList.add("progress-card", "progress-card-view");
   card.dataset.progressStatus = state.status;
@@ -61,7 +62,13 @@ export function renderProgressCard(card: HTMLElement, state: ProgressCardState):
     });
   }
   const previousBar = card.querySelector<HTMLElement>(":scope > .progress-card-progress");
-  card.replaceChildren();
+  const previousIcon = card.querySelector<HTMLElement>(":scope > .progress-card-icon");
+  const animate = (status: ProgressCardState["status"] | undefined) => status === "running" || status === "queued";
+  const retainedIcon = previousState?.status === state.status || (animate(previousState?.status) && animate(state.status)) ? previousIcon : null;
+  // Keep the animated bar connected. Removing and re-appending the same node
+  // restarts its CSS animation on every health/progress poll.
+  for (const child of [...card.childNodes]) if (child !== previousBar && child !== retainedIcon) child.remove();
+  const body = document.createDocumentFragment();
   const icon = document.createElement("span");
   icon.className = "progress-card-icon";
   icon.setAttribute("aria-hidden", "true");
@@ -82,7 +89,8 @@ export function renderProgressCard(card: HTMLElement, state: ProgressCardState):
   const actions = document.createElement("span");
   actions.className = "progress-card-actions";
   actions.append(...(state.actions ?? []));
-  card.append(icon, copy, chevron, actions);
+  if (!retainedIcon) body.append(icon);
+  body.append(copy, chevron, actions);
   if (state.steps?.length) {
     const steps = document.createElement("ol");
     steps.className = "progress-card-steps progress-card-details";
@@ -103,13 +111,13 @@ export function renderProgressCard(card: HTMLElement, state: ProgressCardState):
       if (step.status === "running") item.setAttribute("aria-current", "step");
       steps.append(item);
     }
-    card.append(steps);
+    body.append(steps);
   }
-  if (state.content) { state.content.classList.add("progress-card-details"); card.append(state.content); }
+  if (state.content) { state.content.classList.add("progress-card-details"); body.append(state.content); }
+  card.insertBefore(body, previousBar);
   if (state.status === "running" || state.status === "queued") {
-    if (previousBar) card.append(previousBar);
     updateProgressCard(card, { label: state.detail, fraction: state.fraction });
-  }
+  } else previousBar?.remove();
   setProgressCardExpanded(card, card.classList.contains("open"), false);
 }
 

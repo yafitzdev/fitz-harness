@@ -72,6 +72,32 @@ afterEach(() => {
 });
 
 describe("AgentRunController", () => {
+  it("ends an observed intent load as soon as health is READY, before run admission", async () => {
+    vi.useFakeTimers();
+    let state = "LOADING";
+    const { controller, activity } = setup(async (path) => path === "/health"
+      ? { engine: { id: "load", state, startupRecipeId: "model", startupSteps: [{ id: "ready", label: "Model ready", status: state === "READY" ? "completed" : "pending" }] } }
+      : { data: { recipeId: "model" } });
+    activity.timeline.setStartup = vi.fn();
+    controller.beginStartup("session-1", "intent-1");
+    await vi.advanceTimersByTimeAsync(200);
+    expect(activity.timeline.setStartup).toHaveBeenLastCalledWith(activity.activity, expect.objectContaining({ phase: "engine", loadId: "load" }));
+    state = "READY";
+    await vi.advanceTimersByTimeAsync(500);
+    expect(activity.timeline.setStartup).toHaveBeenLastCalledWith(activity.activity, expect.objectContaining({ phase: "prompt", loadId: "load" }));
+    controller.detach();
+  });
+  it.each(["READY", "BUSY", "FAILED"])("does not show historical loading steps before submission when engine is %s", async (state) => {
+    vi.useFakeTimers();
+    const { controller, activity } = setup(async (path) => path === "/health"
+      ? { engine: { id: "old-load", state, startupRecipeId: "model", startupSteps: [{ id: "weights", label: "Loading weights", status: "completed" }] } }
+      : { data: { recipeId: "model" } });
+    activity.timeline.setStartup = vi.fn();
+    controller.beginStartup("session-1", "intent-1");
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(activity.timeline.setStartup).not.toHaveBeenCalled();
+    controller.detach();
+  });
   it("stops submission progress when switching chats during durable admission", async () => {
     vi.useFakeTimers();
     let accept!: (response: Record<string, unknown>) => void;
@@ -315,7 +341,7 @@ describe("AgentRunController", () => {
 
     expect(calls.setEngineState).toHaveBeenCalledWith("LOADING");
     expect(calls.setStatus).toHaveBeenCalledWith("Loading model", "loading");
-    expect(activity.timeline.setRun).toHaveBeenCalledWith(activity.activity, "Loading model", expect.any(Number), { phase: "weights", completed: 3, total: 10 });
+    expect(activity.timeline.setRun).toHaveBeenCalledWith(activity.activity, "Loading model", expect.any(Number));
   });
 
   it("retries run creation with the same client request identity", async () => {

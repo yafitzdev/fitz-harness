@@ -7,6 +7,7 @@ export type Json = Record<string, any>;
 
 export interface AgentRunActivity {
   appendRun(label: string, runId?: string, createdAt?: string): HTMLElement;
+  bindRun?(activity: HTMLElement, runId: string): void;
   setRun(activity: HTMLElement, label: string, startedAt: number, progress?: EngineStartupProgress): void;
   setStartup?(activity: HTMLElement, update: StartupUpdate): void;
   finishStartup?(activity: HTMLElement, status: "completed" | "failed" | "cancelled", detail?: string): void;
@@ -104,16 +105,19 @@ export class AgentEventProjector {
     if (Number.isSafeInteger(event.sequence) && event.sequence <= this.#runState.eventSequence) return;
     const startupWasRunning = !this.startupComplete;
     this.#advanceRunState(event);
+    const newModelLoad = !startupWasRunning && !this.startupComplete;
+    if (newModelLoad) this.#startupCompletionRendered = false;
     const data = event.data as Json | undefined;
     if (event.type === "model.request.updated" && !this.startupComplete) {
       this.#startupReported = true;
       if (data?.status === "queued") this.#options.activity.setRun(this.#options.activityRoot, `Queued for model execution · ${Math.max(1, Number(data.position ?? 1))}`, this.#options.startedAt);
     }
-    if (event.type === "model.startup.updated" && startupWasRunning) {
+    if (event.type === "model.startup.updated" && (startupWasRunning || newModelLoad)) {
       this.#startupReported = true;
       this.#options.activity.setStartup?.(this.#options.activityRoot, {
         phase: this.#runState.startup.phase,
         steps: this.#runState.startup.steps,
+        ...(this.#runState.startup.loadId ? { loadId: this.#runState.startup.loadId } : {}),
         ...(this.#runState.startup.progress ? { progress: this.#runState.startup.progress } : {}),
       });
       if (this.#runState.startup.status === "completed") this.#finishStartup();

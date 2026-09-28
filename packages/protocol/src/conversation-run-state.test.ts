@@ -2,6 +2,22 @@ import { describe, expect, it } from "vitest";
 import { advanceConversationRunState, conversationRunState, initialConversationRunState } from "./agent.js";
 
 describe("ConversationRunState", () => {
+  it("records a genuinely new load after an earlier response without replaying warm requests", () => {
+    let state = initialConversationRunState("run-1", "2026-09-27T10:00:00.000Z");
+    state = advanceConversationRunState(state, event(1, "run.started", "2026-09-27T10:00:01.000Z", {}));
+    state = advanceConversationRunState(state, event(2, "model.startup.updated", "2026-09-27T10:00:02.000Z", { phase: "first-token", loadId: "first", steps: [] }));
+    state = advanceConversationRunState(state, event(3, "model.startup.updated", "2026-09-27T10:00:03.000Z", { phase: "engine", loadId: "replacement", steps: [{ id: "weights-0", label: "Loading model", status: "running" }] }));
+    expect(state.startup).toMatchObject({ status: "running", loadId: "replacement", phase: "engine" });
+  });
+  it("retains load identity and rejects stale phase and terminal-state regressions", () => {
+    let state = initialConversationRunState("run-1", "2026-09-27T10:00:00.000Z");
+    state = advanceConversationRunState(state, event(2, "model.startup.updated", "2026-09-27T10:00:02.000Z", { phase: "prompt", loadId: "load-1", steps: [] }));
+    expect(conversationRunState(JSON.parse(JSON.stringify(state)))?.startup.loadId).toBe("load-1");
+    expect(advanceConversationRunState(state, event(3, "model.startup.updated", "2026-09-27T10:00:03.000Z", { phase: "engine", loadId: "load-1", steps: [] }))).toBe(state);
+    expect(advanceConversationRunState(state, event(1, "model.startup.updated", "2026-09-27T10:00:01.000Z", { phase: "engine", loadId: "older", steps: [] }))).toBe(state);
+    state = advanceConversationRunState(state, event(4, "run.failed", "2026-09-27T10:00:04.000Z", { error: "load failed" }));
+    expect(advanceConversationRunState(state, event(5, "model.startup.updated", "2026-09-27T10:00:05.000Z", { phase: "prompt", steps: [] }))).toBe(state);
+  });
   it("reduces queue, startup, and terminal events into one serializable lifecycle", () => {
     let state = initialConversationRunState("run-1", "2026-09-27T10:00:00.000Z");
     state = advanceConversationRunState(state, event(1, "run.started", "2026-09-27T10:00:01.000Z", {}));

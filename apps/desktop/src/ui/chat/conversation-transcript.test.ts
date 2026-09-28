@@ -6,6 +6,29 @@ import { ConversationTranscript } from "./conversation-transcript.js";
 beforeEach(() => document.body.replaceChildren());
 
 describe("ConversationTranscript", () => {
+  it.each([false, true])("restores real load history without creating warm-load cards (cold=%s)", (cold) => {
+    const messages = document.createElement("main");
+    const activity = new ActivityTimeline({ messages, inspectResource: vi.fn(), decideApproval: vi.fn(async () => "approved" as const), showStatus: vi.fn() });
+    const view = new ConversationTranscript({ messages, activity, appendMessage: vi.fn(), appendCommentary: vi.fn(), rebuildHistory: vi.fn() });
+    try {
+      view.restore([{ kind: "startup", content: {
+        version: 1, runId: "run", startedAt: "2026-09-28T10:00:05Z", updatedAt: "2026-09-28T10:02:00Z",
+        completedAt: "2026-09-28T10:02:00Z", eventSequence: 100, status: "completed",
+        startup: { status: "completed", phase: "first-token", ...(cold ? { loadId: "load" } : {}),
+          steps: cold ? [{ id: "ready", label: "Model ready", status: "completed" }] : [] },
+      } }]);
+      const card = messages.querySelector<HTMLElement>(".run-startup-card")!;
+      expect(card.hidden).toBe(!cold);
+      expect(card.parentElement?.className).toBe("work-summary-details");
+      messages.querySelector<HTMLButtonElement>(".work-summary-toggle")!.click();
+      if (cold) {
+        expect(card.closest("[hidden]")).toBeNull();
+        expect(card.textContent).toContain("100% · Model ready");
+        expect(card.querySelector(".progress-card-progress")).toBeNull();
+      }
+    } finally { activity.clear(); }
+  });
+
   it.each(["active", "completed"])("keeps %s plan references out of the reasoning stream on replay", (status) => {
     const messages = document.createElement("main");
     const activity = new ActivityTimeline({ messages, inspectResource: vi.fn(), decideApproval: vi.fn(async () => "approved" as const), showStatus: vi.fn() });
