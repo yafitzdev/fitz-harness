@@ -36,6 +36,12 @@ export class ExecutionIntentClient {
 
   get activeId(): string | undefined { return this.#active?.id; }
 
+  /** A review card owns this reservation now; the next composer draft must
+   * get its own identity. Keep the declaration available to the card. */
+  detach(id: string | undefined): void {
+    if (id && this.#active?.id === id) this.#active = undefined;
+  }
+
   setForeground(spec: ForegroundIntentSpec | undefined): string | undefined {
     if (!spec) {
       const previous = this.#active;

@@ -126,6 +126,7 @@ svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width:
 .message.user .message-body { max-width: min(82%, 525px); padding: 10px 16px; border-radius: 22px; background: var(--tint-2); }
 .message-attachments { max-width: min(100%, 480px); display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; margin-bottom: 6px; }
 .message-attachment { min-width: 0; display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: center; gap: 8px; padding: 5px; border: 1px solid var(--border); border-radius: 12px; background: var(--tint-1); color: var(--text); cursor: pointer; }
+.message-attachment.image { grid-template-columns: auto; }
 .message-attachment:hover { border-color: var(--subtle); background: var(--tint-2); }
 .message-attachment img { width: 76px; height: 56px; display: block; object-fit: cover; border-radius: 8px; background: var(--grey-200); }
 .message-attachment-icon { width: 42px; height: 42px; display: grid; place-items: center; border-radius: 8px; background: var(--grey-200); color: var(--muted); font-size: 9px; font-weight: 700; }

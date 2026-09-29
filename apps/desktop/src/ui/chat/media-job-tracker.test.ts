@@ -6,6 +6,40 @@ import { MediaJobTracker, mediaJobIdFromToolResult } from "./media-job-tracker.j
 afterEach(() => vi.useRealTimers());
 
 describe("MediaJobTracker", () => {
+  it("recovers from a long polling outage without inventing a failed job", async () => {
+    vi.useFakeTimers();
+    let offline = true;
+    const api = vi.fn(async () => {
+      if (offline) throw new Error("offline");
+      return { data: { id: "image-job", modality: "image", status: "completed", artifactId: "result" } };
+    });
+    const terminal = vi.fn();
+    const connection = vi.fn();
+    const tracker = new MediaJobTracker({ api, onTerminal: terminal, onConnectionChange: connection, pollIntervalMs: 1 });
+    tracker.watch("image-job");
+    await vi.advanceTimersByTimeAsync(500);
+    expect(api.mock.calls.length).toBeGreaterThan(12);
+    expect(terminal).not.toHaveBeenCalled();
+    expect(tracker.active).toBe(true);
+    expect(connection).toHaveBeenCalledWith("image-job", expect.stringContaining("Reconnecting"));
+    offline = false;
+    await vi.advanceTimersByTimeAsync(20);
+    expect(terminal).toHaveBeenCalledWith(expect.objectContaining({ modality: "image", status: "completed" }), undefined);
+    expect(tracker.active).toBe(false);
+    tracker.reset();
+  });
+
+  it("retries delivery when fetching a completed artifact temporarily fails", async () => {
+    vi.useFakeTimers();
+    const onTerminal = vi.fn().mockRejectedValueOnce(new Error("artifact fetch offline")).mockResolvedValue(undefined);
+    const tracker = new MediaJobTracker({ api: async () => ({ data: { id: "job", modality: "image", status: "completed", artifactId: "result" } }), onTerminal, pollIntervalMs: 1 });
+    tracker.watch("job");
+    await vi.advanceTimersByTimeAsync(10);
+    expect(onTerminal).toHaveBeenCalledTimes(2);
+    expect(tracker.active).toBe(false);
+    tracker.reset();
+  });
+
   it("uses only job-owned startup progress while queued", async () => {
     vi.useFakeTimers();
     const onProgress = vi.fn();

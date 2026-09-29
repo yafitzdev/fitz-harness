@@ -43,7 +43,10 @@ describe("ConversationMessageFeed", () => {
     feed.append("user", "analyse this", undefined, [image, file]);
     await vi.waitFor(() => expect(messages.querySelector<HTMLImageElement>(".message-attachment img")?.src).toContain("data:image/png"));
     expect(messages.querySelectorAll(".message-attachment")).toHaveLength(2);
-    expect(messages.textContent).toContain("shot.png");
+    expect(messages.querySelector(".message-attachment.image .message-attachment-name")).toBeNull();
+    expect(messages.querySelector(".message-attachment.image")?.getAttribute("aria-label")).toBe("Open attachment shot.png");
+    expect(messages.querySelector<HTMLImageElement>(".message-attachment.image img")?.alt).toBe("shot.png");
+    expect(messages.textContent).not.toContain("shot.png");
     expect(messages.textContent).toContain("notes.txt");
     expect(loadAttachmentPreview).toHaveBeenCalledWith(image);
     (messages.querySelector(".message-attachment") as HTMLButtonElement).click();

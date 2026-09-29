@@ -6,6 +6,7 @@ import type { DesktopBridge } from "../../preload.js";
 import type { MediaModality } from "@fitz/protocol";
 import { ComposerReferenceRegistry, type ComposerReference, type ComposerReferenceProvider } from "./composer-references.js";
 import { attachmentKind, attachmentLimit, formatAttachmentLimit, type AttachmentKind } from "./attachment-policy.js";
+import { normalizeMediaSubmission } from "./media-command.js";
 
 export type { AttachmentKind } from "./attachment-policy.js";
 export type PastedAttachment = {
@@ -253,11 +254,7 @@ export class Composer {
     const value = this.prompt.value;
     const withReferences = this.references.length ? { references: [...this.references] } : {};
     if (this.mediaCommand) return { content: value, mediaCommand: this.mediaCommand, ...withReferences };
-    // A bare slash command with no trailing space never shows the tag bubble, but
-    // submitting it still routes to the media flow (e.g. `/video` + Enter).
-    const bare = /^\/(video|audio|image)$/i.exec(value);
-    if (bare) return { content: "", mediaCommand: bare[1]!.toLowerCase() as MediaModality };
-    return { content: value, ...withReferences };
+    return normalizeMediaSubmission({ content: value, ...withReferences });
   }
 
   async selectDraft(scope: string, transfer = false): Promise<void> {
@@ -683,7 +680,7 @@ export class Composer {
 
   private captureMediaCommand(): void {
     if (this.mediaCommand) return;
-    const match = /^\/(video|audio|image)(?=\s)/i.exec(this.prompt.value);
+    const match = /^\s*\/(video|audio|image)(?=\s)/i.exec(this.prompt.value);
     if (!match) return;
     this.setMediaCommand(match[1]!.toLowerCase() as MediaModality);
     this.prompt.value = this.prompt.value.slice(match[0].length).replace(/^\s/, "");

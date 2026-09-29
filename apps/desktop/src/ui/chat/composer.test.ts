@@ -73,6 +73,12 @@ function dropFiles(composer: Composer, files: File[]): void {
 beforeEach(() => document.body.replaceChildren());
 
 describe("Composer", () => {
+  it.each(["image", "video", "audio"])("recognizes restored raw /%s commands even without an input event", (mediaCommand) => {
+    const { composer } = setup();
+    promptOf(composer).value = `  /${mediaCommand.toUpperCase()} a new scene`;
+    expect(composer.submission).toEqual({ content: "a new scene", mediaCommand });
+  });
+
   it("selects typed references through a provider and submits the structured identity", async () => {
     const { composer } = setup({ referenceProviders: [{ id: "workspace", search: async () => [{ providerId: "workspace", kind: "file", label: "app.ts", value: "src/app.ts" }] }] });
     const prompt = promptOf(composer); type(prompt, "inspect @app");

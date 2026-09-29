@@ -21,6 +21,8 @@ export interface MediaJobTrackerOptions {
   onActiveChange?: () => void;
   /** Fired while a watched job is queued/started/progressing so the job card can re-render its status bar. */
   onProgress?: (job: MediaJobSummary) => void;
+  /** A transport/result-delivery problem is not a terminal generation failure. */
+  onConnectionChange?: (jobId: string, message?: string) => void;
   pollIntervalMs?: number;
 }
 
@@ -34,6 +36,7 @@ export class MediaJobTracker {
   readonly #watched = new Map<string, number>();
   readonly #state = new Map<string, { status: string; progress?: number; startupKey?: string }>();
   readonly #activeOrder: string[] = [];
+  readonly #delays = new Set<() => void>();
   #generation = 0;
 
   constructor(options: MediaJobTrackerOptions) { this.#options = options; }
@@ -46,6 +49,7 @@ export class MediaJobTracker {
 
   reset(): void {
     this.#generation += 1;
+    for (const finish of this.#delays) finish();
     this.#watched.clear();
     this.#state.clear();
     this.#activeOrder.length = 0;
@@ -85,36 +89,47 @@ export class MediaJobTracker {
   async #follow(jobId: string, generation: number): Promise<void> {
     let failures = 0;
     try {
-      while (generation === this.#generation) {
+      while (generation === this.#generation && this.#watched.get(jobId) === generation) {
         try {
           const response = await this.#options.api(`/api/v1/media/jobs/${encodeURIComponent(jobId)}`);
           if (generation !== this.#generation || this.#watched.get(jobId) !== generation) return;
-          failures = 0;
           const job = response.data as MediaJobSummary;
+          if (!job || job.id !== jobId || !["image", "video", "audio"].includes(job.modality)
+            || !["queued", "started", "progressing", "completed", "failed", "cancelled", "interrupted"].includes(job.status)) {
+            throw new Error("The host returned an invalid media job status");
+          }
           if (isTerminalMediaJobStatus(String(job.status))) {
-            this.#forget(jobId);
             const failure = job.status === "completed"
               ? undefined
               : await this.failureMessage(job.id, job.errorCode ?? `Media generation ${job.status}`);
             if (generation === this.#generation) await this.#options.onTerminal(job, failure);
+            if (generation === this.#generation) {
+              this.#options.onConnectionChange?.(jobId);
+              this.#forget(jobId);
+            }
             return;
           }
           this.#observe(job);
+          if (failures) this.#options.onConnectionChange?.(jobId);
+          failures = 0;
         } catch (error) {
+          if (generation !== this.#generation) return;
           failures += 1;
-          if (failures >= 12) throw error;
+          this.#options.onConnectionChange?.(jobId, `Reconnecting to media job… ${error instanceof Error ? error.message : String(error)}`);
         }
-        await delay(this.#options.pollIntervalMs ?? 1_000);
-      }
-    } catch (error) {
-      if (generation === this.#generation) {
-        this.#forget(jobId);
-        const message = error instanceof Error ? error.message : String(error);
-        await this.#options.onTerminal({ id: jobId, modality: "video", status: "failed" }, `Could not follow media job: ${message}`);
+        await this.#delay(Math.min(10_000, (this.#options.pollIntervalMs ?? 1_000) * 2 ** Math.min(failures, 4)));
       }
     } finally {
       if (this.#watched.get(jobId) === generation) this.#watched.delete(jobId);
     }
+  }
+
+  #delay(milliseconds: number): Promise<void> {
+    return new Promise((resolve) => {
+      const finish = () => { clearTimeout(timer); this.#delays.delete(finish); resolve(); };
+      const timer = setTimeout(finish, milliseconds);
+      this.#delays.add(finish);
+    });
   }
 
   /** Re-render the card only on meaningful changes: status transitions or ≥1% progress moves. */
@@ -127,7 +142,7 @@ export class MediaJobTracker {
       || (progress !== undefined && (previous.progress === undefined || Math.abs(progress - previous.progress) >= 0.01));
     const next: { status: string; progress?: number; startupKey: string } = { status, startupKey };
     if (progress !== undefined) next.progress = progress;
-    this.#state.set(job.id, next);
+    if (changed) this.#state.set(job.id, next);
     if (changed) this.#options.onProgress?.(job);
   }
 
@@ -145,8 +160,4 @@ export function mediaJobIdFromToolResult(result: unknown): string | undefined {
   if (!details || typeof details !== "object") return undefined;
   const mediaJobId = (details as { mediaJobId?: unknown }).mediaJobId;
   return typeof mediaJobId === "string" && mediaJobId ? mediaJobId : undefined;
-}
-
-function delay(milliseconds: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, milliseconds));
 }

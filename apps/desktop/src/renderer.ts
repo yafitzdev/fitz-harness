@@ -7,6 +7,7 @@ import { AgentRunController } from "./ui/chat/agent-run-controller.js";
 import { AgentPlanPanel } from "./ui/chat/agent-plan-panel.js";
 import { RunRecoveryView } from "./ui/chat/run-recovery-view.js";
 import { MediaJobFeed } from "./ui/chat/media-job-feed.js";
+import { MediaActionClient } from "./ui/chat/media-action-client.js";
 import { MediaJobTracker, type MediaJobSummary } from "./ui/chat/media-job-tracker.js";
 import { Composer, type ComposerSubmission, type PastedAttachment } from "./ui/chat/composer.js";
 import { ConversationLanding } from "./ui/chat/conversation-landing.js";
@@ -409,20 +410,19 @@ configureChatContentRuntime({
   openArtifact: (artifactId) => { void openChatArtifact(artifactId); },
   resolveMedia: (reference, kind) => resolveChatMedia(reference, kind),
 });
+const mediaActions = new MediaActionClient(api);
 const mediaJobFeed = new MediaJobFeed({
   messages,
   finishWork: (completedAt) => activityTimeline.finishWork(completedAt),
   appendAssistant: (text, createdAt) => conversationMessages.appendDetached("assistant", text, createdAt),
   openArtifact: (artifact) => inspectorPanel.previewArtifact(artifact),
   downloadArtifact: async (artifact) => window.fitz.saveArtifact({ artifactId: String(artifact.id ?? ""), name: String(artifact.name ?? "media") }),
-  retry: async (job) => (await api(`/api/v1/media/jobs/${encodeURIComponent(job.id)}/retry`, "POST")).data as MediaJobSummary,
+  retry: (job) => mediaActions.submit(`/api/v1/media/jobs/${encodeURIComponent(job.id)}/retry`),
   editImage: async (job, prompt, promptProvenance) => {
-    const response = await api(`/api/v1/media/jobs/${encodeURIComponent(job.id)}/edits`, "POST", { prompt, ...(promptProvenance ? { promptProvenance } : {}) });
-    return response.data as MediaJobSummary;
+    return mediaActions.submit(`/api/v1/media/jobs/${encodeURIComponent(job.id)}/edits`, { prompt, ...(promptProvenance ? { promptProvenance } : {}) });
   },
   animateImage: async (job, prompt, promptProvenance) => {
-    const response = await api(`/api/v1/media/jobs/${encodeURIComponent(job.id)}/animations`, "POST", { prompt, ...(promptProvenance ? { promptProvenance } : {}) });
-    return response.data as MediaJobSummary;
+    return mediaActions.submit(`/api/v1/media/jobs/${encodeURIComponent(job.id)}/animations`, { prompt, ...(promptProvenance ? { promptProvenance } : {}) });
   },
   requestProposal: async ({ modality, operation, prompt, refs }, signal) => {
     if (signal?.aborted) return undefined;
@@ -439,14 +439,19 @@ const mediaJobs = new MediaJobTracker({
   api,
   onActiveChange: refreshComposerState,
   onProgress: (job) => mediaJobFeed.render(job),
+  onConnectionChange: (jobId, message) => mediaJobFeed.connectionChanged(jobId, message),
   onTerminal: async (job, failure) => {
     if (job.sessionId && job.sessionId !== projects.currentSessionId) return;
     const sessionId = projects.currentSessionId;
     const artifactsForSession = job.status === "completed" ? await artifactController.load() : [];
     if (sessionId !== projects.currentSessionId) return;
     const artifact = job.artifactId ? artifactsForSession.find((item) => item.id === job.artifactId) : undefined;
+    if (job.status === "completed" && !artifact) throw new Error("The generated artifact is not available yet");
     mediaJobFeed.render(job, failure, artifact);
-    if (artifact) await inspectorPanel.previewArtifact(artifact);
+    if (artifact) {
+      try { await inspectorPanel.previewArtifact(artifact); }
+      catch (error) { showStatus(`Media saved, but the preview could not open: ${errorMessage(error)}`, "error"); }
+    }
   },
 });
 // Pre-submission media creation UI embedded in the chat: /image, /video, and
@@ -523,6 +528,7 @@ const promptSubmission = new PromptSubmissionController({
   setDraft: (value) => composer.setDraft(value),
   resetWarmup: () => agentRuns.resetWarmup(),
   activeIntentId: () => executionIntents.activeId,
+  detachIntent: (intentId) => executionIntents.detach(intentId),
   waitForIntent: (intentId) => executionIntents.waitForDeclaration(intentId),
   retireIntent: (intentId) => executionIntents.retire(intentId),
   releaseIntent: (intentId) => executionIntents.release(intentId),
@@ -534,6 +540,7 @@ const promptSubmission = new PromptSubmissionController({
     const article = message.closest<HTMLElement>("article.message.user") ?? message;
     conversationMessages.replaceUserAttachments(article, attachments);
   },
+  messageAttachments: (message) => messageActions.getAttachments(message.closest<HTMLElement>("article.message.user") ?? message),
   persistUserMessage: async (sessionId, content, clientMessageId, attachmentIds, includeRecentImageResult, runRequest) => {
     const response = await api(`/api/v1/sessions/${sessionId}/messages`, "POST", { text: content, clientMessageId, ...(attachmentIds?.length ? { attachmentIds } : {}), ...(includeRecentImageResult ? { includeRecentImageResult: true } : {}), ...(runRequest ? { runRequest } : {}) });
     const messageId = response.data?.id;
@@ -1300,6 +1307,7 @@ async function editUserMessage(submission: EditMessageSubmission, article: HTMLE
     const retainedContextTokens = Number(response.data.estimatedContextTokens);
     if (!Number.isFinite(retainedContextTokens) || retainedContextTokens < 0) throw new Error("The edited context estimate is unavailable");
     replacementCommitted = true;
+    mediaCreationForm.dismiss();
     article.dataset.transcriptId = response.data.messageId;
     article.dataset.transcriptSequence = String(editSequence);
     conversationMessages.replaceUserAttachments(article, response.data.attachments);

@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { FakeEngineAdapter } from "@fitz/inference-core/testing";
 import { FakeMediaEngineAdapter, deterministicMediaBytes } from "./testing/fake-media-adapter.js";
 import type { MediaModality, Recipe, Route } from "@fitz/protocol";
@@ -8,6 +8,53 @@ import { createHost, ensureMediaRoutes, type HostRuntime } from "./create-app.js
 import { reconcileNInferConfiguration } from "./ninfer-reconcile.js";
 
 describe("Fitz host media jobs", () => {
+  it("does not enqueue an admission that was reading references when shutdown began", async () => {
+    const runtime = createHost({ adapters: [new FakeEngineAdapter(), new FakeMediaEngineAdapter()] });
+    try {
+      await registerMediaRecipe(runtime, "image-model", ["image"]);
+      await assignRoute(runtime, "image", "image-model");
+      const first = await runtime.mediaJobs.submit({ routeId: "image", modality: "image", params: { prompt: "a cube" } });
+      const original = await waitForJobStatus(runtime, first.id, "completed");
+      const bytes = await runtime.artifacts.read(original.artifactId);
+      let release!: () => void;
+      const read = vi.spyOn(runtime.artifacts, "read").mockImplementationOnce(() => new Promise((resolve) => { release = () => resolve(bytes); }));
+      const admission = runtime.mediaJobs.submit({ routeId: "image", modality: "image", params: { prompt: "blue cube", operation: "edit", refs: [{ artifactId: original.artifactId }] } });
+      const rejected = expect(admission).rejects.toThrow("shutting down");
+      await vi.waitFor(() => expect(read).toHaveBeenCalled());
+      const stopping = runtime.mediaJobs.shutdown();
+      release();
+      await rejected;
+      await stopping;
+      expect(runtime.store.listMediaJobs()).toHaveLength(1);
+      read.mockRestore();
+    } finally { await runtime.app.close(); }
+  });
+
+  it("deduplicates concurrent generation, edit, animation, and retry admissions", async () => {
+    const runtime = createHost({ adapters: [new FakeEngineAdapter(), new FakeMediaEngineAdapter()] });
+    try {
+      await registerMediaRecipe(runtime, "image-model", ["image"]);
+      await registerMediaRecipe(runtime, "video-model", ["video"]);
+      await assignRoute(runtime, "image", "image-model");
+      await assignRoute(runtime, "video", "video-model");
+      const payload = { clientRequestId: "original-once", routeId: "image", modality: "image", params: { prompt: "a blue cube" } };
+      const initial = await Promise.all([1, 2].map(() => runtime.app.inject({ method: "POST", url: "/api/v1/media/jobs", payload })));
+      expect(initial[0]!.json().data.id).toBe(initial[1]!.json().data.id);
+      const original = await waitForJobStatus(runtime, initial[0]!.json().data.id, "completed");
+      for (const action of ["edits", "animations", "retry"]) {
+        const body = { clientRequestId: `${action}-once`, ...(action === "retry" ? {} : { prompt: "make it move" }) };
+        const responses = await Promise.all([1, 2].map(() => runtime.app.inject({ method: "POST", url: `/api/v1/media/jobs/${original.id}/${action}`, payload: body })));
+        for (const response of responses) expect(response.statusCode, response.body).toBe(202);
+        expect(responses[0]!.json().data.id).toBe(responses[1]!.json().data.id);
+        const result = await waitForJobStatus(runtime, responses[0]!.json().data.id, "completed");
+        const replay = await runtime.app.inject({ method: "POST", url: `/api/v1/media/jobs/${original.id}/${action}`, payload: body });
+        expect(replay.json().data.id).toBe(result.id);
+        expect(runtime.store.listMediaJobs().filter((job) => job.clientRequestId === body.clientRequestId)).toHaveLength(1);
+      }
+      expect(runtime.store.listMediaJobs()).toHaveLength(4);
+    } finally { await runtime.app.close(); }
+  });
+
   it("creates the well-known media routes disabled and preserves assignments", async () => {
     const runtime = createHost({ adapters: [new FakeEngineAdapter(), new FakeMediaEngineAdapter()] });
     try {
@@ -274,7 +321,7 @@ describe("Fitz host media jobs", () => {
       expect(first.statusCode).toBe(202);
       expect(second.statusCode).toBe(202);
 
-      const overflow = await runtime.app.inject({ method: "POST", url: "/api/v1/media/jobs", payload: { routeId: "image", modality: "image", params: { prompt: "overflow" } } });
+      const overflow = await runtime.app.inject({ method: "POST", url: "/api/v1/media/jobs", payload: { clientRequestId: "overflow-once", routeId: "image", modality: "image", params: { prompt: "overflow" } } });
       expect(overflow.statusCode, overflow.body).toBe(429);
       expect(overflow.headers["retry-after"]).toBe("2");
       expect(overflow.json().error).toEqual(expect.objectContaining({ code: "resource_busy", retryable: true }));
@@ -344,7 +391,11 @@ describe("Fitz host media jobs", () => {
   });
 
   it("keeps chat persistence working while media jobs stay out of inference_requests", async () => {
-    const runtime = createHost({ adapters: [new FakeEngineAdapter(), new FakeMediaEngineAdapter()] });
+    const runtime = createHost({
+      adapters: [new FakeEngineAdapter(), new FakeMediaEngineAdapter()],
+      // Fake chat loading must not depend on the developer's active GPU models.
+      resourceMonitor: { snapshot: async () => ({ capturedAt: new Date().toISOString(), totalRamMiB: 64_000, freeRamMiB: 48_000, totalVramMiB: 48_000, usedVramMiB: 0, freeVramMiB: 48_000, gpuTelemetryAvailable: true }) },
+    });
     try {
       await registerMediaRecipe(runtime, "h3-img", ["image"]);
       await assignRoute(runtime, "image", "h3-img");

@@ -87,13 +87,14 @@ export class ConversationMessageFeed {
     const strip = document.createElement("div");
     strip.className = "message-attachments";
     for (const attachment of attachments) {
+      const isImage = attachment.kind === "image" || attachment.mimeType.startsWith("image/");
       const button = document.createElement("button");
       button.type = "button";
-      button.className = `message-attachment${attachment.kind === "image" || attachment.mimeType.startsWith("image/") ? " image" : " file"}`;
+      button.className = `message-attachment${isImage ? " image" : " file"}`;
       button.dataset.attachmentId = attachment.id;
       button.setAttribute("aria-label", `Open attachment ${attachment.name}`);
       button.addEventListener("click", () => this.#options.openAttachment?.(attachment));
-      if (attachment.kind === "image" || attachment.mimeType.startsWith("image/")) {
+      if (isImage) {
         const image = document.createElement("img");
         image.alt = attachment.name;
         if (attachment.dataUrl) image.src = attachment.dataUrl;
@@ -104,11 +105,11 @@ export class ConversationMessageFeed {
         icon.className = "message-attachment-icon";
         icon.textContent = attachment.kind === "pdf" ? "PDF" : "FILE";
         button.append(icon);
+        const label = document.createElement("span");
+        label.className = "message-attachment-name";
+        label.textContent = attachment.name;
+        button.append(label);
       }
-      const label = document.createElement("span");
-      label.className = "message-attachment-name";
-      label.textContent = attachment.name;
-      button.append(label);
       strip.append(button);
     }
     return strip;

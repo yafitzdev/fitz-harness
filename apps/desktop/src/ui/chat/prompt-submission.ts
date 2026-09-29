@@ -3,6 +3,7 @@ import type { ComposerSubmission, PastedAttachment } from "./composer.js";
 import type { MediaCreationParams } from "./media-creation-form.js";
 import type { MessageAttachment } from "./conversation-message-feed.js";
 import { serializeComposerReferences } from "./composer-references.js";
+import { normalizeMediaSubmission } from "./media-command.js";
 
 export type PromptMessageContent = string | Array<{ type: "text"; text: string } | { type: "image_url"; image_url: { url: string } }>;
 
@@ -30,6 +31,7 @@ export interface PromptSubmissionOptions {
   setDraft: (value: string) => void;
   resetWarmup: () => void;
   activeIntentId?: () => string | undefined;
+  detachIntent?: (intentId: string | undefined) => void;
   waitForIntent?: (intentId: string | undefined) => Promise<void>;
   retireIntent?: (intentId: string | undefined) => void;
   releaseIntent?: (intentId: string | undefined) => void | Promise<void>;
@@ -38,6 +40,7 @@ export interface PromptSubmissionOptions {
   clearLanding: () => void;
   appendUser: (content: string, attachments?: readonly MessageAttachment[]) => HTMLElement | void;
   replaceUserAttachments?: (message: HTMLElement, attachments: readonly MessageAttachment[]) => void;
+  messageAttachments: (message: HTMLElement) => readonly MessageAttachment[];
   persistUserMessage: (sessionId: string, content: string, clientMessageId: string, attachmentIds?: string[], includeRecentImageResult?: boolean, runRequest?: Record<string, unknown>) => Promise<string>;
   appendSteer: (content: string) => HTMLElement;
   pushHistory: (content: string) => void;
@@ -144,7 +147,7 @@ export class PromptSubmissionController {
   get admitting(): boolean { return this.#pendingSubmission !== undefined; }
 
   async submit(submitted?: string | ComposerSubmission, existingUserMessage?: HTMLElement, persistedMessageId?: string): Promise<void> {
-    const captured = typeof submitted === "string" ? { content: submitted } : (submitted ?? this.#options.draft());
+    const captured = normalizeMediaSubmission(submitted ?? this.#options.draft());
     const submissionKey = pendingSubmissionKey(captured, existingUserMessage, persistedMessageId);
     if (this.#pendingSubmission) {
       const duplicate = submissionKey === this.#pendingSubmissionKey;
@@ -193,10 +196,10 @@ export class PromptSubmissionController {
     releaseAdmission: () => void,
     queued?: { settings: PromptRunSettings; detached: true; clientRequestId: string; onAccepted: () => void; onRejected: () => void },
   ): Promise<void> {
-    const draft = typeof submitted === "string" ? { content: submitted } : (submitted ?? this.#options.draft());
+    const draft = normalizeMediaSubmission(submitted ?? this.#options.draft());
     const content = contentWithReferences(draft).trim();
     const mediaCommand = draft.mediaCommand;
-    const executionIntentId = this.#options.activeIntentId?.();
+    const executionIntentId = existingUserMessage || queued?.detached ? undefined : this.#options.activeIntentId?.();
     if (!mediaCommand) this.#retryableMediaMessage = undefined;
     // Inline edit/regenerate reuses the durable user turn and must not consume
     // unrelated attachments that are still sitting in the composer.
@@ -276,14 +279,16 @@ export class PromptSubmissionController {
     // user reviews the prompt and parameters. Confirming submits the job
     // straight to the media pipeline so no model can refuse a tool call.
     if (mediaCommand) {
-      const mediaUploads = uploaded
-        .filter(({ attachment }) => attachment.kind === "image" || attachment.kind === "video" || attachment.kind === "audio");
-      const refs = mediaUploads
-        .map(({ artifact, attachment }): MediaGenerationReference => ({ artifactId: artifact.id, modality: attachment.kind as MediaModality }));
-      const referenceNames = mediaUploads.map(({ attachment, artifact }, index) => {
-        const name = attachment.name.trim() || artifact.name?.trim();
-        return name || `Reference ${index + 1}`;
-      });
+      const mediaAttachments = (existingUserMessage
+        ? this.#options.messageAttachments(existingUserMessage)
+        : uploaded.map(messageAttachment)).filter((attachment) => {
+          const modality = attachmentModality(attachment);
+          return mediaCommand === "image" ? modality === "image" : mediaCommand === "video" && modality !== undefined;
+        });
+      const refs = mediaAttachments.map((attachment): MediaGenerationReference => ({
+        artifactId: attachment.id, modality: attachmentModality(attachment)!,
+      }));
+      const referenceNames = mediaAttachments.map((attachment, index) => attachment.name.trim() || `Reference ${index + 1}`);
       const displayContent = `/${mediaCommand}${content ? ` ${content}` : ""}`;
       const mediaOperation: MediaGenerationOperation | undefined = mediaCommand === "image" && refs.length > 0
         ? "edit"
@@ -298,11 +303,13 @@ export class PromptSubmissionController {
         : undefined;
       if (!retryableMedia) this.#retryableMediaMessage = undefined;
       const clientMessageId = retryableMedia?.clientMessageId ?? crypto.randomUUID();
+      let durableMediaMessageId = persistedMessageId;
       if (!existingUserMessage) {
         try {
-          const referenceIds = mediaUploads.map(({ artifact }) => artifact.id);
-          if (referenceIds.length) await this.#options.persistUserMessage(sessionId, displayContent, clientMessageId, referenceIds);
-          else await this.#options.persistUserMessage(sessionId, displayContent, clientMessageId);
+          const referenceIds = mediaAttachments.map(({ id }) => id);
+          durableMediaMessageId = referenceIds.length
+            ? await this.#options.persistUserMessage(sessionId, displayContent, clientMessageId, referenceIds)
+            : await this.#options.persistUserMessage(sessionId, displayContent, clientMessageId);
         }
         catch (error) {
           this.#retryableMediaMessage = { sessionId, displayContent, clientMessageId };
@@ -315,20 +322,24 @@ export class PromptSubmissionController {
       if (this.#options.isSessionCurrent?.(sessionId) === false) return;
       this.#retryableMediaMessage = undefined;
       this.#retryableRun = undefined;
-      // Only consume references the media request actually captured. Files,
-      // PDFs, and every attachment on /audio remain staged for the next turn.
-      if (uploadable.length > 0) this.#options.consumeAttachments(uploadable);
-      this.#options.clearDraft({ preserveIntent: Boolean(executionIntentId) });
+      this.#options.detachIntent?.(executionIntentId);
+      // Keep submitted references staged until the actual media-job request is
+      // accepted. If the review card is cancelled or admission fails, the user
+      // can retry without finding and attaching the source image again.
+      if (!existingUserMessage && !queued?.detached) this.#options.clearDraft({ preserveIntent: Boolean(executionIntentId) });
       this.#options.clearLanding();
       if (!existingUserMessage) {
         const messageAttachments = uploaded.map(messageAttachment);
-        if (messageAttachments.length) this.#options.appendUser(displayContent, messageAttachments);
-        else this.#options.appendUser(displayContent);
+        const message = messageAttachments.length ? this.#options.appendUser(displayContent, messageAttachments) : this.#options.appendUser(displayContent);
+        if (message && durableMediaMessageId) (message.closest<HTMLElement>("article.message.user") ?? message).dataset.transcriptId = durableMediaMessageId;
       }
       if (displayContent && !existingUserMessage) this.#options.pushHistory(displayContent);
       this.#options.addTokenEstimate(displayContent);
       this.#options.refreshContext();
       const mediaJobRequestId = crypto.randomUUID();
+      let submitting = false;
+      let accepted = false;
+      let cancelled = false;
       this.#options.showMediaCreation({
         modality: mediaCommand,
         ...(mediaOperation ? { operation: mediaOperation } : {}),
@@ -336,11 +347,15 @@ export class PromptSubmissionController {
         refs,
         ...(referenceNames.length ? { referenceNames } : {}),
         ...(this.#options.requestMediaPromptProposal ? { requestProposal: this.#options.requestMediaPromptProposal } : {}),
-        onCancel: () => { void this.#options.releaseIntent?.(executionIntentId); },
+        onCancel: () => { cancelled = true; queued?.onRejected(); void this.#options.releaseIntent?.(executionIntentId); },
         submit: async (params) => {
+          if (submitting || accepted) return;
+          if (cancelled) throw staleConversationError();
+          submitting = true;
           try {
             if (this.#options.isSessionCurrent?.(sessionId) === false) throw staleConversationError();
             if (executionIntentId && this.#options.waitForIntent) await this.#options.waitForIntent(executionIntentId);
+            if (cancelled || this.#options.isSessionCurrent?.(sessionId) === false) throw staleConversationError();
             const submissionRefs = mediaReferencesForOperation(refs, mediaOperation, params.sourceReferenceIndex);
             const job = await this.#options.submitMedia({
               routeId: mediaCommand,
@@ -359,13 +374,20 @@ export class PromptSubmissionController {
               ...(params.fps !== undefined ? { fps: params.fps } : {}),
               ...(submissionRefs.length > 0 ? { refs: submissionRefs } : {}),
             });
-            if (this.#options.isSessionCurrent?.(sessionId) === false) return;
-            this.#options.onMediaJobSubmitted(job.id, mediaCommand);
+            accepted = true;
             this.#options.retireIntent?.(executionIntentId);
+            queued?.onAccepted();
+            if (this.#options.isSessionCurrent?.(sessionId) === false) return;
+            // This job now durably owns the captured references. Consume only
+            // that original snapshot: anything attached while the review card
+            // was open belongs to the next message and must remain staged.
+            if (uploadable.length > 0) this.#options.consumeAttachments(uploadable);
+            this.#options.onMediaJobSubmitted(job.id, mediaCommand);
           } catch (error) {
-            if (error instanceof Error && error.name === "AbortError") return;
-            this.#options.showError(this.#options.errorMessage(error));
+            if (!(error instanceof Error && error.name === "AbortError") && this.#options.isSessionCurrent?.(sessionId) !== false) this.#options.showError(this.#options.errorMessage(error));
             throw error;
+          } finally {
+            submitting = false;
           }
         },
       });
@@ -561,4 +583,11 @@ function messageAttachment(uploaded: UploadedAttachment): MessageAttachment {
     ...(uploaded.artifact.byteSize !== undefined ? { byteSize: uploaded.artifact.byteSize } : {}),
     ...(uploaded.attachment.dataUrl ? { dataUrl: uploaded.attachment.dataUrl } : {}),
   };
+}
+
+function attachmentModality(attachment: MessageAttachment): MediaModality | undefined {
+  for (const value of [attachment.kind, attachment.mimeType.split("/", 1)[0]]) {
+    if (value === "image" || value === "video" || value === "audio") return value;
+  }
+  return undefined;
 }

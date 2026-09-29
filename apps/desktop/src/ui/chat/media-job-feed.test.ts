@@ -40,6 +40,22 @@ function setup() {
 beforeEach(() => document.body.replaceChildren());
 
 describe("MediaJobFeed", () => {
+  it("ignores a retry response after the conversation is reset", async () => {
+    const { feed, messages, calls } = setup();
+    let complete!: (job: { id: string; modality: "video"; status: string }) => void;
+    calls.retry.mockImplementation(() => new Promise((resolve) => { complete = resolve; }));
+    feed.render({ id: "old-job", modality: "video", status: "failed" });
+    const first = feed.regenerate("old-job");
+    await feed.regenerate("old-job");
+    expect(calls.retry).toHaveBeenCalledOnce();
+    feed.reset();
+    messages.replaceChildren();
+    complete({ id: "new-job", modality: "video", status: "queued" });
+    await first;
+    expect(calls.watch).not.toHaveBeenCalled();
+    expect(messages.children).toHaveLength(0);
+  });
+
   it("shows engine preparation before media submission changes the queued status", () => {
     const { feed, messages } = setup();
     feed.render({ id: "job-loading", modality: "image", status: "queued", startupSteps: [
