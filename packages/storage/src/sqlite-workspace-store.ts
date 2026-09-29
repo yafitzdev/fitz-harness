@@ -143,6 +143,11 @@ export function projectAgentEvent(database: DatabaseSync, event: AgentEventEnvel
     if (files.length) workspace.upsertTranscriptEntry({ id: `agent-run:${event.runId}:changes`, sessionId, kind: "change-summary", role: "system", content: { runId: event.runId, files }, createdAt: event.timestamp });
   }
   const content = { ...event.data, runId: event.runId, eventSequence: event.sequence };
+  if (event.type === "run.progress" && event.data.verdict !== "checking") {
+    close("reasoning");
+    workspace.upsertTranscriptEntry({ id: `agent-run:${event.runId}:progress:${event.data.step}`, sessionId, kind: "run-notice", role: "system",
+      content: { ...content, type: "progress" }, createdAt: event.timestamp });
+  }
   if (event.type === "assistant.delta" || event.type === "reasoning.delta") {
     if (!event.data.text) return;
     const kind = event.type === "assistant.delta" ? "message" : "reasoning";

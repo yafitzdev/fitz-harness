@@ -26,6 +26,7 @@ import {
   TOOL_SEARCH_TOOL,
 } from "./tool-search.js";
 import { bundledWebAccessExtensionDir, isBundledCorePiPackage } from "./core-tools.js";
+import { createProgressJudge, RunProgressMonitor, wrapUpInstruction, WRAP_UP_MAX_TOKENS, WRAP_UP_TIMEOUT_MS, type ProgressJudge } from "./progress-check.js";
 
 type PiEvent =
   | { type: "message_start"; message: { role?: string; content?: unknown } }
@@ -75,6 +76,7 @@ export type SubagentRoute = "default" | "fast" | "smart";
 export type SubagentRouteBudget = Readonly<Record<SubagentRoute, number>>;
 export interface PiRunPlanPolicy {
   initialInstruction: string;
+  snapshot?(): unknown;
   /** False while a run can still answer directly without tool work. */
   required?(): boolean;
   admissionReason(toolCall: PiToolCall): string | undefined;
@@ -134,6 +136,9 @@ export type PiSessionFactory = (options: {
   /** Registry-size cutoff after which runtime-owned tool discovery replaces
    * non-essential tool schemas. Explicit activeTools allowlists bypass it. */
   toolSearchThreshold?: number;
+  /** Awaited before every model round; outside fallible extension hooks. */
+  beforeModelRound?: (signal: AbortSignal) => Promise<string | undefined>;
+  isWrappingUp?: () => boolean;
 }) => Promise<PiSession>;
 export interface PiAgentRuntimeOptions {
   cwd?: string | ((request: AgentRunRequest) => string);
@@ -177,6 +182,9 @@ export interface PiAgentRuntimeOptions {
   forwardWorkContext?: boolean;
   /** Auto-enable tool_search once the full registry grows beyond this size. */
   toolSearchThreshold?: number;
+  /** Dependency injection for offline evaluation. Production uses the current route. */
+  progressJudge?: ProgressJudge;
+  progressLimits?: { checkpoints?: readonly number[]; maxSteps?: number; timeoutMs?: number; wrapUpTimeoutMs?: number };
 }
 
 export interface ToolResultSpillRequest {
@@ -236,6 +244,8 @@ export class PiAgentRuntime implements AgentRuntime {
   readonly #runPlan: ((request: AgentRunRequest, context?: AgentRuntimeRunOptions) => PiRunPlanPolicy | undefined) | undefined;
   readonly #forwardWorkContext: boolean;
   readonly #toolSearchThreshold: number;
+  readonly #progressJudge: ProgressJudge | undefined;
+  readonly #progressLimits: PiAgentRuntimeOptions["progressLimits"];
   constructor(options: PiAgentRuntimeOptions = {}) {
     this.#cwd = options.cwd ?? process.cwd();
     this.#tools = options.tools ?? CODING_TOOLS;
@@ -260,6 +270,8 @@ export class PiAgentRuntime implements AgentRuntime {
     this.#runPlan = options.runPlan;
     this.#forwardWorkContext = options.forwardWorkContext ?? false;
     this.#toolSearchThreshold = options.toolSearchThreshold ?? DEFAULT_TOOL_SEARCH_THRESHOLD;
+    this.#progressJudge = options.progressJudge;
+    this.#progressLimits = options.progressLimits;
   }
   run(request: AgentRunRequest, signal?: AbortSignal, options?: AgentRuntimeRunOptions): AgentRuntimeRun {
     const channel = new EventChannel(); let session: PiSession | undefined; const controller = new AbortController();
@@ -292,6 +304,19 @@ export class PiAgentRuntime implements AgentRuntime {
     const customTools = this.#customTools?.({ cwd, ...(options?.runId ? { runId: options.runId } : {}), request }) ?? [];
     const hasSubagentTool = customTools.some((tool) => tool.name === "subagent");
     const promptInput = preparePromptInput(request.messages);
+    let wrapUpTimer: ReturnType<typeof setTimeout> | undefined;
+    let wrapUpFailure = false;
+    const { intentReservationId: _reservation, ...checkContext } = options ?? {};
+    const progress = new RunProgressMonitor({
+      query: promptInput.text,
+      judge: this.#progressJudge ?? createProgressJudge({ baseUrl: this.#baseUrl, apiKey: this.#apiKey, routeId: request.model,
+        ...(this.#forwardWorkContext && options ? { headers: workContextHeaders(checkContext) } : {}),
+        ...(reasoningControls?.enabled ? { chatTemplateKwargs: { [reasoningControls.enabled]: false } } : {}),
+      }),
+      emit: (update) => channel.push({ type: "run.progress", update }),
+      plan: () => runPlan?.snapshot?.() ?? { phase: runPlan?.phase() ?? "missing" },
+      ...this.#progressLimits,
+    });
     const initialInstructions = [runPlan?.initialInstruction, delegation.initialPromptInstruction(), workTools.initialInstruction()].filter((value): value is string => Boolean(value));
     const sessionTask = (async () => {
       if (delegation.requiresInitialFanout && !hasSubagentTool) {
@@ -316,6 +341,7 @@ export class PiAgentRuntime implements AgentRuntime {
         ...(this.#spillToolResult ? { spillResult: (spill) => this.#spillToolResult!({ ...spill, ...(options?.runId ? { runId: options.runId } : {}), ...(request.sessionId ? { sessionId: request.sessionId } : {}) }) } : {}),
         ...(compaction ? { compaction } : {}),
         approveTool: (toolCall) => {
+          if (progress.stop) return Promise.resolve({ allowed: false, reason: "The runtime has closed all tools for the final response." });
           const admissionReason = runPlan?.admissionReason(toolCall) ?? delegation.admissionReason(toolCall) ?? workTools.admissionReason(toolCall);
           if (admissionReason) return Promise.resolve({ allowed: false, reason: admissionReason });
           return this.#approveTool(request.accessMode ?? "full", toolCall, controller.signal, channel).then((decision) => {
@@ -325,6 +351,7 @@ export class PiAgentRuntime implements AgentRuntime {
         },
         ...(this.#toolPolicy || this.#requestToolApproval
           ? { evaluateTool: async (toolCall) => {
+              if (progress.stop) return { action: "block" as const, reason: "The runtime has closed all tools for the final response." };
               const admissionReason = runPlan?.admissionReason(toolCall) ?? delegation.admissionReason(toolCall) ?? workTools.admissionReason(toolCall);
               if (admissionReason) return { action: "block" as const, reason: admissionReason };
               const outcome = await this.#evaluateTool(cwd, request.accessMode ?? "full", request.sessionId, options?.runId, toolCall, controller.signal, channel);
@@ -342,6 +369,14 @@ export class PiAgentRuntime implements AgentRuntime {
         ...(promptInput.requestInstructions.length ? { requestInstructions: promptInput.requestInstructions } : {}),
         ...(initialInstructions.length ? { runInstructions: initialInstructions } : {}),
         toolSearchThreshold: this.#toolSearchThreshold,
+        isWrappingUp: () => Boolean(progress.stop),
+        beforeModelRound: async (signal) => {
+          const mode = await progress.beforeRound(AbortSignal.any([signal, controller.signal]));
+          if (mode !== "wrap_up") return undefined;
+          outputState?.beginLimitedAnswer();
+          wrapUpTimer = setTimeout(() => { wrapUpFailure = true; void session?.abort(); }, this.#progressLimits?.wrapUpTimeoutMs ?? WRAP_UP_TIMEOUT_MS);
+          return wrapUpInstruction(progress.stop!);
+        },
       }); session = created; if (controller.signal.aborted) { await created.abort(); throw abortError(); }
       return created;
     })();
@@ -369,6 +404,11 @@ export class PiAgentRuntime implements AgentRuntime {
       let completedToolCalls = 0;
       const unsubscribe = activeSession.subscribe((event) => {
         const failure = piFailure(event);
+        if (failure && progress.stop && !controller.signal.aborted) {
+          wrapUpFailure = true;
+          queueMicrotask(() => void activeSession.abort().catch(() => undefined));
+          return;
+        }
         if (failure) { failActiveSession(failure); return; }
         if (event.type === "message_start" && event.message?.role === "user") {
           if (!sawInitialUserMessage) { sawInitialUserMessage = true; return; }
@@ -380,6 +420,12 @@ export class PiAgentRuntime implements AgentRuntime {
         if (event.type === "tool_execution_start") output.beforeToolStart(event.toolCallId, isPlanReadyCall(event));
         const translated = translateEvent(event);
         if (translated) {
+          let observed = translated;
+          if (translated.type === "tool.completed" && this.#redactToolResult && translated.result && typeof translated.result === "object" && "content" in translated.result && Array.isArray(translated.result.content)) {
+            const content = this.#redactToolResult({ toolName: translated.toolName, content: translated.result.content });
+            if (content) observed = { ...translated, result: { ...translated.result, content } };
+          }
+          progress.observe(observed);
           const delegationOutput = translated.type === "assistant.delta" || translated.type === "reasoning.delta" || translated.type === "reasoning.completed";
           if (!(delegation.shouldSuppressModelOutput && delegationOutput)) {
             output.accept(translated);
@@ -403,7 +449,8 @@ export class PiAgentRuntime implements AgentRuntime {
       }); try {
         const prompt = async (text: string, images?: PiImageContent[]) => {
           try { await activeSession.prompt(text, images); }
-          catch (error) { if (!output.shouldIgnorePromptError) throw error; }
+          catch (error) { if (!output.shouldIgnorePromptError && !progress.stop) throw error; if (progress.stop) wrapUpFailure = true; }
+          if (wrapUpFailure) output.discardLimitedAnswer();
           output.settleAfterPrompt();
         };
         const internalPrompt = async (purpose: PiInternalPromptPurpose, text: string) => {
@@ -411,7 +458,8 @@ export class PiAgentRuntime implements AgentRuntime {
           try {
             if (activeSession.promptControl) {
               try { await activeSession.promptControl(purpose, text); }
-              catch (error) { if (!output.shouldIgnorePromptError) throw error; }
+              catch (error) { if (!output.shouldIgnorePromptError && !progress.stop) throw error; if (progress.stop) wrapUpFailure = true; }
+              if (wrapUpFailure) output.discardLimitedAnswer();
               output.settleAfterPrompt();
             } else {
               await prompt(runtimeControlPrompt(purpose, text));
@@ -422,8 +470,21 @@ export class PiAgentRuntime implements AgentRuntime {
         await prompt(promptInput.text, promptInput.images);
         if (output.phase === "media-handoff") { channel.close(); return; }
         if (controller.signal.aborted) throw abortError();
+        const finishLimited = () => {
+          if (controller.signal.aborted) throw abortError();
+          if (!progress.stop) return false;
+          if (wrapUpTimer) clearTimeout(wrapUpTimer);
+          output.settleAfterPrompt();
+          if (!output.sawFinalAssistant) {
+            channel.push({ type: "assistant.delta", text: `Stopped after ${progress.stop.step} steps. ${wrapUpFailure ? "The final summary could not be generated. " : ""}The recorded findings and tool results are preserved above; unfinished work has not been marked complete.` });
+          }
+          channel.close();
+          return true;
+        };
+        if (finishLimited()) return;
         if (delegation.requiresInitialFanout && !delegation.initialFanoutComplete) {
           await internalPrompt("delegation", delegation.retryPrompt());
+          if (finishLimited()) return;
         }
         if (delegation.requiresInitialFanout && !delegation.initialFanoutComplete) throw delegation.missingFanoutError();
         if (request.delegation && !output.hasWorkerReportCandidate) {
@@ -431,6 +492,7 @@ export class PiAgentRuntime implements AgentRuntime {
           for (let attempt = 0; attempt < 2 && !output.hasWorkerReportCandidate; attempt += 1) {
             await internalPrompt("worker-report", reportPrompt);
             if (controller.signal.aborted) throw abortError();
+            if (finishLimited()) return;
           }
         }
         let planRetries = 0;
@@ -441,6 +503,7 @@ export class PiAgentRuntime implements AgentRuntime {
           const completedToolsBefore = completedToolCalls;
           await internalPrompt("plan", issue);
           if (controller.signal.aborted) throw abortError();
+          if (finishLimited()) return;
           const nextIssue = runPlan?.completionIssue();
           stalledPlanContinuations = nextIssue === issue && completedToolCalls === completedToolsBefore
             ? stalledPlanContinuations + 1
@@ -453,14 +516,17 @@ export class PiAgentRuntime implements AgentRuntime {
         for (let attempt = 0; runPlan?.phase() === "ready_for_answer" && !output.sawFinalAssistant && attempt < 3; attempt += 1) {
           await internalPrompt("plan", "Prerequisite work is complete. Provide exactly one complete, standalone final answer now. Do not call tools and do not refer to any earlier draft.");
           if (controller.signal.aborted) throw abortError();
+          if (finishLimited()) return;
         }
         const completionError = output.finish();
         if (completionError) throw completionError;
         channel.close();
-      } finally { unsubscribe(); activeSession.dispose(); }
+      } finally { if (wrapUpTimer) clearTimeout(wrapUpTimer); unsubscribe(); activeSession.dispose(); }
     } catch (error) { if (outputState?.phase === "media-handoff") channel.close(); else channel.fail(error); } })();
     const steer = async (text: string): Promise<void> => {
       if (controller.signal.aborted) throw abortError();
+      if (progress.stop) throw new Error("This run is wrapping up. Send further instructions as a new message.");
+      progress.observe({ type: "user.steer", text });
       const activeSession = await sessionTask;
       await activeSession.steer(text);
     };
@@ -658,6 +724,17 @@ async function createSdkSession(options: Parameters<PiSessionFactory>[0]): Promi
               : constrained,
           };
         });
+        pi.on("before_provider_request", (event) => {
+          if (!options.isWrappingUp?.() || !event.payload || typeof event.payload !== "object") return;
+          const payload = { ...event.payload } as Record<string, unknown>;
+          delete payload.tools;
+          payload.tool_choice = "none";
+          payload.max_tokens = Math.min(options.maxTokens, WRAP_UP_MAX_TOKENS);
+          if (options.reasoningControls?.enabled) {
+            payload.chat_template_kwargs = { [options.reasoningControls.enabled]: false };
+          }
+          return payload;
+        });
         const acquireLease = async (event: PiToolCall): Promise<undefined> => {
           if (!options.acquireToolLease) return undefined;
           activeToolLeases.get(event.toolCallId)?.();
@@ -785,6 +862,18 @@ async function createSdkSession(options: Parameters<PiSessionFactory>[0]): Promi
   const previousTransformContext = session.agent.transformContext;
   session.agent.transformContext = async (messages, signal) => {
     const transformed = previousTransformContext ? await previousTransformContext(messages, signal) : messages;
+    const instruction = await options.beforeModelRound?.(signal ?? new AbortController().signal);
+    if (instruction) {
+      // This is outside extension dispatch (which catches and ignores errors).
+      // The finalization gate cannot be bypassed by extension error handling or
+      // repeated tool requests. Both the transcript schemas and execution registry close.
+      session.setActiveToolsByName([]);
+      settingsManager.applyOverrides({ retry: { enabled: false } });
+      const basePrompt = transformed.filter((message) => message.role === "system")
+        .map((message) => extractTextFromMessageContent(message.content)).join("\n\n");
+      return [{ role: "system" as const, content: `${basePrompt}\n\n${runtimeControlPrompt("progress-wrap-up", instruction)}`, toolsAdded: [], timestamp: Date.now() },
+        ...withoutAssistantTextForTools(transformed, withheldAnswerToolCalls).filter((message) => message.role !== "system")];
+    }
     return withoutAssistantTextForTools(transformed, withheldAnswerToolCalls);
   };
   serializeWorkspaceMutationTools(session.agent.state.tools);

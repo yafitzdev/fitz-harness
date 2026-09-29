@@ -8,6 +8,22 @@ export type ToolAccessMode = "full" | "ask" | "read-only";
  * user-facing Medium tier so existing sessions and clients remain compatible. */
 export type AgentEffort = "light" | "normal" | "high";
 
+export interface AgentProgressUpdate {
+  step: number;
+  verdict: "checking" | "continue" | "wrap_up" | "unavailable";
+  source: "judge" | "step_limit";
+  reason: string;
+  evidenceSteps: number[];
+}
+
+export function progressUpdateText(update: AgentProgressUpdate): string {
+  const label = update.verdict === "checking" ? "Progress check"
+    : update.verdict === "continue" ? "Progress check: continuing"
+    : update.verdict === "unavailable" ? "Progress check unavailable"
+    : update.source === "step_limit" ? "Execution limit reached: wrapping up" : "Progress check: wrapping up";
+  return `${label} · step ${update.step}. ${update.reason}`;
+}
+
 /** System-owned, versioned dispatch behavior. Recipes configure anonymous
  * worker capacity; the orchestrator selects one of these roles per dispatch. */
 export interface SubagentRoleDefinition {
@@ -87,7 +103,7 @@ export interface BrowserAgentContext { endpoint: string; token: string; url: str
 export interface AgentRunRequest { model: string; messages: ChatMessage[]; attachments?: AgentAttachmentReference[]; effort?: AgentEffort; maxTokens?: number; temperature?: number; sessionId?: string; accessMode?: ToolAccessMode; clientRequestId?: string; clientRetryCount?: number; delegation?: AgentDelegation; browserContext?: BrowserAgentContext; /** Client intent adopted by the host before agent admission. */ executionIntentId?: string; /** Internal reservation token forwarded to the first model request. */ intentReservationId?: string }
 export interface AgentRunRecord { id: string; routeId: string; status: AgentRunStatus; createdAt: string; updatedAt: string; lastSequence: number; ownerUserId?: string; ownerDeviceId?: string; sessionId?: string; error?: string; resumeOfRunId?: string; resumable?: boolean; checkpoint?: AgentRunCheckpoint }
 export interface AgentQueueItem { runId: string; routeId: string; status: "running" | "queued"; position: number; depth: number; createdAt: string; ownerUserId?: string; sessionId?: string; sessionTitle?: string; projectName?: string }
-export type AgentEventType = "run.created" | "run.queue.updated" | "run.retry" | "run.started" | "model.request.updated" | "model.startup.updated" | "prompt.provenance" | "assistant.delta" | "assistant.completed" | "reasoning.delta" | "reasoning.completed" | "user.steer" | "tool.approval.requested" | "tool.approval.resolved" | "tool.started" | "tool.completed" | "run.completed" | "run.failed" | "run.cancelled" | "run.interrupted";
+export type AgentEventType = "run.created" | "run.queue.updated" | "run.retry" | "run.started" | "run.progress" | "model.request.updated" | "model.startup.updated" | "prompt.provenance" | "assistant.delta" | "assistant.completed" | "reasoning.delta" | "reasoning.completed" | "user.steer" | "tool.approval.requested" | "tool.approval.resolved" | "tool.started" | "tool.completed" | "run.completed" | "run.failed" | "run.cancelled" | "run.interrupted";
 export interface AgentEventEnvelope { protocolVersion: typeof AGENT_PROTOCOL_VERSION; runId: string; sequence: number; timestamp: string; type: AgentEventType; data: Readonly<Record<string, unknown>> }
 
 export interface SessionQueuedMessage {

@@ -58,6 +58,17 @@ function setup(overrides: Partial<AgentEventProjectorOptions> = {}) {
 }
 
 describe("AgentEventProjector", () => {
+  it("shows progress-check status and preserves the verdict in the work stream", async () => {
+    const { projector, activity, calls } = setup();
+    await projector.apply({ sequence: 1, type: "run.progress", data: { step: 50, source: "judge", verdict: "checking", reason: "Checking", evidenceSteps: [] } });
+    expect(calls.setStatus).toHaveBeenLastCalledWith("Checking progress", "active");
+    expect(activity.appendReasoning).not.toHaveBeenCalled();
+    await projector.apply({ sequence: 2, type: "run.progress", data: { step: 50, source: "judge", verdict: "wrap_up", reason: "Repeated exploration", evidenceSteps: [49] } });
+    expect(calls.setStatus).toHaveBeenLastCalledWith("Wrapping up", "active");
+    expect(activity.appendReasoningDelta).toHaveBeenCalledWith(expect.anything(), "Progress check: wrapping up · step 50. Repeated exploration");
+    expect(activity.completeReasoning).toHaveBeenCalled();
+    expect(calls.addTokenEstimate).not.toHaveBeenCalled();
+  });
   it("renders a genuine subsequent model load after the first response", async () => {
     const { projector, activity } = setup();
     await projector.apply({ sequence: 1, type: "run.started", data: {} });

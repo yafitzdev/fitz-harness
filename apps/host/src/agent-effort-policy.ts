@@ -1,14 +1,6 @@
 import type { SubagentRouteBudget } from "@fitz/agent-pi";
 import type { AgentEffort } from "@fitz/protocol";
 
-/** Engine-independent circuit breaker for root-agent exploration. These do not
- * change context size; they bound sequential tool-loop work at each effort. */
-export const ROOT_AGENT_TOOL_CALL_BUDGETS: Readonly<Record<AgentEffort, number>> = {
-  light: 100,
-  normal: 100,
-  high: 100,
-};
-
 export const CLOUD_SUBAGENT_EFFORT_BUDGETS: Readonly<Record<AgentEffort, Readonly<Record<"fast" | "smart", SubagentRouteBudget>>>> = {
   light: {
     fast: { default: 0, fast: 0, smart: 0 },
@@ -28,8 +20,4 @@ export function localWorkerBudget(effort: AgentEffort, configuredWorkers: number
   if (effort === "light") return 0;
   if (effort === "normal") return Math.min(1, configuredWorkers);
   return configuredWorkers;
-}
-
-export function rootAgentToolCallBudget(effort: AgentEffort | undefined): number {
-  return ROOT_AGENT_TOOL_CALL_BUDGETS[effort ?? "normal"];
 }

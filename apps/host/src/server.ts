@@ -41,7 +41,6 @@ import { LOCAL_OWNER_ID } from "./user-route-resolver.js";
 import { HostingService } from "./hosting-service.js";
 import { createAgentRunPlanPolicy } from "./agent-plan-tools.js";
 import { buildCustomToolDefinitions, listCustomToolSummaries } from "./custom-tools.js";
-import { rootAgentToolCallBudget } from "./agent-effort-policy.js";
 import { ToolResultSpillStore } from "./tool-result-spill-store.js";
 import type { Recipe, ResolvedAgentTopology } from "@fitz/protocol";
 
@@ -210,7 +209,6 @@ const runtime = createHost({
       thinkingLevel: (request) => request.effort === "high" ? "high" : request.effort === "light" ? "low" : "medium",
       reasoningControls: (request, context) => reasoningControlsForAgentRequest(store, request, context?.ownerUserId),
       supportsStrictMode: (request, context) => strictToolSchemasForAgentRequest(store, request, context?.ownerUserId),
-      toolCallBudget: (request) => rootAgentToolCallBudget(request.effort),
       forwardWorkContext: Boolean(internalAgentToken),
       // The pi session's context window must match the recipe the route resolves to
       // (e.g. 131072 for consumer/DeepSeek routes, 100000 for ninfer), not a fixed default.

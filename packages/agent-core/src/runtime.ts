@@ -1,6 +1,7 @@
-import type { AgentRunRequest } from "@fitz/protocol";
+import type { AgentRunRequest, AgentProgressUpdate } from "@fitz/protocol";
 
 export type AgentRuntimeEvent =
+  | { type: "run.progress"; update: AgentProgressUpdate }
   | { type: "prompt.provenance"; id: string; version: number; sha256: string; sections: string[] }
   | { type: "assistant.delta"; text: string }
   | { type: "reasoning.delta"; text: string }
