@@ -299,6 +299,7 @@ export function createHost(options: CreateHostOptions = {}): HostRuntime {
   const metrics = new MetricsRegistry();
   const scheduler = new InferenceScheduler(routes, lifecycle, events, {
     ...options.schedulerOptions,
+    onLocalRecoveryNeeded: async () => { await restoreDefaultAfterResidency?.(); },
     // One local model remains resident. Recipes opt into small batched
     // generation through maxConcurrentGenerations; other engines stay serial.
     gpuConcurrency: options.schedulerOptions?.gpuConcurrency ?? 3,

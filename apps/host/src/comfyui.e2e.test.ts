@@ -1,8 +1,6 @@
-import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
-import { once } from "node:events";
-import { createServer } from "node:http";
+import { dirname } from "node:path";
 import { fileURLToPath } from "node:url";
-import { afterEach, describe, expect, it } from "vitest";
+import { describe, expect, it } from "vitest";
 import { FakeEngineAdapter } from "@fitz/inference-core/testing";
 import { ComfyUIEngineAdapter, substituteWorkflow } from "@fitz/adapter-comfyui";
 import { createHost, type HostRuntime } from "./create-app.js";
@@ -12,12 +10,6 @@ import { testThermalGuard } from "./test-thermal.js";
 const FIXTURE = fileURLToPath(new URL("../../../packages/adapter-comfyui/src/fixtures/comfyui-server.mjs", import.meta.url));
 /** Matches the fixture's canonical video output bytes. */
 const FIXTURE_VIDEO_BYTES = [0x1a, 0x45, 0xdf, 0xa3, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x1f, 0x66, 0x69, 0x74, 0x7a];
-
-const children: Array<ChildProcessWithoutNullStreams> = [];
-
-afterEach(() => {
-  for (const child of children.splice(0)) child.kill("SIGKILL");
-});
 
 describe("MiniMax H3 via ComfyUI (PR 7)", () => {
   it("seeds the official H3 video route without inventing an image recipe", async () => {
@@ -212,11 +204,6 @@ describe("MiniMax H3 via ComfyUI (PR 7)", () => {
   });
 
   it("runs a video generation end-to-end through the host pipeline", async () => {
-    const fixturePort = await unusedPort();
-    const child = spawn(process.execPath, [FIXTURE, "--listen", "127.0.0.1", "--port", String(fixturePort), "--progress-per-poll", "0.5"]);
-    children.push(child);
-    await waitForHttp(fixturePort);
-
     const comfyui = new ComfyUIEngineAdapter({ validatePaths: false, pollIntervalMs: 10, defaultPollIntervalMs: 1, readinessTimeoutMs: 5_000 });
     const runtime = createHost({
       adapters: [new FakeEngineAdapter(), comfyui],
@@ -236,7 +223,11 @@ describe("MiniMax H3 via ComfyUI (PR 7)", () => {
       thermalGuard: testThermalGuard(),
     });
     try {
-      await registerRecipe(runtime, h3VideoRecipe(`http://127.0.0.1:${fixturePort}`));
+      const recipe = createComfyUIPlaybook({
+        engineDir: dirname(FIXTURE), executable: process.execPath,
+        entrypoint: FIXTURE, launchArgs: ["--progress-per-poll", "0.5"],
+      }).recipes[0]!;
+      await registerRecipe(runtime, recipe);
       const assigned = await runtime.app.inject({
         method: "PUT",
         url: "/api/v1/management/routes/video",
@@ -265,36 +256,7 @@ describe("MiniMax H3 via ComfyUI (PR 7)", () => {
   });
 });
 
-function h3VideoRecipe(baseUrl: string) {
-  return createComfyUIPlaybook({ engineDir: ".", baseUrl }).recipes[0]!;
-}
-
 async function registerRecipe(runtime: HostRuntime, recipe: Recipe): Promise<void> {
   const response = await runtime.app.inject({ method: "PUT", url: `/api/v1/management/recipes/${recipe.id}`, payload: recipe });
   expect(response.statusCode, response.body).toBe(200);
-}
-
-async function unusedPort(): Promise<number> {
-  const server = createServer();
-  server.listen(0, "127.0.0.1");
-  await once(server, "listening");
-  const address = server.address();
-  if (!address || typeof address === "string") throw new Error("Expected TCP address");
-  const port = address.port;
-  await new Promise<void>((resolve) => server.close(() => resolve()));
-  return port;
-}
-
-async function waitForHttp(port: number): Promise<void> {
-  const deadline = Date.now() + 5_000;
-  while (Date.now() < deadline) {
-    try {
-      const response = await fetch(`http://127.0.0.1:${port}/system_stats`);
-      if (response.ok) return;
-    } catch {
-      // not up yet
-    }
-    await new Promise((resolve) => setTimeout(resolve, 25));
-  }
-  throw new Error(`Fixture server on port ${port} did not become ready`);
 }

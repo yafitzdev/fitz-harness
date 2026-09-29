@@ -76,6 +76,9 @@ Credentials are stored by the desktop using Electron safe storage and are regist
 
 ## Runtime adapters and test support
 
+All managed local adapters follow the [shared lifecycle and ownership contract](model-lifecycle.md).
+Model switches await verified eviction; warmups and recovery use the same admission path.
+
 - **NInfer**: managed local text engine optimized for its supported model set. A model profile selects
   its compatible engine checkout, so Qwen 3.8 Flash Next uses `ninfer-ext` without moving the older
   Qwen recipes away from `ninfer`. Its text-optimized profile uses the complete four-part NVFP4

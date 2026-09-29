@@ -65,7 +65,7 @@ describe("ComfyUIEngineAdapter integration", () => {
     expect(poll.status).toBe("completed");
     expect(poll.result?.mimeType).toBe("video/mp4");
 
-    await expect(adapter.stop(instance, "graceful")).resolves.toMatchObject({ stopped: true, detail: "External endpoint left running" });
+    await expect(adapter.stop(instance, "graceful")).resolves.toMatchObject({ stopped: false, detail: expect.stringContaining("Cannot verify eviction") });
     await expect(adapter.inspect(instance)).resolves.toMatchObject({ healthy: true, modelId: "h3" });
     running.pop();
     child.kill("SIGKILL");

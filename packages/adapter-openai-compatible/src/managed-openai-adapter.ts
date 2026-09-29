@@ -1,8 +1,8 @@
 import { randomUUID } from "node:crypto";
 import { posix } from "node:path";
-import { execFile, spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
-import { promisify } from "node:util";
-import type { Readable } from "node:stream";
+import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
+import { MANAGED_LINUX_SHELL, managedLinuxLaunchScript, captureManagedProcessLines, waitForManagedProcessSpawn, stopManagedProcess, type ManagedGuestProcess } from "@fitz/inference-core";
+import { managedProcessOwnerId, recoverManagedRuntimes } from "@fitz/inference-core";
 import type {
   EngineAdapter,
   InstanceInspection,
@@ -35,7 +35,6 @@ export interface ManagedLinuxRuntimeTarget {
   user?: string;
 }
 
-const execFileAsync = promisify(execFile);
 
 export interface ManagedOpenAIHandle {
   id: string;
@@ -50,7 +49,7 @@ export interface ManagedOpenAIHandle {
   healthResponse?: Record<string, string | number | boolean>;
   readinessTimeoutMs: number;
   startupProgress?: EngineStartupProgress;
-  guestProcess?: { pid?: number; distribution: string };
+  guestProcess?: ManagedGuestProcess;
 }
 
 export class ManagedOpenAIEngineAdapter implements EngineAdapter<ManagedOpenAIHandle> {
@@ -60,8 +59,10 @@ export class ManagedOpenAIEngineAdapter implements EngineAdapter<ManagedOpenAIHa
   readonly #stopTimeoutMs: number;
   readonly #linuxRuntimes: ReadonlyMap<string, ManagedLinuxRuntimeTarget>;
   readonly #allocateManagedPort: typeof allocateManagedPort;
+  readonly #processOwnerId: string;
 
-  constructor(options: { fetch?: typeof globalThis.fetch; pollIntervalMs?: number; stopTimeoutMs?: number; linuxRuntimes?: ReadonlyMap<string, ManagedLinuxRuntimeTarget>; allocateManagedPort?: typeof allocateManagedPort } = {}) {
+  constructor(options: { processOwnerId?: string; fetch?: typeof globalThis.fetch; pollIntervalMs?: number; stopTimeoutMs?: number; linuxRuntimes?: ReadonlyMap<string, ManagedLinuxRuntimeTarget>; allocateManagedPort?: typeof allocateManagedPort } = {}) {
+    this.#processOwnerId = options.processOwnerId ?? managedProcessOwnerId();
     this.#fetch = options.fetch ?? globalThis.fetch;
     this.#pollIntervalMs = options.pollIntervalMs ?? 250;
     this.#stopTimeoutMs = options.stopTimeoutMs ?? 10_000;
@@ -72,6 +73,10 @@ export class ManagedOpenAIEngineAdapter implements EngineAdapter<ManagedOpenAIHa
   async validateRecipe(recipe: Recipe): Promise<ValidationReport> {
     const issues = validateManagedOpenAIConfiguration(recipe);
     return { valid: issues.every((issue) => issue.level !== "error"), issues };
+  }
+
+  recoverLocalResources(): Promise<StopReport> {
+    return recoverManagedRuntimes(this.#linuxRuntimes.values(), this.#processOwnerId);
   }
 
   async estimateResources(_recipe: Recipe): Promise<ResourceEstimate> { return {}; }
@@ -98,7 +103,7 @@ export class ManagedOpenAIEngineAdapter implements EngineAdapter<ManagedOpenAIHa
       : [command, ...args];
     return {
       executable: "wsl.exe",
-      args: ["-d", target.distribution, "-u", target.user ?? "root", "--", "sh", "-s", "--", workingDirectory, ...guestCommand],
+      args: ["-d", target.distribution, "-u", target.user ?? "root", "--", ...MANAGED_LINUX_SHELL, workingDirectory, ...guestCommand],
       env: {}, internalHost: allocation.host, internalPort: port,
     };
   }
@@ -108,14 +113,11 @@ export class ManagedOpenAIEngineAdapter implements EngineAdapter<ManagedOpenAIHa
     const config = readManagedOpenAIConfiguration(recipe);
     const child = spawn(spec.executable, spec.args, { ...(spec.cwd ? { cwd: spec.cwd } : {}), env: { ...process.env, ...spec.env }, shell: false, windowsHide: true, stdio: "pipe" });
     const logs: string[] = [];
-    const guestProcess: { pid?: number; distribution: string } = { distribution: this.#linuxRuntimes.get(config.runtimeId)!.distribution };
-    captureLines(child.stdout, logs, "stdout");
-    captureLines(child.stderr, logs, "stderr", (line) => {
-      const match = /^__FITZ_GUEST_PID=(\d+)$/.exec(line);
-      if (match) guestProcess.pid = Number.parseInt(match[1]!, 10);
-    });
-    child.stdin.end('cd "$1"\nprintf "__FITZ_GUEST_PID=%s\\n" "$$" >&2\nshift\nexec "$@"\n');
-    await waitForSpawn(child, signal);
+    const guestProcess: ManagedGuestProcess = { ...this.#linuxRuntimes.get(config.runtimeId)! };
+    captureManagedProcessLines(child.stdout, logs, "stdout");
+    captureManagedProcessLines(child.stderr, logs, "stderr", guestProcess);
+    child.stdin.end(managedLinuxLaunchScript(true, this.#processOwnerId));
+    await waitForManagedProcessSpawn(child);
     return {
       id: randomUUID(), recipeId: recipe.id, modelId: recipe.modelId,
       baseUrl: `http://${spec.internalHost}:${spec.internalPort}`, startedAt: new Date(), process: child,
@@ -161,17 +163,7 @@ export class ManagedOpenAIEngineAdapter implements EngineAdapter<ManagedOpenAIHa
   }
 
   async stop(instance: ManagedOpenAIHandle, mode: StopMode): Promise<StopReport> {
-    if (hasExited(instance.process)) return { stopped: true };
-    const guestPid = instance.guestProcess?.pid;
-    if (guestPid) await signalGuest({ pid: guestPid, distribution: instance.guestProcess!.distribution }, mode === "force" ? "KILL" : "TERM");
-    else instance.process.kill(mode === "force" ? "SIGKILL" : "SIGTERM");
-    const exited = await waitForExit(instance.process, this.#stopTimeoutMs);
-    if (!exited && mode !== "force") {
-      if (guestPid) await signalGuest({ pid: guestPid, distribution: instance.guestProcess!.distribution }, "KILL");
-      instance.process.kill("SIGKILL");
-      await waitForExit(instance.process, Math.min(this.#stopTimeoutMs, 2_000));
-    }
-    return { stopped: hasExited(instance.process) };
+    return stopManagedProcess(instance, mode, this.#stopTimeoutMs);
   }
 
   async inspect(instance: ManagedOpenAIHandle): Promise<InstanceInspection> {
@@ -309,24 +301,6 @@ function stripLlamaSpeculativeArgs(args: string[]): string[] {
 function interpolate(value: string, replacements: Record<string, string>): string { return value.replace(/\{(host|port|model|context)\}/g, (_match, key: string) => replacements[key] ?? ""); }
 function isPathLike(value: string): boolean { return value.startsWith(".") || value.includes("/") || value.includes("\\"); }
 function isWithinPosix(parent: string, child: string): boolean { const path = posix.relative(posix.resolve(parent), posix.resolve(child)); return path === "" || (!path.startsWith("..") && !posix.isAbsolute(path)); }
-function captureLines(stream: Readable, logs: string[], source: string, onLine?: (line: string) => void): void {
-  let pending = "";
-  const emit = (line: string) => {
-    if (!line) return;
-    onLine?.(line);
-    logs.push(`${source}: ${line}`);
-    if (logs.length > 500) logs.shift();
-  };
-  stream.setEncoding("utf8");
-  stream.on("data", (chunk: string) => {
-    const lines = (pending + chunk).split(/\r?\n/);
-    pending = lines.pop() ?? "";
-    for (const line of lines) emit(line);
-  });
-  stream.on("end", () => { emit(pending); pending = ""; });
-}
-async function waitForSpawn(child: ChildProcessWithoutNullStreams, signal: AbortSignal): Promise<void> { await new Promise<void>((resolvePromise, reject) => { const spawned = () => finish(resolvePromise); const failed = (error: Error) => finish(() => reject(error)); const aborted = () => { child.kill("SIGKILL"); finish(() => reject(abortError())); }; const finish = (action: () => void) => { child.off("spawn", spawned); child.off("error", failed); signal.removeEventListener("abort", aborted); action(); }; child.once("spawn", spawned); child.once("error", failed); signal.addEventListener("abort", aborted, { once: true }); }); }
-async function waitForExit(child: ChildProcessWithoutNullStreams, timeoutMs: number): Promise<boolean> { if (hasExited(child)) return true; return new Promise((resolvePromise) => { const timeout = setTimeout(() => finish(false), timeoutMs); const exited = () => finish(true); const finish = (value: boolean) => { clearTimeout(timeout); child.off("exit", exited); resolvePromise(value); }; child.once("exit", exited); }); }
 async function delay(milliseconds: number, signal: AbortSignal): Promise<void> { if (signal.aborted) throw abortError(); await new Promise<void>((resolvePromise, reject) => { const timeout = setTimeout(() => { signal.removeEventListener("abort", aborted); resolvePromise(); }, milliseconds); const aborted = () => { clearTimeout(timeout); reject(abortError()); }; signal.addEventListener("abort", aborted, { once: true }); }); }
 function hasExited(child: ChildProcessWithoutNullStreams): boolean { return child.exitCode !== null || child.signalCode !== null; }
 function recentLogs(logs: string[]): string { return logs.slice(-10).join(" | ") || "no logs"; }
@@ -353,7 +327,3 @@ function scalarRecord(value: unknown, name: string): Record<string, string | num
 }
 function abortError(): Error { const error = new Error("Operation aborted"); error.name = "AbortError"; return error; }
 function errorMessage(error: unknown): string { return error instanceof Error ? error.message : String(error); }
-async function signalGuest(process: { pid: number; distribution: string }, signal: "TERM" | "KILL"): Promise<void> {
-  try { await execFileAsync("wsl.exe", ["-d", process.distribution, "-u", "root", "--", "kill", `-${signal}`, String(process.pid)], { timeout: 10_000, windowsHide: true }); }
-  catch { /* A guest that exited between inspection and signaling is already stopped. */ }
-}

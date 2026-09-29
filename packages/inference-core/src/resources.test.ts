@@ -1,5 +1,5 @@
 import type { Recipe } from "@fitz/protocol";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   ResourceBudgetError,
   ResourceGovernor,
@@ -8,6 +8,28 @@ import {
 } from "./resources.js";
 
 describe("ResourceGovernor", () => {
+  it("waits for delayed release accounting without reducing the next model's budget", async () => {
+    const snapshot = vi.fn()
+      .mockResolvedValueOnce(baseSnapshot({ freeVramMiB: 24_418 }))
+      .mockResolvedValue(baseSnapshot({ freeVramMiB: 30_000 }));
+    const governor = new ResourceGovernor({ snapshot });
+    const result = await governor.waitUntilCanLoad(recipe(), { vramMiB: 24_576 }, new AbortController().signal, 1000);
+    expect(result.freeVramMiB).toBe(30_000);
+    expect(snapshot).toHaveBeenCalledTimes(2);
+  });
+
+  it("keeps insufficient resources blocked after the release deadline", async () => {
+    const governor = new ResourceGovernor(monitor({ freeVramMiB: 24_418 }));
+    await expect(governor.waitUntilCanLoad(recipe(), { vramMiB: 24_576 }, new AbortController().signal, 0)).rejects.toThrow("23618 MiB");
+  });
+
+  it("cancels a resource wait without another launch attempt", async () => {
+    const controller = new AbortController();
+    const snapshot = vi.fn(async () => { controller.abort(); return baseSnapshot({ freeVramMiB: 100 }); });
+    const governor = new ResourceGovernor({ snapshot });
+    await expect(governor.waitUntilCanLoad(recipe(), { vramMiB: 24_576 }, controller.signal)).rejects.toMatchObject({ name: "AbortError" });
+    expect(snapshot).toHaveBeenCalledOnce();
+  });
   it("preserves the configured VRAM reserve", async () => {
     const governor = new ResourceGovernor(monitor({ freeVramMiB: 2_000 }), {
       reserveVramMiB: 2_048,

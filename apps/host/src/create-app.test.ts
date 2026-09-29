@@ -770,7 +770,8 @@ describe("Fitz host", () => {
     expect(response.statusCode).toBe(200);
     expect(response.json().data).toEqual(expect.objectContaining({ recipeId: "probe-recipe", working: true, unloaded: true }));
     expect(response.json().data.output).toContain("probe-model");
-    expect(runtime.lifecycle.snapshot().state).toBe("READY");
+    // The probe result is delivered before background default-model recovery.
+    await vi.waitFor(() => expect(runtime.lifecycle.snapshot().state).toBe("READY"));
     expect(runtime.routes.listRoutes()).toEqual(routesBefore);
     await runtime.app.close();
   });

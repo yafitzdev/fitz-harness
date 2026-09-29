@@ -161,7 +161,7 @@ describe("NInferEngineAdapter launch contract", () => {
     const launch = buildNInferProcessLaunch(spec, "generated-secret", { distribution: "Fitz-Inference", user: "root" });
 
     expect(launch.executable).toBe("wsl.exe");
-    expect(launch.args.slice(0, 8)).toEqual(["-d", "Fitz-Inference", "-u", "root", "--", "sh", "-s", "--"]);
+    expect(launch.args.slice(0, 10)).toEqual(["-d", "Fitz-Inference", "-u", "root", "--", "setsid", "--wait", "sh", "-s", "--"]);
     expect(launch.args).toContain("/engines/ninfer/build/apps/ninfer-serve");
     expect(launch.args.slice(-2)).toEqual(["--api-key", "generated-secret"]);
     expect(launch.stdin).toContain('exec "$@"');

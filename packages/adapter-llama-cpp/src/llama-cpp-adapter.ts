@@ -2,6 +2,7 @@ import { access, open } from "node:fs/promises";
 import { randomBytes, randomUUID } from "node:crypto";
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import type { Readable } from "node:stream";
+import { stopManagedProcess, waitForManagedProcessSpawn } from "@fitz/inference-core";
 import { OpenAICompatibleClient } from "@fitz/adapter-openai-compatible";
 import type {
   EngineAdapter,
@@ -124,7 +125,7 @@ export class LlamaCppEngineAdapter implements EngineAdapter<LlamaCppHandle> {
     const logs: string[] = [];
     captureLines(child.stdout, logs, "stdout");
     captureLines(child.stderr, logs, "stderr");
-    await waitForSpawn(child, signal);
+    await waitForManagedProcessSpawn(child);
     return {
       id: randomUUID(),
       recipeId: recipe.id,
@@ -165,14 +166,7 @@ export class LlamaCppEngineAdapter implements EngineAdapter<LlamaCppHandle> {
   }
 
   async stop(instance: LlamaCppHandle, mode: StopMode): Promise<StopReport> {
-    if (hasExited(instance.process)) return { stopped: true };
-    instance.process.kill(mode === "force" ? "SIGKILL" : "SIGTERM");
-    const exited = await waitForExit(instance.process, this.#stopTimeoutMs);
-    if (!exited && mode !== "force") {
-      instance.process.kill("SIGKILL");
-      await waitForExit(instance.process, Math.min(this.#stopTimeoutMs, 2_000));
-    }
-    return { stopped: hasExited(instance.process) };
+    return stopManagedProcess(instance, mode, this.#stopTimeoutMs);
   }
 
   async inspect(instance: LlamaCppHandle): Promise<InstanceInspection> {
@@ -283,28 +277,6 @@ function captureLines(stream: Readable, logs: string[], source: string): void {
       logs.push(`${source}: ${line}`);
       if (logs.length > 500) logs.shift();
     }
-  });
-}
-
-async function waitForSpawn(child: ChildProcessWithoutNullStreams, signal: AbortSignal): Promise<void> {
-  await new Promise<void>((resolve, reject) => {
-    const spawned = () => finish(resolve);
-    const failed = (error: Error) => finish(() => reject(error));
-    const aborted = () => { child.kill("SIGKILL"); finish(() => reject(abortError())); };
-    const finish = (action: () => void) => {
-      child.off("spawn", spawned); child.off("error", failed); signal.removeEventListener("abort", aborted); action();
-    };
-    child.once("spawn", spawned); child.once("error", failed); signal.addEventListener("abort", aborted, { once: true });
-  });
-}
-
-async function waitForExit(child: ChildProcessWithoutNullStreams, timeoutMs: number): Promise<boolean> {
-  if (hasExited(child)) return true;
-  return new Promise((resolve) => {
-    const timeout = setTimeout(() => finish(false), timeoutMs);
-    const exited = () => finish(true);
-    const finish = (value: boolean) => { clearTimeout(timeout); child.off("exit", exited); resolve(value); };
-    child.once("exit", exited);
   });
 }
 

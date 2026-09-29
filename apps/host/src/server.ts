@@ -4,6 +4,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { NInferEngineAdapter } from "@fitz/adapter-ninfer";
 import { FakeEngineAdapter } from "@fitz/inference-core/testing";
+import { managedProcessOwnerId } from "@fitz/inference-core";
 import { FakeMediaEngineAdapter } from "./testing/fake-media-adapter.js";
 import { ManagedOpenAIEngineAdapter, OpenAICompatibleEngineAdapter } from "@fitz/adapter-openai-compatible";
 import { ComfyUIEngineAdapter } from "@fitz/adapter-comfyui";
@@ -51,6 +52,7 @@ if (webUiRoot && !existsSync(join(webUiRoot, "renderer", "index.html"))) {
 }
 migrateLegacyDataRoot();
 const runtimePaths = resolveRuntimePaths();
+const processOwnerId = managedProcessOwnerId(runtimePaths.dataRoot);
 assertExternalInferenceRegistry(runtimePaths.llmRoot, resolve(moduleDirectory, "../../.."));
 const bundledNpmCli = resolve(moduleDirectory, "../node_modules/npm/bin/npm-cli.js");
 const npmCliPath = process.env.FITZ_NPM_CLI_PATH ?? (existsSync(bundledNpmCli) ? bundledNpmCli : undefined);
@@ -307,9 +309,9 @@ function ninferOptions() {
   if (!ninferRuntime) throw new Error("NInfer requires the canonical inference-linux runtime");
   const playbook = createNInferPlaybook(ninferRuntime.layout, initialNInferModelFiles);
   const mediaPlaybook = installedLocalComfyUIPlaybook();
-  const adapter = new NInferEngineAdapter({ managedLinux: { distribution: ninferRuntime.layout.distribution, user: "root" } });
+  const adapter = new NInferEngineAdapter({ managedLinux: { distribution: ninferRuntime.layout.distribution, user: "root" }, processOwnerId });
   return {
-    adapters: [adapter, new ComfyUIEngineAdapter({ linuxRuntimes }), managedOpenAIAdapter(), new OpenAICompatibleEngineAdapter()],
+    adapters: [adapter, new ComfyUIEngineAdapter({ linuxRuntimes, processOwnerId }), managedOpenAIAdapter(), new OpenAICompatibleEngineAdapter()],
     initialRecipes: [...playbook.recipes, ...(mediaPlaybook?.recipes ?? [])],
     initialRoutes: [...playbook.routes, ...(mediaPlaybook?.routes ?? [])],
   };
@@ -368,7 +370,7 @@ function engineModeOptions(mode: string) {
     const mediaPlaybook = installedLocalComfyUIPlaybook();
     return {
       fakeAdapter,
-      adapters: [fakeAdapter, new FakeMediaEngineAdapter(), new ComfyUIEngineAdapter({ linuxRuntimes }), managedOpenAIAdapter(), new OpenAICompatibleEngineAdapter()],
+      adapters: [fakeAdapter, new FakeMediaEngineAdapter(), new ComfyUIEngineAdapter({ linuxRuntimes, processOwnerId }), managedOpenAIAdapter(), new OpenAICompatibleEngineAdapter()],
       initialRecipes: [...DEFAULT_RECIPES, ...(mediaPlaybook?.recipes ?? [])],
       initialRoutes: [...DEFAULT_ROUTES, ...(mediaPlaybook?.routes ?? [])],
     };
@@ -378,7 +380,7 @@ function engineModeOptions(mode: string) {
 }
 
 function managedOpenAIAdapter(): ManagedOpenAIEngineAdapter {
-  return new ManagedOpenAIEngineAdapter({ linuxRuntimes });
+  return new ManagedOpenAIEngineAdapter({ linuxRuntimes, processOwnerId });
 }
 
 

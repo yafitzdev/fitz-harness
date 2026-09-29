@@ -324,7 +324,7 @@ describe("ComfyUIEngineAdapter configuration surface", () => {
     expect(spec).toEqual({
       executable: "wsl.exe",
       args: [
-        "-d", "Fitz-Inference", "-u", "root", "--", "sh", "-s", "--",
+        "-d", "Fitz-Inference", "-u", "root", "--", "setsid", "--wait", "sh", "-s", "--",
         "/opt/fitz/llm/engines/ComfyUI", "/llm/engines/ComfyUI/.venv/bin/python",
         "main.py", "--listen", "127.0.0.1", "--port", "8188", "--disable-auto-launch",
         "--base-directory", "/opt/fitz/llm/config/comfyui",

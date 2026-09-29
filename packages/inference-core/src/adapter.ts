@@ -36,6 +36,9 @@ export interface InstanceInspection {
 export type StopMode = "graceful" | "force";
 
 export interface StopReport {
+  /** True certifies that ALL owned model processes/workers have terminated and
+   * released their allocations. Launcher exit or an accepted stop command is
+   * insufficient. False/throw retains lifecycle ownership and blocks launch. */
   stopped: boolean;
   detail?: string;
 }
@@ -56,6 +59,9 @@ export class InferenceRequestRejectedError extends Error {
 
 export interface EngineAdapter<THandle extends EngineInstanceHandle = EngineInstanceHandle> {
   readonly id: string;
+  /** Recover only durable, identity-verified resources owned by a prior host.
+   * Called inside the exclusive lifecycle barrier before the first load. */
+  recoverLocalResources?(): Promise<StopReport>;
   /** Where text generation compute runs. Local is the conservative default;
    * remote adapters use the independent cloud lane and never displace the
    * host's pinned local model. */
@@ -99,6 +105,7 @@ export interface MediaJobPoll {
  *  only the HTTP payloads differ. */
 export interface MediaEngineAdapter<THandle extends EngineInstanceHandle = EngineInstanceHandle> {
   readonly id: string;
+  recoverLocalResources?(): Promise<StopReport>;
   readonly modalities: Array<"image" | "video" | "audio">;
   /** Recommended poll interval for this engine/provider (default 1000 ms). */
   readonly defaultPollIntervalMs?: number;

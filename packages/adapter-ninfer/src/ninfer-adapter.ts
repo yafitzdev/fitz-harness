@@ -1,7 +1,8 @@
 import { access } from "node:fs/promises";
 import { randomBytes, randomUUID } from "node:crypto";
 import { execFile, spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
-import type { Readable } from "node:stream";
+import { MANAGED_LINUX_SHELL, managedLinuxLaunchScript, captureManagedProcessLines, waitForManagedProcessSpawn, stopManagedProcess, type ManagedGuestProcess } from "@fitz/inference-core";
+import { managedProcessOwnerId, recoverManagedRuntimes } from "@fitz/inference-core";
 import { promisify } from "node:util";
 import type {
   EngineAdapter,
@@ -33,10 +34,11 @@ export interface NInferInstanceHandle extends EngineInstanceHandle {
   process: ChildProcessWithoutNullStreams;
   logs: string[];
   readinessTimeoutMs: number;
-  guestProcess?: { pid?: number };
+  guestProcess?: ManagedGuestProcess;
 }
 
 export interface NInferAdapterOptions {
+  processOwnerId?: string;
   fetch?: typeof globalThis.fetch;
   validatePaths?: boolean;
   pollIntervalMs?: number;
@@ -61,8 +63,10 @@ export class NInferEngineAdapter implements EngineAdapter<NInferInstanceHandle> 
   readonly #stopTimeoutMs: number;
   readonly #readinessTimeoutMs: number;
   readonly #managedLinux: { distribution: string; user: string } | undefined;
+  readonly #processOwnerId: string;
 
   constructor(options: NInferAdapterOptions = {}) {
+    this.#processOwnerId = options.processOwnerId ?? managedProcessOwnerId();
     this.#fetch = options.fetch ?? globalThis.fetch;
     this.#validatePaths = options.validatePaths ?? true;
     this.#pollIntervalMs = options.pollIntervalMs ?? 250;
@@ -86,6 +90,10 @@ export class NInferEngineAdapter implements EngineAdapter<NInferInstanceHandle> 
     await execFileAsync("wsl.exe", [
       "-d", this.#managedLinux.distribution, "-u", this.#managedLinux.user, "--", "test", "-r", config.artifact,
     ], { windowsHide: true, signal });
+  }
+
+  recoverLocalResources(): Promise<StopReport> {
+    return recoverManagedRuntimes(this.#managedLinux ? [this.#managedLinux] : [], this.#processOwnerId);
   }
 
   async validateRecipe(recipe: Recipe): Promise<ValidationReport> {
@@ -160,8 +168,8 @@ export class NInferEngineAdapter implements EngineAdapter<NInferInstanceHandle> 
     if (signal.aborted) throw abortError();
     const config = readNInferConfiguration(recipe);
     const apiKey = randomBytes(32).toString("base64url");
-    const launch = buildNInferProcessLaunch(spec, apiKey, this.#managedLinux);
-    const guestProcess: { pid?: number } | undefined = this.#managedLinux ? {} : undefined;
+    const launch = buildNInferProcessLaunch(spec, apiKey, this.#managedLinux, this.#processOwnerId);
+    const guestProcess: ManagedGuestProcess | undefined = this.#managedLinux ? { ...this.#managedLinux } : undefined;
     const child = spawn(launch.executable, launch.args, {
       ...(spec.cwd ? { cwd: spec.cwd } : {}),
       env: { ...process.env, ...spec.env },
@@ -171,12 +179,9 @@ export class NInferEngineAdapter implements EngineAdapter<NInferInstanceHandle> 
     });
     if (launch.stdin) child.stdin.end(launch.stdin);
     const logs: string[] = [];
-    captureLines(child.stdout, logs, "stdout");
-    captureLines(child.stderr, logs, "stderr", (line) => {
-      const match = /^__FITZ_GUEST_PID=(\d+)$/.exec(line);
-      if (match && guestProcess) guestProcess.pid = Number.parseInt(match[1]!, 10);
-    });
-    await waitForSpawn(child, signal);
+    captureManagedProcessLines(child.stdout, logs, "stdout");
+    captureManagedProcessLines(child.stderr, logs, "stderr", guestProcess);
+    await waitForManagedProcessSpawn(child);
     return {
       id: randomUUID(),
       recipeId: recipe.id,
@@ -276,24 +281,7 @@ export class NInferEngineAdapter implements EngineAdapter<NInferInstanceHandle> 
   }
 
   async stop(instance: NInferInstanceHandle, mode: StopMode): Promise<StopReport> {
-    if (hasExited(instance.process)) return { stopped: true };
-    if (this.#managedLinux && instance.guestProcess?.pid) {
-      await this.#signalGuest(instance.guestProcess.pid, mode === "force" ? "KILL" : "TERM");
-      // The Windows wsl.exe bridge can remain alive after its guest process is
-      // gone, especially while a large mmap/pinned-memory startup is being
-      // interrupted. A forced stop has already killed the guest PID, so also
-      // close the bridge instead of reporting a false cleanup failure.
-      if (mode === "force") instance.process.kill("SIGKILL");
-    } else {
-      instance.process.kill(mode === "force" ? "SIGKILL" : "SIGTERM");
-    }
-    const exited = await waitForExit(instance.process, this.#stopTimeoutMs);
-    if (!exited && mode !== "force") {
-      if (this.#managedLinux && instance.guestProcess?.pid) await this.#signalGuest(instance.guestProcess.pid, "KILL");
-      instance.process.kill("SIGKILL");
-      await waitForExit(instance.process, Math.min(this.#stopTimeoutMs, 2_000));
-    }
-    return { stopped: hasExited(instance.process) };
+    return stopManagedProcess(instance, mode, this.#stopTimeoutMs);
   }
 
   async inspect(instance: NInferInstanceHandle): Promise<InstanceInspection> {
@@ -320,13 +308,6 @@ export class NInferEngineAdapter implements EngineAdapter<NInferInstanceHandle> 
     await execFileAsync("wsl.exe", ["-d", this.#managedLinux.distribution, "-u", this.#managedLinux.user, "--", "test", "-r", path], { timeout: 10_000, windowsHide: true });
   }
 
-  async #signalGuest(pid: number, signal: "TERM" | "KILL"): Promise<void> {
-    try {
-      await execFileAsync("wsl.exe", ["-d", this.#managedLinux!.distribution, "-u", this.#managedLinux!.user, "--", "kill", `-${signal}`, String(pid)], { timeout: 10_000, windowsHide: true });
-    } catch {
-      // A process that exited between inspection and signaling is already stopped.
-    }
-  }
 }
 
 function recentInstanceLogs(instance: Pick<NInferInstanceHandle, "logs" | "apiKey">): string {
@@ -342,13 +323,13 @@ function recentInstanceLogs(instance: Pick<NInferInstanceHandle, "logs" | "apiKe
     .join(" | ");
 }
 
-export function buildNInferProcessLaunch(spec: LaunchSpec, apiKey: string, managedLinux?: { distribution: string; user: string }): NInferProcessLaunch {
+export function buildNInferProcessLaunch(spec: LaunchSpec, apiKey: string, managedLinux?: { distribution: string; user: string }, ownerId?: string): NInferProcessLaunch {
   const engineArgs = [...spec.args, "--api-key", apiKey];
   if (!managedLinux) return { executable: spec.executable, args: engineArgs };
   return {
     executable: "wsl.exe",
-    args: ["-d", managedLinux.distribution, "-u", managedLinux.user, "--", "sh", "-s", "--", spec.executable, ...engineArgs],
-    stdin: 'printf "__FITZ_GUEST_PID=%s\\n" "$$" >&2\nexec "$@"\n',
+    args: ["-d", managedLinux.distribution, "-u", managedLinux.user, "--", ...MANAGED_LINUX_SHELL, spec.executable, ...engineArgs],
+    stdin: managedLinuxLaunchScript(false, ownerId),
   };
 }
 
@@ -443,57 +424,6 @@ function capacityFromLogs(logs: string[]): number | undefined {
     if (Number.isSafeInteger(value) && value > 0) return value;
   }
   return undefined;
-}
-
-function captureLines(stream: Readable, logs: string[], source: string, onLine?: (line: string) => void): void {
-  stream.setEncoding("utf8");
-  let pending = "";
-  const append = (line: string) => {
-    if (!line) return;
-    onLine?.(line);
-    logs.push(`${source}: ${line}`);
-    if (logs.length > 500) logs.shift();
-  };
-  stream.on("data", (chunk: string) => {
-    const lines = (pending + chunk).split(/\r\n|[\r\n]/);
-    pending = lines.pop() ?? "";
-    for (const line of lines) append(line);
-  });
-  stream.on("end", () => { append(pending); pending = ""; });
-}
-
-async function waitForSpawn(child: ChildProcessWithoutNullStreams, signal: AbortSignal): Promise<void> {
-  await new Promise<void>((resolve, reject) => {
-    const spawned = () => finish(resolve);
-    const failed = (error: Error) => finish(() => reject(error));
-    const aborted = () => {
-      child.kill("SIGKILL");
-      finish(() => reject(abortError()));
-    };
-    const finish = (action: (() => void) | ((value: void) => void)) => {
-      child.off("spawn", spawned);
-      child.off("error", failed);
-      signal.removeEventListener("abort", aborted);
-      action();
-    };
-    child.once("spawn", spawned);
-    child.once("error", failed);
-    signal.addEventListener("abort", aborted, { once: true });
-  });
-}
-
-async function waitForExit(child: ChildProcessWithoutNullStreams, timeoutMs: number): Promise<boolean> {
-  if (hasExited(child)) return true;
-  return new Promise<boolean>((resolve) => {
-    const timeout = setTimeout(() => finish(false), timeoutMs);
-    const exited = () => finish(true);
-    const finish = (value: boolean) => {
-      clearTimeout(timeout);
-      child.off("exit", exited);
-      resolve(value);
-    };
-    child.once("exit", exited);
-  });
 }
 
 async function delay(milliseconds: number, signal: AbortSignal): Promise<void> {
