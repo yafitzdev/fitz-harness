@@ -745,7 +745,7 @@ Notes:
 
 - `docs/media-generation.md` — brainstorm draft this design expands (decisions, DTO sketches, milestones).
 - `docs/engine-adapters.md` — engine folder model, managed/external modes, generic OpenAI-compatible adapter.
-- `docs/pi-adapter.md` — Pi SDK 0.83.0 behind `@fitz/agent-core`; custom tools, approval gating, session store.
+- `docs/pi-adapter.md` — Pi SDK 1.0.0 behind `@fitz/agent-core`; deferred tools, approval gating, session store.
 - `docs/artifacts.md` — artifact classification, preview policy, 5 MB upload bound, CSP constraints.
 - `docs/implementation-status.md` — what exists today (scheduler, lifecycle, security, Inspector, connections).
 - `DESIGN.md` — product principles (local-first, stable routes, replaceable engines, on-demand resources, inspectable/recoverable), §16.1 large binaries in a managed content directory.

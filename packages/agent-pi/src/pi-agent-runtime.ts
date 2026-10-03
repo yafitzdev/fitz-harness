@@ -20,7 +20,8 @@ import {
   type PromptProvenance,
 } from "./prompts.js";
 import {
-  createToolSearchTool,
+  DEFAULT_PINNED_TOOLS,
+  deferToolDefinitions,
   DEFAULT_TOOL_SEARCH_THRESHOLD,
   selectInitialTools,
   TOOL_SEARCH_TOOL,
@@ -133,7 +134,7 @@ export type PiSessionFactory = (options: {
   history?: ChatMessage[];
   requestInstructions?: string[];
   runInstructions?: string[];
-  /** Registry-size cutoff after which runtime-owned tool discovery replaces
+  /** Registry-size cutoff after which Pi's official tool discovery replaces
    * non-essential tool schemas. Explicit activeTools allowlists bypass it. */
   toolSearchThreshold?: number;
   /** Awaited before every model round; outside fallible extension hooks. */
@@ -709,6 +710,10 @@ async function createSdkSession(options: Parameters<PiSessionFactory>[0]): Promi
     // all active tools, skills, and project instructions are known.
     systemPrompt: FITZ_SYSTEM_PROMPT_SEED,
     extensionFactories: [{
+      name: "fitz-tool-search",
+      hidden: true,
+      factory: sdk.createToolSearchExtension(),
+    }, {
       name: "fitz-tool-approval",
       hidden: true,
       factory: (pi) => {
@@ -773,7 +778,10 @@ async function createSdkSession(options: Parameters<PiSessionFactory>[0]): Promi
     }],
   });
   await resourceLoader.reload();
-  const extensionTools = resourceLoader.getExtensions().extensions.flatMap((extension) => [...extension.tools.keys()]);
+  const extensions = resourceLoader.getExtensions().extensions;
+  const extensionTools = extensions
+    .filter((extension) => extension.path !== "<inline:fitz-tool-search>")
+    .flatMap((extension) => [...extension.tools.keys()]);
   // The SDK treats `tools` as a strict allowlist that also filters custom tools. Every
   // custom tool and native-tool override we register must be named
   // here or it is silently dropped from the session's tool registry.
@@ -782,24 +790,26 @@ async function createSdkSession(options: Parameters<PiSessionFactory>[0]): Promi
     ? [...new Set(options.activeTools)]
     : [...new Set([...(options.tools ?? CODING_TOOLS), ...extensionTools, ...customToolNames])];
   if (availableTools.includes(TOOL_SEARCH_TOOL)) {
-    throw new Error(`${TOOL_SEARCH_TOOL} is reserved for Fitz runtime tool discovery`);
+    throw new Error(`${TOOL_SEARCH_TOOL} is reserved for Pi's official tool discovery`);
   }
+  // Model-only tools must stay direct: making them deferred would also make
+  // approval/orchestration controls callable by other tools.
+  const modelOnlyTools = [
+    ...extensions.flatMap((extension) => [...extension.tools.values()].map((tool) => tool.definition)),
+    ...(options.customTools ?? []),
+  ].filter((tool) => tool.exposure === "model-only").map((tool) => tool.name);
   const selection = options.activeTools
     ? { enabled: false, active: availableTools, hidden: [] }
-    : selectInitialTools(availableTools, options.toolSearchThreshold);
-  let activeToolNames = [...selection.active];
-  let allToolDefinitions: ToolDefinition[] = [];
-  let activateTools: ((names: readonly string[]) => void) | undefined;
-  const toolSearch = selection.enabled ? createToolSearchTool({
-    tools: () => allToolDefinitions,
-    activeToolNames: () => activeToolNames,
-    activateToolNames: (names) => {
-      if (!activateTools) throw new Error("Tool discovery is not ready");
-      activateTools(names);
-    },
-  }) : undefined;
+    : selectInitialTools(availableTools, options.toolSearchThreshold, [...DEFAULT_PINNED_TOOLS, ...modelOnlyTools]);
+  for (const extension of extensions) {
+    const registered = [...extension.tools.values()];
+    const definitions = deferToolDefinitions(registered.map((tool) => tool.definition), selection.hidden);
+    serializeWorkspaceMutationTools(definitions);
+    registered.forEach((tool, index) => { tool.definition = definitions[index]!; });
+  }
+  const registeredCustomTools = deferToolDefinitions(options.customTools ?? [], selection.hidden);
+  serializeWorkspaceMutationTools(registeredCustomTools);
   const registeredTools = selection.enabled ? [...availableTools, TOOL_SEARCH_TOOL] : availableTools;
-  const registeredCustomTools = toolSearch ? [...(options.customTools ?? []), toolSearch] : options.customTools;
   const result = await sdk.createAgentSession({
     cwd: options.cwd,
     tools: registeredTools,
@@ -812,22 +822,16 @@ async function createSdkSession(options: Parameters<PiSessionFactory>[0]): Promi
     sessionManager: sdk.SessionManager.inMemory(options.cwd),
   });
   const session = result.session;
-  allToolDefinitions = availableTools.flatMap((name) => {
+  // The SDK's allowlist admits the entire registry. Configure execution modes
+  // before narrowing its active set so official discovery can safely activate
+  // any optional tool later, including native-tool overrides.
+  serializeWorkspaceMutationTools(registeredTools.flatMap((name) => {
     const definition = session.getToolDefinition(name);
     return definition ? [definition] : [];
-  });
-  if (selection.enabled) {
-    activateTools = (names) => {
-      const requested = new Set(names);
-      activeToolNames = [...new Set([
-        ...activeToolNames,
-        ...availableTools.filter((name) => requested.has(name)),
-      ])];
-      session.setActiveToolsByName(activeToolNames);
-      serializeWorkspaceMutationTools(session.agent.state.tools);
-    };
-    session.setActiveToolsByName(activeToolNames);
-  }
+  }));
+  serializeWorkspaceMutationTools(session.agent.state.tools);
+  session.setActiveToolsByName(selection.active);
+  const activeToolNames = session.getActiveToolNames();
   piBaseSystemPrompt = session.systemPrompt;
   const toolDefinitions = new Map<string, ToolDefinition>();
   for (const name of activeToolNames) {
@@ -855,8 +859,8 @@ async function createSdkSession(options: Parameters<PiSessionFactory>[0]): Promi
   fitzSystemPrompt = renderedPrompt.text;
   const seededHistory = chatMessagesToPi(options.history ?? [], options.routeId);
   if (seededHistory.length) {
-    session.agent.state.messages = seededHistory;
     for (const message of seededHistory) session.sessionManager.appendMessage(message);
+    session.refreshContext();
   }
   const withheldAnswerToolCalls = new Set<string>();
   const previousTransformContext = session.agent.transformContext;
@@ -876,7 +880,6 @@ async function createSdkSession(options: Parameters<PiSessionFactory>[0]): Promi
     }
     return withoutAssistantTextForTools(transformed, withheldAnswerToolCalls);
   };
-  serializeWorkspaceMutationTools(session.agent.state.tools);
   return {
     subscribe: (listener) => session.subscribe((event) => listener(event as PiEvent)),
     prompt: (text, images) => session.prompt(text, images?.length ? { images } : undefined),
@@ -885,7 +888,7 @@ async function createSdkSession(options: Parameters<PiSessionFactory>[0]): Promi
       try { await session.prompt(FITZ_RUNTIME_CONTROL_ACTIVATION); }
       finally { pendingRuntimeControl = undefined; }
     },
-    steer: (text) => session.steer(text),
+    steer: async (text) => { await session.steer(text); },
     promptProvenance: renderedPrompt.provenance,
     discardLastAssistantDraft: () => {
       const messages = session.agent.state.messages;
@@ -897,18 +900,12 @@ async function createSdkSession(options: Parameters<PiSessionFactory>[0]): Promi
       const discardControlActivation = isRuntimeControlActivationMessage(messages.at(-2))
         && parent?.type === "message"
         && isRuntimeControlActivationMessage(parent.message);
-      const branchFromId = discardControlActivation ? parent.parentId : leaf.parentId;
-
-      // Agent.state is the live completion context. SessionManager owns the
-      // parallel append-only tree used by AgentSession. Repointing its leaf
-      // preserves discarded nodes for diagnostics while excluding them from
-      // the branch used by every subsequent completion. A no-tool internal
-      // continuation is one atomic control turn, so discard its opaque user
-      // activation with the rejected assistant draft instead of accumulating
-      // synthetic user messages across retries.
-      session.agent.state.messages = messages.slice(0, discardControlActivation ? -2 : -1);
-      if (branchFromId === null) session.sessionManager.resetLeaf();
-      else session.sessionManager.branch(branchFromId);
+      // Pi 1.0's session manager owns provider context. Its append-only context
+      // edits preserve raw diagnostic history while omitting rejected drafts
+      // and their internal control activations from subsequent requests.
+      session.sessionManager.appendContextEdit(leaf.id, null);
+      if (discardControlActivation) session.sessionManager.appendContextEdit(parent.id, null);
+      session.refreshContext();
       return true;
     },
     withholdLastAssistantText: (toolCallId) => {
@@ -920,17 +917,11 @@ async function createSdkSession(options: Parameters<PiSessionFactory>[0]): Promi
       withheldAnswerToolCalls.add(toolCallId);
       const content = lastMessage.content.filter((part) => part.type !== "text");
       if (content.length === lastMessage.content.length) return true;
-      const withheld = { ...lastMessage, content };
-
-      // The SDK session is append-only. Preserve the original node as forensic
-      // history, repoint the active branch to its parent, and append a sanitized
-      // assistant message containing the exact same reasoning/tool calls but no
-      // provisional answer. The imminent tool result is then attached to this
-      // sanitized branch and every retry sees only valid history.
-      session.agent.state.messages = [...messages.slice(0, -1), withheld];
-      if (leaf.parentId === null) session.sessionManager.resetLeaf();
-      else session.sessionManager.branch(leaf.parentId);
-      session.sessionManager.appendMessage(withheld);
+      // Keep reasoning and tool calls in canonical context without provisional
+      // answer text. The transform above also sanitizes the in-flight core loop
+      // snapshot, which was taken before this append-only context edit.
+      session.sessionManager.appendContextEdit(leaf.id, { content });
+      session.refreshContext();
       return true;
     },
     abort: () => session.abort(),
