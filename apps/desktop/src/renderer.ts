@@ -1,4 +1,7 @@
-import { appendMarkdown, configureChatContentRuntime, setMarkdown } from "./markdown.js";
+import { appendMarkdown, configureChatContentRuntime, refreshDiagramThemes, setMarkdown } from "./markdown.js";
+import { bindThemeSurfaces } from "./ui/theme/runtime.js";
+import { bindDesignSelector } from "./ui/theme/design-selector.js";
+import { refreshPreviewThemes } from "./ui/inspector/resource-inspector.js";
 import { estimateTokens } from "./context-estimate.js";
 import { MessageActions, type EditMessageSubmission } from "./ui/chat/message-actions.js";
 import { AssistantPerformance } from "./ui/chat/assistant-performance.js";
@@ -60,6 +63,13 @@ type Json = Record<string, any>;
 type ApiData<T> = { data: T };
 
 suppressNativeTooltips();
+const unbindDesignSelector = bindDesignSelector(element("design-selector") as HTMLSelectElement, element("design-status"));
+const unbindThemeSurfaces = bindThemeSurfaces(colors => window.fitz.setNativeThemeColors?.(colors), () => {
+  refreshPreviewThemes();
+  refreshDiagramThemes();
+});
+window.addEventListener("pagehide", unbindThemeSurfaces, { once: true });
+window.addEventListener("pagehide", unbindDesignSelector, { once: true });
 
 let queueRefreshTimer: ReturnType<typeof setTimeout> | undefined;
 let sidebarActivity: SidebarActivityController | undefined;

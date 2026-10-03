@@ -41,7 +41,7 @@
 .sidebar-hosting-confirmation p { margin: 0; color: var(--sidebar-subtle); font-size: 10.5px; line-height: 1.45; }
 .sidebar-hosting-confirmation > div { display: flex; justify-content: flex-end; gap: 7px; }
 .sidebar-hosting-confirmation button { min-height: 28px; padding: 0 9px; border-radius: var(--radius-md); background: var(--tint-5); color: var(--sidebar-text); cursor: pointer; font-size: 10.5px; }
-.sidebar-hosting-confirmation button:last-child { background: var(--accent); color: white; }
+.sidebar-hosting-confirmation button:last-child { background: var(--accent); color: var(--accent-text); }
 .sidebar-hosting-switch { margin-left: auto; grid-template-columns: 40px; }
 .sidebar-hosting-switch > span { width: 40px; height: 24px; border-radius: 16px; }
 .sidebar-hosting-switch > span::after { width: 18px; height: 18px; }
@@ -99,7 +99,7 @@
 .admin-user-actions .danger { color: var(--status-danger-soft); }
 .tool-policies { display: grid; gap: 1px; margin-top: 16px; overflow: hidden; border-radius: var(--radius-lg); background: var(--border-soft); }
 .tool-policy { min-height: 43px; display: grid; grid-template-columns: minmax(0,1fr) minmax(0,1fr) auto; align-items: center; gap: 12px; padding: 8px 12px; background: var(--grey-200); font-size: 11px; }
-.tool-policy strong { font: 500 11px/1.3 "Cascadia Mono", Consolas, monospace; }
+.tool-policy strong { font: 500 11px/1.3 var(--font-technical-label); }
 .tool-policy span { color: var(--muted); }
 .tool-policy em { color: var(--subtle); font-style: normal; text-transform: capitalize; }
 .admin-audit-events { display: grid; gap: 1px; overflow: hidden; border-radius: var(--radius-lg); background: var(--border-soft); }
@@ -109,7 +109,7 @@
 .admin-safety-list { display: grid; gap: 1px; overflow: hidden; border-radius: var(--radius-lg); background: var(--border-soft); }
 .admin-safety-row { min-height: 45px; display: grid; grid-template-columns: minmax(0,1fr) auto; align-items: center; gap: 12px; padding: 8px 12px; background: var(--grey-200); }
 .admin-safety-detail { display: grid; gap: 2px; overflow: hidden; }
-.admin-safety-detail strong { overflow: hidden; font: 500 10px/1.35 "Cascadia Mono", Consolas, monospace; text-overflow: ellipsis; white-space: nowrap; }
+.admin-safety-detail strong { overflow: hidden; font: 500 10px/1.35 var(--font-technical-label); text-overflow: ellipsis; white-space: nowrap; }
 .admin-safety-detail small { overflow: hidden; color: var(--subtle); font-size: 10px; text-overflow: ellipsis; white-space: nowrap; }
 .diagnostic-summary { display: grid; grid-template-columns: repeat(4,minmax(0,1fr)); gap: 8px; }
 .diagnostic-stat { min-height: 70px; display: grid; align-content: space-between; gap: 8px; padding: 11px 12px; border-radius: var(--radius-lg); background: var(--grey-200); }
@@ -118,7 +118,7 @@
 .diagnostic-subheading { margin: 20px 0 8px; color: var(--muted); font-size: 11px; font-weight: 500; }
 .diagnostic-list { display: grid; gap: 1px; overflow: hidden; border-radius: var(--radius-lg); background: var(--border-soft); }
 .diagnostic-row { min-height: 39px; display: grid; grid-template-columns: minmax(0,1fr) auto; align-items: center; gap: 12px; padding: 7px 11px; background: var(--grey-200); }
-.diagnostic-row span { overflow: hidden; font: 500 10px/1.3 "Cascadia Mono", Consolas, monospace; text-overflow: ellipsis; white-space: nowrap; }
+.diagnostic-row span { overflow: hidden; font: 500 10px/1.3 var(--font-technical-label); text-overflow: ellipsis; white-space: nowrap; }
 .diagnostic-row strong { color: var(--muted); font-size: 10px; font-weight: 500; }
 .desktop-update-status { display: grid; grid-template-columns: minmax(0,1fr) auto; align-items: center; gap: 5px 12px; padding: 12px; border-radius: var(--radius-lg); background: var(--grey-200); }
 .desktop-update-status > span { font-size: 11px; }

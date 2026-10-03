@@ -1,6 +1,7 @@
 import { applyPostGeneration } from "./post-generation.js";
 import { highlightSource } from "./syntax-highlighting.js";
 import { createCopyButton } from "./ui/primitives/copy-button.js";
+import { diagramThemeConfig } from "./ui/theme/diagram-theme.js";
 import { chatContentBlockSource, isChatContentDocument, parseChatContent, type ChatContentBlock, type ChatContentDocument } from "@fitz/protocol";
 
 interface ChatContentRuntime {
@@ -17,6 +18,8 @@ let contentRuntime: ChatContentRuntime = {
   openReference: (reference) => window.dispatchEvent(new CustomEvent("fitz:open-resource", { detail: { reference } })),
 };
 let diagramSequence = 0;
+let diagramQueue: Promise<unknown> = Promise.resolve();
+const diagramSources = new WeakMap<HTMLElement, { source: string; signature: string; version: number }>();
 
 export function configureChatContentRuntime(runtime: ChatContentRuntime): void { contentRuntime = runtime; }
 
@@ -165,18 +168,37 @@ function diagramBlock(source: string, signature: string): HTMLElement {
   container.className = "chat-content-block chat-diagram";
   container.dataset.renderSignature = signature;
   container.append(contentPlaceholder("Rendering diagram…"));
-  void import("mermaid").then(async ({ default: mermaid }) => {
-    mermaid.initialize({ startOnLoad: false, securityLevel: "strict", theme: "neutral", suppressErrorRendering: true });
+  diagramSources.set(container, { source, signature, version: 0 });
+  renderDiagram(container);
+  return container;
+}
+
+export function refreshDiagramThemes(): void {
+  document.querySelectorAll<HTMLElement>(".chat-diagram").forEach(container => {
+    if (diagramSources.has(container)) renderDiagram(container);
+  });
+}
+
+function renderDiagram(container: HTMLElement): void {
+  const state = diagramSources.get(container)!;
+  const { source, signature } = state;
+  const version = ++state.version;
+  const current = () => container.dataset.renderSignature === signature && state.version === version;
+  // Mermaid has process-global configuration; initialize/render are one queued
+  // operation, so concurrent diagrams cannot borrow another palette.
+  diagramQueue = diagramQueue.catch(() => undefined).then(async () => {
+    if (!current()) return;
+    const { default: mermaid } = await import("mermaid");
+    mermaid.initialize(diagramThemeConfig());
     const rendered = await mermaid.render(`fitz-mermaid-${++diagramSequence}`, source);
-    if (container.dataset.renderSignature !== signature) return;
+    if (!current()) return;
     const body = document.createElement("div"); body.className = "chat-diagram-canvas"; body.innerHTML = sanitizeGeneratedSvg(rendered.svg);
     const caption = document.createElement("figcaption"); caption.textContent = "Diagram";
     container.replaceChildren(body, caption, sourceDisclosure("Mermaid source", source, "mermaid"));
   }).catch((error) => {
-    if (container.dataset.renderSignature !== signature) return;
+    if (!current()) return;
     container.replaceChildren(renderFailure("Diagram could not be rendered", source, error));
   });
-  return container;
 }
 
 function fencedBody(source: string): string {

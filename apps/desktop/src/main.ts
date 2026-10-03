@@ -13,6 +13,7 @@ import { HostSupervisor } from "./host-supervisor.js";
 import { HOST_REQUEST_DEADLINES, HostClient, HostRequestError, hostRequestDeadline } from "./host-client.js";
 import { createModelUnloadOnQuitHandler } from "./model-unload-on-quit.js";
 import { readThemeColor } from "./theme-token.js";
+import { parseNativeThemeColors } from "./theme-contract.js";
 import { InAppBrowserController } from "./in-app-browser-main.js";
 import { BrowserAgentBridge } from "./browser-agent-bridge.js";
 import { parseAgentEventStream } from "./agent-event-stream.js";
@@ -148,6 +149,13 @@ ipcMain.handle("fitz:retry-local-host", () => {
 ipcMain.on("fitz:renderer-ready", (event) => {
   const window = BrowserWindow.fromWebContents(event.sender);
   if (window && !window.isDestroyed()) window.show();
+});
+ipcMain.on("fitz:theme-colors", (event, input: unknown) => {
+  const colors = parseNativeThemeColors(input);
+  const window = BrowserWindow.fromWebContents(event.sender);
+  if (!colors || !window || window.isDestroyed()) return;
+  window.setBackgroundColor(colors.windowBackground);
+  inAppBrowsers.get(window)?.setBackgroundColor(colors.browserBackground);
 });
 ipcMain.handle("fitz:consumer-connections-list", () => loadConsumerConnections().map(publicConsumerConnection));
 ipcMain.handle("fitz:consumer-connection-save", async (_event, input: unknown) => {

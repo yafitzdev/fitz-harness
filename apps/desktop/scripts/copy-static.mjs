@@ -2,6 +2,9 @@ import { cpSync, existsSync, mkdirSync, readFileSync } from "node:fs";
 import { build } from "esbuild";
 import { fileURLToPath } from "node:url";
 import { Script } from "node:vm";
+import { DESIGNS } from "../dist/ui/theme/designs.js";
+await build({ entryPoints: [fileURLToPath(new URL("../src/ui/theme/design-bootstrap.ts", import.meta.url))], outfile: fileURLToPath(new URL("../dist/ui/theme/design-bootstrap.js", import.meta.url)), bundle: true, platform: "browser", format: "iife", sourcemap: true });
+new Script(readFileSync(new URL("../dist/ui/theme/design-bootstrap.js", import.meta.url), "utf8"), { filename: "design-bootstrap.js" });
 await build({ entryPoints: [fileURLToPath(new URL("../src/preload.ts", import.meta.url))], outfile: fileURLToPath(new URL("../dist/preload.cjs", import.meta.url)), bundle: true, platform: "node", format: "cjs", external: ["electron"], sourcemap: true });
 await build({ entryPoints: [fileURLToPath(new URL("../src/renderer.ts", import.meta.url))], outfile: fileURLToPath(new URL("../dist/renderer.js", import.meta.url)), bundle: true, platform: "browser", format: "esm", sourcemap: true });
 mkdirSync(new URL("../dist/renderer/", import.meta.url), { recursive: true });
@@ -23,7 +26,9 @@ cpSync(new URL("../src/renderer/index.html", import.meta.url), new URL("../dist/
 cpSync(new URL("../src/renderer/styles.css", import.meta.url), new URL("../dist/renderer/styles.css", import.meta.url));
 new Script(readFileSync(new URL("../src/renderer/web-bridge.js", import.meta.url), "utf8"), { filename: "web-bridge.js" });
 cpSync(new URL("../src/renderer/web-bridge.js", import.meta.url), new URL("../dist/renderer/web-bridge.js", import.meta.url));
-cpSync(new URL("../src/ui/theme/tokens.css", import.meta.url), new URL("../dist/ui/theme/tokens.css", import.meta.url));
+for (const { stylesheet } of DESIGNS) {
+  cpSync(new URL(`../src/ui/theme/${stylesheet}`, import.meta.url), new URL(`../dist/ui/theme/${stylesheet}`, import.meta.url));
+}
 cpSync(new URL("../src/ui/primitives/scroll-surface.css", import.meta.url), new URL("../dist/ui/primitives/scroll-surface.css", import.meta.url));
 cpSync(new URL("../src/ui/primitives/overlay-host.css", import.meta.url), new URL("../dist/ui/primitives/overlay-host.css", import.meta.url));
 cpSync(new URL("../src/ui/primitives/action-menu.css", import.meta.url), new URL("../dist/ui/primitives/action-menu.css", import.meta.url));
@@ -56,6 +61,9 @@ cpSync(new URL("../src/bootstrap.cjs", import.meta.url), new URL("../dist/bootst
 // file silently drops that stylesheet at runtime, leaving pages unstyled.
 // Fail the build loudly instead of shipping a blank page again.
 const shellStyles = readFileSync(new URL("../dist/renderer/styles.css", import.meta.url), "utf8");
+for (const { stylesheet } of DESIGNS) {
+  if (!shellStyles.includes(`@import "../ui/theme/${stylesheet}"`)) throw new Error(`Registered design ${stylesheet} is not imported by the shell`);
+}
 for (const match of shellStyles.matchAll(/@import\s+"([^"]+)"/g)) {
   const target = new URL(match[1], new URL("../dist/renderer/styles.css", import.meta.url));
   if (!existsSync(target)) throw new Error(`styles.css imports ${match[1]}, but ${fileURLToPath(target)} was not copied into dist`);

@@ -35,7 +35,7 @@
 .tree-item:hover .project-row, .tree-item:focus-within .project-row { padding-right: 82px; }
 .project-row:hover, .task-row:hover, .chat-row:hover { background: var(--tint-5); color: var(--text); }
 .project-row.active, .task-row.active, .chat-row.active { background: var(--selection); color: var(--text); }
-.project-row span, .task-row span, .chat-row span { flex: 1 1 auto; min-width: 0; overflow: hidden; white-space: nowrap; -webkit-mask-image: linear-gradient(to right, var(--grey-0) 0, var(--grey-0) calc(100% - 6px), transparent 100%); mask-image: linear-gradient(to right, var(--grey-0) 0, var(--grey-0) calc(100% - 6px), transparent 100%); }
+.project-row span, .task-row span, .chat-row span { flex: 1 1 auto; min-width: 0; overflow: hidden; white-space: nowrap; -webkit-mask-image: linear-gradient(to right, var(--mask-opaque) 0, var(--mask-opaque) calc(100% - 6px), transparent 100%); mask-image: linear-gradient(to right, var(--mask-opaque) 0, var(--mask-opaque) calc(100% - 6px), transparent 100%); }
 .project-row svg, .task-row svg, .chat-row svg { flex: 0 0 auto; width: 14px; height: 14px; }
 .project-folder-open { display: none; }
 .project-group.expanded > .tree-item > .project-row .project-folder-closed { display: none; }
@@ -62,7 +62,7 @@
 .tree-form-cancel { background: transparent; color: var(--muted); }
 .tree-form-cancel:hover { background: var(--tint-3); color: var(--text); }
 .tree-form-submit { background: var(--accent); color: var(--accent-text); font-weight: 600; }
-.tree-form-danger { background: var(--status-danger-strong); color: var(--text); font-weight: 600; }
+.tree-form-danger { background: var(--status-danger-strong); color: var(--danger-action-text); font-weight: 600; }
 .tree-confirm-row { display: grid; gap: 6px; padding: 8px; border-radius: var(--radius-lg); background: var(--tint-2); }
 .tree-confirm-copy { color: var(--text); font-size: 12.5px; line-height: 1.4; }
 .sidebar-context-menu { width: 242px; }

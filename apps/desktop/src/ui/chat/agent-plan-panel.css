@@ -9,7 +9,7 @@
 .agent-plan-panel-current[hidden] { display: none !important; }
 .agent-plan-panel.collapsed .agent-plan-panel-current { display: block; }
 .agent-plan-panel-current-text { display: inline-block; min-width: max-content; }
-.agent-plan-panel-current.overflowing { text-align: left; -webkit-mask-image: linear-gradient(to right, #000 0, #000 calc(100% - 24px), transparent 100%); mask-image: linear-gradient(to right, #000 0, #000 calc(100% - 24px), transparent 100%); }
+.agent-plan-panel-current.overflowing { text-align: left; -webkit-mask-image: linear-gradient(to right, var(--mask-opaque) 0, var(--mask-opaque) calc(100% - 24px), transparent 100%); mask-image: linear-gradient(to right, var(--mask-opaque) 0, var(--mask-opaque) calc(100% - 24px), transparent 100%); }
 .agent-plan-panel-current.overflowing .agent-plan-panel-current-text { animation: agent-plan-current-scroll var(--agent-plan-scroll-duration) ease-in-out infinite alternate; }
 .agent-plan-panel-chevron { grid-area: chevron; color: var(--subtle); font-size: 18px; line-height: 1; transform: rotate(90deg); transition: transform 150ms cubic-bezier(.23,1,.32,1); }
 .agent-plan-panel.collapsed { max-height: 36px; }

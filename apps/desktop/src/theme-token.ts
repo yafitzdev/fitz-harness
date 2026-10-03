@@ -2,12 +2,31 @@ import { readFileSync } from "node:fs";
 
 /** Resolve a hex color from the renderer's CSS token register for native chrome. */
 export function readThemeColor(path: string, token: string): string {
-  const source = readFileSync(path, "utf8");
+  return resolveBaseThemeColor(readFileSync(path, "utf8"), token);
+}
+
+/** Native startup uses the base palette only, never a later conditional rule.
+ * The renderer publishes its actual computed palette once CSS has loaded. */
+export function resolveBaseThemeColor(css: string, token: string): string {
+  const source = css.replace(/\/\*[\s\S]*?\*\//g, "");
   const declarations = new Map<string, string>();
-  for (const match of source.matchAll(/(--[a-zA-Z0-9-]+)\s*:\s*([^;]+);/g)) {
-    const name = match[1];
-    const value = match[2];
-    if (name && value) declarations.set(name, value.trim());
+  let depth = 0;
+  let headerStart = 0;
+  let rootStart: number | undefined;
+  for (let index = 0; index < source.length; index++) {
+    if (source[index] === "{") {
+      if (depth === 0 && source.slice(headerStart, index).trim() === ":root") rootStart = index + 1;
+      depth++;
+    } else if (source[index] === "}") {
+      if (depth === 1 && rootStart !== undefined) {
+        for (const match of source.slice(rootStart, index).matchAll(/(--[a-zA-Z0-9-]+)\s*:\s*([^;]+);/g)) {
+          declarations.set(match[1]!, match[2]!.trim());
+        }
+        rootStart = undefined;
+      }
+      depth--;
+      headerStart = index + 1;
+    }
   }
 
   const resolve = (name: string, seen = new Set<string>()): string => {

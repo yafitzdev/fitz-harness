@@ -1,0 +1,49 @@
+/* Claude-inspired paper and ink. Background / prompt fill sampled from the
+   supplied reference. Fonts resolve locally; no external font requests.
+   Anthropic's original fonts are optional, not bundled or assumed installed. */
+:root[data-design="design-2"] {
+  --color-scheme: light;
+  --font-ui: "Anthropic Serif", "Tiempos Text", Georgia, "Times New Roman", serif;
+  --font-assistant: var(--font-ui);
+  --font-prompt-preview: var(--font-ui);
+  --font-technical-label: var(--font-ui);
+
+  /* Keep utility white/black independent of the foreground/background ramp. */
+  --brand-white: #ffffff;
+  --grey-0: #000000;
+  --grey-100: #f8f8f6;
+  --grey-950: #242422;
+  --grey-850: #3d3d3a;
+  --grey-700: #5c5c57;
+  --grey-650: #64645f;
+  --grey-600: #6b6b65;
+  --grey-500: #85857f;
+  --grey-450: #a3a39d;
+  --user-message-surface: #eeeeec;
+  --overlay-color: var(--text);
+  --muted: var(--grey-700);
+  --subtle: var(--grey-600);
+  --sidebar-muted: var(--muted);
+  --sidebar-subtle: var(--subtle);
+
+  /* Monochrome actions / links instead of the Original design's bright blue. */
+  --brand-blue: var(--grey-850);
+  --brand-blue-hover: var(--text);
+  --brand-blue-soft: var(--grey-850);
+  --link-hover: var(--text);
+  --accent-text: var(--bg);
+  --danger-action-text: var(--brand-white);
+  --new-chat-outline: var(--border);
+
+  /* Functional colors remain distinct and readable on the light canvas. */
+  --palette-coral: #a54840;
+  --status-danger: #b13a32;
+  --status-danger-soft: var(--status-danger);
+  --status-danger-strong: var(--status-danger);
+  --status-success: #386b4c;
+  --status-warning: #8a5b26;
+  --syntax-keyword: #744b9a;
+  --syntax-string: #426a39;
+  --syntax-builtin: #28686b;
+  --syntax-property: #805b26;
+}

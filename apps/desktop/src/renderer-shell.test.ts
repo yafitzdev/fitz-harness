@@ -29,6 +29,10 @@ describe("desktop renderer shell", () => {
     expect(shell.querySelectorAll("aside.sidebar > .sidebar-scroll-region")).toHaveLength(1);
     expect(shell.querySelectorAll("aside.sidebar > .sidebar-footer")).toHaveLength(1);
     expect(required("hosting-enabled").closest(".sidebar-footer")).not.toBeNull();
+    expect(required("design-selector").closest(".sidebar-footer")).not.toBeNull();
+    expect(required("design-selector").getAttribute("aria-label")).toBe("Design");
+    expect(required("design-selector").getAttribute("aria-describedby")).toBe("design-status");
+    expect(required("design-status").getAttribute("role")).toBe("status");
     expect(shell.querySelectorAll(".app-shell > main.workspace")).toHaveLength(1);
     expect(shell.querySelector("aside.sidebar")?.getAttribute("aria-label")).toBe("Workspace navigation");
     expect(shell.querySelector(".sidebar-brand")?.getAttribute("aria-label")).toBe("Fitz Harness, Preview");
@@ -82,7 +86,7 @@ describe("desktop renderer shell", () => {
     for (const id of mounts) required(id);
   });
 
-  it("boots only the compiled renderer under the locked-down document policy", () => {
+  it("boots only compiled external scripts under the locked-down document policy", () => {
     const policy = shell.querySelector<HTMLMetaElement>('meta[http-equiv="Content-Security-Policy"]')?.content ?? "";
     expect(policy).toContain("default-src 'self'");
     expect(policy).toContain("connect-src 'self'");
@@ -91,12 +95,16 @@ describe("desktop renderer shell", () => {
     expect(policy).toContain("media-src data: blob:");
     expect(shell.querySelector<HTMLLinkElement>('link[rel="stylesheet"]')?.dataset.shellHref).toBe("styles.css");
     const scripts = [...shell.querySelectorAll<HTMLScriptElement>("script")];
-    expect(scripts).toHaveLength(2);
-    expect(scripts[0]?.getAttribute("src")).toBe("web-bridge.js");
+    expect(scripts).toHaveLength(3);
+    expect(scripts[0]?.getAttribute("src")).toBe("../ui/theme/design-bootstrap.js");
+    expect(scripts[0]?.parentElement?.tagName).toBe("HEAD");
     expect(scripts[0]?.type).toBe("");
     expect(scripts[0]?.textContent?.trim()).toBe("");
-    expect(scripts[1]?.type).toBe("module");
-    expect(scripts[1]?.getAttribute("src")).toBe("../renderer.js");
+    expect(scripts[1]?.getAttribute("src")).toBe("web-bridge.js");
+    expect(scripts[1]?.type).toBe("");
     expect(scripts[1]?.textContent?.trim()).toBe("");
+    expect(scripts[2]?.type).toBe("module");
+    expect(scripts[2]?.getAttribute("src")).toBe("../renderer.js");
+    expect(scripts[2]?.textContent?.trim()).toBe("");
   });
 });

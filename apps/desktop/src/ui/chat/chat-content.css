@@ -1,5 +1,6 @@
 .chat-content-block { min-width: 0; }
 .chat-content-block + .chat-content-block { margin-top: 4px; }
+.chat-artifact-card, .chat-media figcaption, .chat-diagram figcaption, .chat-content-source > summary, .chat-content-placeholder { font-family: var(--font-ui); }
 
 .chat-artifact-card {
   width: min(100%, 440px);
@@ -52,7 +53,7 @@
 .chat-content-unavailable { width: 100%; padding: 14px; color: var(--link); text-align: left; cursor: pointer; }
 .chat-content-unavailable:hover { background: var(--tint-4); }
 
-.chat-diagram-canvas { min-height: 100px; display: grid; place-items: center; padding: 18px; overflow: auto; background: var(--grey-950); }
+.chat-diagram-canvas { min-height: 100px; display: grid; place-items: center; padding: 18px; overflow: auto; background: var(--diagram-surface); }
 .chat-diagram-canvas svg {
   width: auto;
   max-width: 100%;
