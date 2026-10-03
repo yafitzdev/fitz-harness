@@ -1,0 +1,74 @@
+@import "./openghost/drawings.css";
+
+.chat-diagram.chat-openghost {
+  --font: var(--font-ui);
+  --mono-font: var(--font-mono);
+  --fg-rgb: 255, 255, 255;
+  --fg-primary: rgba(var(--fg-rgb), .85);
+  --fg-secondary: rgba(var(--fg-rgb), .55);
+  --fg-tertiary: rgba(var(--fg-rgb), .25);
+  --chat-bg: var(--diagram-surface);
+  --composer-bg: var(--tint-2);
+  --composer-border: var(--border);
+  --focus-ring: var(--focus);
+  --tip-bg: var(--floating-surface);
+  --lens-bg: var(--floating-surface);
+  --glass-fill: linear-gradient(180deg, rgba(255,255,255,.1), rgba(255,255,255,.02) 55%, rgba(255,255,255,.05));
+  --shadow: 1;
+  --motion-easing: cubic-bezier(.32,.72,0,1);
+  --dg-ink: .92;
+  --dg-ink-2: .64;
+  --dg-ink-3: .48;
+  --danger-rgb: 255, 115, 105;
+  --success-rgb: 110, 205, 140;
+  --warn-rgb: 255, 180, 96;
+  --s0: 122, 122, 122;
+  --s1: 72, 133, 223;
+  --s2: 202, 103, 25;
+  --s3: 9, 148, 133;
+  --s4: 134, 99, 198;
+  --s5: 185, 137, 24;
+  --s6: 215, 95, 148;
+  --s7: 58, 143, 76;
+  position: relative;
+  margin: 12px 0 22px;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  overflow: visible;
+  font-family: var(--font-ui);
+  color: var(--text);
+}
+.chat-openghost[data-drawing-theme="light"] {
+  --fg-rgb: 0, 0, 0;
+  --fg-secondary: rgba(var(--fg-rgb), .6);
+  --fg-tertiary: rgba(var(--fg-rgb), .32);
+  --glass-fill: linear-gradient(180deg, rgba(255,255,255,.85), rgba(255,255,255,.55) 55%, rgba(255,255,255,.7));
+  --shadow: .32;
+  --dg-ink: .9;
+  --dg-ink-3: .56;
+  --danger-rgb: 214, 48, 40;
+  --success-rgb: 22, 138, 70;
+  --warn-rgb: 200, 110, 0;
+  --s0: 140, 140, 140;
+  --s1: 28, 101, 200;
+  --s2: 202, 91, 4;
+  --s3: 11, 142, 127;
+  --s4: 109, 60, 179;
+  --s5: 191, 134, 16;
+  --s6: 209, 65, 134;
+  --s7: 7, 120, 47;
+}
+.chat-openghost .dg-tools { border: 1px solid var(--border); background: var(--floating-surface); }
+.chat-openghost .dg-editor { font-size: 13px; }
+.chat-openghost .dg-input, .chat-openghost .dg-code { color: var(--text); }
+.chat-openghost .dg-modes > button { font-family: var(--font-ui); }
+.chat-openghost .file-icon { width: 32px; height: 40px; }
+.chat-openghost .file-icon-base { fill: rgba(var(--ft), .1); }
+.chat-openghost .file-icon-page, .chat-openghost .file-icon-fold { fill: none; stroke: rgba(var(--ft), .6); }
+.chat-openghost .file-icon-glyph { fill: none; stroke: rgb(var(--ft)); stroke-width: 1.5; }
+.chat-openghost .file-icon-ext { fill: rgb(var(--ft)); font-family: var(--font-ui); font-weight: 600; }
+.chat-openghost .glyph { fill: none; stroke: currentColor; stroke-width: 4; stroke-linecap: round; stroke-linejoin: round; }
+@media (prefers-reduced-motion: reduce) {
+  .chat-openghost *, .chat-openghost *::before, .chat-openghost *::after { animation: none !important; transition: none !important; }
+}

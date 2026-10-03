@@ -56,6 +56,10 @@
 !/apps/*/src/**/*.tsx
 !/apps/*/src/**/*.webp
 
+# Required provenance for the imported personal-use chat drawing engine.
+!/apps/desktop/src/ui/graphics/openghost/LICENSE.openghost
+!/apps/desktop/src/ui/graphics/openghost/README.md
+
 # Workspace packages
 !/packages/
 !/packages/*/
