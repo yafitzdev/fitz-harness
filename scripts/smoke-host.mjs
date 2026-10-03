@@ -4,7 +4,6 @@ const runtime = createHost();
 
 try {
   const address = await runtime.app.listen({ host: "127.0.0.1", port: 0 });
-  const healthResponse = await fetch(`${address}/health`);
   const modelsResponse = await fetch(`${address}/v1/models`);
   const chatResponse = await fetch(`${address}/v1/chat/completions`, {
     method: "POST",
@@ -15,6 +14,9 @@ try {
       messages: [{ role: "user", content: "compiled smoke test" }],
     }),
   });
+  // Startup warms Default asynchronously. Inspect readiness after the completed
+  // request rather than racing preparation immediately after listen().
+  const healthResponse = await fetch(`${address}/health`);
 
   if (!healthResponse.ok || !modelsResponse.ok || !chatResponse.ok) {
     throw new Error(
@@ -27,7 +29,7 @@ try {
   const chat = await chatResponse.json();
   const result = {
     health: health.status,
-    initialEngineState: health.engine.state,
+    engineState: health.engine.state,
     models: models.data.map((model) => model.id),
     completionObject: chat.object,
     model: chat.model,
@@ -36,7 +38,7 @@ try {
 
   if (
     result.health !== "ok" ||
-    result.initialEngineState !== "READY" ||
+    result.engineState !== "READY" ||
     !result.models.includes("fake-best-v1") ||
     result.models.includes("default") ||
     !chat.model ||

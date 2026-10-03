@@ -40,6 +40,58 @@ function setup() {
 beforeEach(() => document.body.replaceChildren());
 
 describe("MediaJobFeed", () => {
+  it("omits the image filename without losing the artifact used by Open and Download", async () => {
+    const { feed, messages, calls } = setup();
+    const artifact = { id: "image-result", name: "generated-image.png" };
+    feed.render({ id: "image-job", modality: "image", status: "completed" }, undefined, artifact);
+    expect(messages.textContent).not.toContain(artifact.name);
+    const buttons = [...messages.querySelectorAll<HTMLButtonElement>(".progress-card-actions button")];
+    expect(buttons.map(button => button.textContent)).toEqual(["Open", "Download", "Reload"]);
+    buttons[0]!.click(); expect(calls.openArtifact).toHaveBeenCalledWith(artifact);
+    buttons[1]!.click(); await vi.waitFor(() => expect(calls.downloadArtifact).toHaveBeenCalledWith(artifact));
+  });
+  it.each(["image", "video", "audio"] as const)("offers Reload beside Open and Download for completed %s requests", async modality => {
+    const { feed, messages, calls } = setup();
+    const job = { id: "original", sessionId: "session-1", routeId: "route", modality, status: "completed", params: { prompt: "same prompt", operation: "edit", refs: [{ artifactId: "source" }], seed: 42 } };
+    feed.render(job, undefined, { id: "result", name: "result" });
+    const row = messages.querySelector<HTMLElement>('[data-media-job-id="original"]')!;
+    const actions = [...row.querySelectorAll<HTMLButtonElement>(".progress-card-actions button")];
+    expect(actions.map(button => button.textContent)).toEqual(["Open", "Download", "Reload"]);
+    const reload = actions[2]!;
+    expect(reload.getAttribute("aria-label")).toBe(`Regenerate ${modality}`);
+    reload.click();
+    await vi.waitFor(() => expect(calls.watch).toHaveBeenCalledWith("job-2"));
+    expect(calls.retry).toHaveBeenCalledWith(job);
+    expect(reload.disabled).toBe(false);
+    expect(row.getAttribute("aria-expanded")).toBe("false");
+    expect(messages.querySelector('[data-media-job-id="original"]')).toBe(row);
+    reload.click();
+    await vi.waitFor(() => expect(calls.retry).toHaveBeenCalledTimes(2));
+  });
+
+  it("deduplicates Reload while pending across rerenders and recovers from failure", async () => {
+    const { feed, messages, calls } = setup();
+    let reject!: (error: Error) => void;
+    calls.retry.mockImplementationOnce(() => new Promise((_resolve, rejected) => { reject = rejected; }));
+    const job = { id: "source", modality: "image" as const, status: "completed" };
+    const artifact = { id: "a", name: "a.png" };
+    feed.render(job, undefined, artifact);
+    const reload = () => messages.querySelector<HTMLButtonElement>('[data-media-retry="source"]')!;
+    reload().click(); expect(reload().disabled).toBe(true);
+    feed.render(job, undefined, artifact); expect(reload().disabled).toBe(true);
+    await feed.regenerate("source"); expect(calls.retry).toHaveBeenCalledOnce();
+    reject(new Error("retry failed"));
+    await vi.waitFor(() => expect(reload().disabled).toBe(false));
+    expect(calls.showStatus).toHaveBeenCalledWith("Error: retry failed", "error");
+    reload().click();
+    await vi.waitFor(() => expect(calls.watch).toHaveBeenCalledWith("job-2"));
+  });
+
+  it("does not offer Reload while a generation is still active", () => {
+    const { feed, messages } = setup();
+    feed.render({ id: "active", modality: "image", status: "progressing", progress: .5 });
+    expect(messages.querySelector("[data-media-retry]")).toBeNull();
+  });
   it("ignores a retry response after the conversation is reset", async () => {
     const { feed, messages, calls } = setup();
     let complete!: (job: { id: string; modality: "video"; status: string }) => void;

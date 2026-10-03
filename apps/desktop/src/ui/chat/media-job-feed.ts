@@ -97,7 +97,8 @@ export class MediaJobFeed {
     if (artifact) {
       actions.push(this.#action("Open", () => this.#options.openArtifact(artifact)));
       if (artifact.id && this.#options.downloadArtifact) actions.push(this.#action("Download", (button) => this.#download(artifact, button), `Download ${job.modality}`));
-    } else if (["failed", "cancelled", "interrupted"].includes(job.status)) actions.push(this.#action("Retry", (button) => this.#retry(job, button)));
+      if (completed) actions.push(this.#retryAction(job, "Reload"));
+    } else if (["failed", "cancelled", "interrupted"].includes(job.status)) actions.push(this.#retryAction(job, "Retry"));
     const terminal = this.#terminal(job.status);
     const generating = displayProgress !== undefined || completed;
     const startupSteps = (job.startupSteps ?? []).map((step) => ({ ...step,
@@ -451,6 +452,7 @@ export class MediaJobFeed {
     this.#pendingActions.add(job.id);
     const generation = this.#generation;
     if (button) button.disabled = true;
+    this.#setRetryBusy(job.id, true);
     try {
       const retried = await this.#options.retry(job);
       if (generation !== this.#generation) return;
@@ -458,11 +460,25 @@ export class MediaJobFeed {
       this.#options.watch(retried.id);
     } catch (error) {
       if (generation !== this.#generation) return;
-      if (button) button.disabled = false;
       this.#options.showStatus(this.#options.errorMessage(error), "error");
     } finally {
-      if (generation === this.#generation) this.#pendingActions.delete(job.id);
+      if (generation === this.#generation) {
+        this.#pendingActions.delete(job.id);
+        if (button) button.disabled = false;
+        this.#setRetryBusy(job.id, false);
+      }
     }
+  }
+
+  #retryAction(job: MediaJobSummary, label: "Reload" | "Retry"): HTMLButtonElement {
+    const button = this.#action(label, button => this.#retry(job, button), label === "Reload" ? `Regenerate ${job.modality}` : `Retry ${job.modality}`);
+    button.dataset.mediaRetry = job.id;
+    button.disabled = this.#pendingActions.has(job.id);
+    return button;
+  }
+
+  #setRetryBusy(jobId: string, busy: boolean): void {
+    for (const button of this.#rows.get(jobId)?.querySelectorAll<HTMLButtonElement>("button[data-media-retry]") ?? []) button.disabled = busy;
   }
 }
 
