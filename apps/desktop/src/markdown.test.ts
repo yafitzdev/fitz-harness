@@ -1,6 +1,9 @@
 // @vitest-environment happy-dom
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { appendMarkdown, configureChatContentRuntime, normalizeResourceReference, setMarkdown } from "./markdown.js";
+// This suite verifies the Markdown integration and SVG/source fallback. Native
+// layout and editing are exercised by ui/graphics/drawings.test.ts.
+vi.mock("mermaid", () => ({ default: { initialize: vi.fn(), render: vi.fn(async () => ({ svg: '<svg xmlns="http://www.w3.org/2000/svg"><text>Diagram</text></svg>' })) } }));
 
 beforeEach(() => {
   document.body.replaceChildren();

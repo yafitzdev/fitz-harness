@@ -43,6 +43,9 @@ cpSync(new URL("../src/ui/chat/reasoning-view.css", import.meta.url), new URL(".
 cpSync(new URL("../src/ui/chat/composer-controls.css", import.meta.url), new URL("../dist/ui/chat/composer-controls.css", import.meta.url));
 cpSync(new URL("../src/ui/chat/composer.css", import.meta.url), new URL("../dist/ui/chat/composer.css", import.meta.url));
 cpSync(new URL("../src/ui/chat/chat-content.css", import.meta.url), new URL("../dist/ui/chat/chat-content.css", import.meta.url));
+mkdirSync(new URL("../dist/ui/graphics/", import.meta.url), { recursive: true });
+cpSync(new URL("../src/ui/graphics/chat-drawings.css", import.meta.url), new URL("../dist/ui/graphics/chat-drawings.css", import.meta.url));
+cpSync(new URL("../src/ui/graphics/openghost/", import.meta.url), new URL("../dist/ui/graphics/openghost/", import.meta.url), { recursive: true });
 cpSync(new URL("../src/ui/connections/connection-workspace.css", import.meta.url), new URL("../dist/ui/connections/connection-workspace.css", import.meta.url));
 cpSync(new URL("../src/ui/plugins/plugin-catalog.css", import.meta.url), new URL("../dist/ui/plugins/plugin-catalog.css", import.meta.url));
 cpSync(new URL("../src/ui/models/model-catalog.css", import.meta.url), new URL("../dist/ui/models/model-catalog.css", import.meta.url));

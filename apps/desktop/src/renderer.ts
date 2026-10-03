@@ -419,6 +419,19 @@ configureChatContentRuntime({
   openReference: (reference) => window.dispatchEvent(new CustomEvent("fitz:open-resource", { detail: { reference } })),
   openArtifact: (artifactId) => { void openChatArtifact(artifactId); },
   resolveMedia: (reference, kind) => resolveChatMedia(reference, kind),
+  canEditDiagram: () => !agentRuns.active && !promptSubmission.admitting,
+  onDiagramEditBlocked: () => showStatus("Wait for the current response before editing a diagram.", "error"),
+  onDiagramEditError: error => showStatus(errorMessage(error), "error"),
+  saveDiagram: async ({ target, blockId, from, to }) => {
+    const article = target.closest<HTMLElement>("article.message");
+    const sessionId = projects.currentSessionId;
+    if (!sessionId || !article) throw new Error("Open the saved chat before editing this diagram.");
+    const runId = article.dataset.streamRun ?? article.dataset.runId ?? target.dataset.streamRun;
+    const messageId = article.dataset.transcriptId;
+    const response = await api(`/api/v1/sessions/${encodeURIComponent(sessionId)}/diagrams`, "PATCH", { messageId, runId, blockId, from, to });
+    article.dataset.transcriptId = response.data.id;
+    return { text: String(response.data.content.text), document: response.data.content.document };
+  },
 });
 const mediaActions = new MediaActionClient(api);
 const mediaJobFeed = new MediaJobFeed({

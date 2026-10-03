@@ -2,12 +2,17 @@ import { applyPostGeneration } from "./post-generation.js";
 import { highlightSource } from "./syntax-highlighting.js";
 import { createCopyButton } from "./ui/primitives/copy-button.js";
 import { diagramThemeConfig } from "./ui/theme/diagram-theme.js";
+import { disposeDrawing, refreshDrawingTheme, updateDrawing } from "./ui/graphics/drawings.js";
 import { chatContentBlockSource, isChatContentDocument, parseChatContent, type ChatContentBlock, type ChatContentDocument } from "@fitz/protocol";
 
 interface ChatContentRuntime {
   openReference(reference: string): void;
   openArtifact?(artifactId: string): void;
   resolveMedia?(reference: string, kind: "image" | "audio" | "video"): Promise<string | undefined>;
+  canEditDiagram?(): boolean;
+  onDiagramEditBlocked?(): void;
+  saveDiagram?(input: { target: HTMLElement; blockId: string; from: string; to: string }): Promise<{ text: string; document?: ChatContentDocument }>;
+  onDiagramEditError?(error: unknown): void;
 }
 
 interface RenderedBlock { element: HTMLElement; signature: string }
@@ -19,7 +24,7 @@ let contentRuntime: ChatContentRuntime = {
 };
 let diagramSequence = 0;
 let diagramQueue: Promise<unknown> = Promise.resolve();
-const diagramSources = new WeakMap<HTMLElement, { source: string; signature: string; version: number }>();
+const diagramSources = new WeakMap<HTMLElement, { source: string; signature: string; version: number; blockId: string; live: boolean; native: boolean }>();
 
 export function configureChatContentRuntime(runtime: ChatContentRuntime): void { contentRuntime = runtime; }
 
@@ -60,13 +65,19 @@ function reconcileContentBlocks(target: HTMLElement, state: ChatContentState, do
     const signature = `${block.type}\0${renderSource}\0${blockSignatureMetadata(block)}`;
     let rendered = state.rendered.get(block.id);
     if (!rendered || rendered.signature !== signature) {
-      const element = renderContentBlock(block, renderSource, signature);
-      if (rendered?.element.parentNode === target) {
-        delete rendered.element.dataset.renderSignature;
-        target.replaceChild(element, rendered.element);
+      if (rendered && block.type === "diagram" && diagramSources.has(rendered.element)) {
+        updateDiagram(rendered.element, fencedBody(renderSource), signature, !fencedBlockClosed(renderSource));
+        rendered.signature = signature;
+      } else {
+        const element = renderContentBlock(block, renderSource, signature);
+        if (rendered?.element.parentNode === target) {
+          disposeDrawing(rendered.element);
+          delete rendered.element.dataset.renderSignature;
+          target.replaceChild(element, rendered.element);
+        }
+        rendered = { element, signature };
+        state.rendered.set(block.id, rendered);
       }
-      rendered = { element, signature };
-      state.rendered.set(block.id, rendered);
     }
     const current = target.childNodes[position] ?? null;
     if (rendered.element !== current) target.insertBefore(rendered.element, current);
@@ -75,6 +86,7 @@ function reconcileContentBlocks(target: HTMLElement, state: ChatContentState, do
   for (const [id, rendered] of state.rendered) {
     if (active.has(id)) continue;
     delete rendered.element.dataset.renderSignature;
+    disposeDrawing(rendered.element);
     rendered.element.remove();
     state.rendered.delete(id);
   }
@@ -90,7 +102,7 @@ function renderContentBlock(block: ChatContentBlock, source: string, signature: 
   if (block.type === "image") return mediaFigure("image", block.reference, block.alt, block.title);
   if (block.type === "media") return mediaFigure(block.mediaType, block.reference, block.label);
   if (block.type === "file" || block.type === "interactive") return artifactCard(block);
-  if (block.type === "diagram") return fencedBlockClosed(source) ? diagramBlock(fencedBody(source), signature) : pendingRichBlock("Waiting for diagram…");
+  if (block.type === "diagram") return diagramBlock(fencedBody(source), signature, block.id, !fencedBlockClosed(source));
   if (block.type === "math") return mathBlockClosed(source) ? mathBlock(mathBody(source), signature) : pendingRichBlock("Waiting for equation…");
   const container = document.createElement("div");
   container.className = `chat-content-block chat-content-${block.type}`;
@@ -163,20 +175,73 @@ function mediaFigure(kind: "image" | "audio" | "video", reference: string, label
   return figure;
 }
 
-function diagramBlock(source: string, signature: string): HTMLElement {
+function diagramBlock(source: string, signature: string, blockId: string, live: boolean): HTMLElement {
   const container = document.createElement("figure");
   container.className = "chat-content-block chat-diagram";
   container.dataset.renderSignature = signature;
   container.append(contentPlaceholder("Rendering diagram…"));
-  diagramSources.set(container, { source, signature, version: 0 });
-  renderDiagram(container);
+  diagramSources.set(container, { source, signature, version: 0, blockId, live, native: false });
+  const guardEditor = (event: Event) => {
+    const editing = event.type === "dblclick" || (event.target instanceof Element && !!event.target.closest('[data-action="edit"]'));
+    if (editing && contentRuntime.canEditDiagram?.() === false) {
+      event.preventDefault(); event.stopImmediatePropagation(); contentRuntime.onDiagramEditBlocked?.();
+    }
+  };
+  container.addEventListener("click", guardEditor, true);
+  container.addEventListener("dblclick", guardEditor, true);
+  container.addEventListener("diagram-edit", (event) => {
+    const detail = (event as CustomEvent<{ from: string; to: string }>).detail;
+    const state = diagramSources.get(container);
+    const target = container.parentElement;
+    if (!state || !target || !detail || typeof detail.from !== "string" || typeof detail.to !== "string") return;
+    const sourceState = markdownStates.get(target);
+    if (!sourceState) return;
+    const visibleDiagrams = parseChatContent(sourceState.display).blocks.filter(item => item.type === "diagram");
+    const index = visibleDiagrams.findIndex(item => item.id === state.blockId);
+    const block = parseChatContent(sourceState.source).blocks.filter(item => item.type === "diagram")[index];
+    if (!block) return;
+    const body = chatContentBlockSource(sourceState.source, block);
+    const from = body.includes("\r\n") ? detail.from.replace(/\r?\n/g, "\r\n") : detail.from;
+    const to = body.includes("\r\n") ? detail.to.replace(/\r?\n/g, "\r\n") : detail.to;
+    const replacement = body.replace(from, () => to);
+    if (replacement === body) return;
+    const localText = sourceState.source.slice(0, block.start) + replacement + sourceState.source.slice(block.end);
+    if (!contentRuntime.saveDiagram) { setMarkdown(target, localText); return; }
+    void contentRuntime.saveDiagram({ target, blockId: block.id, ...detail }).then(result => {
+      if (container.parentElement === target) setMarkdown(target, result.text, result.document);
+    }).catch(error => {
+      updateDiagram(container, detail.from, state.signature, false);
+      contentRuntime.onDiagramEditError?.(error);
+    });
+  });
+  updateDiagram(container, source, signature, live);
   return container;
 }
 
 export function refreshDiagramThemes(): void {
   document.querySelectorAll<HTMLElement>(".chat-diagram").forEach(container => {
-    if (diagramSources.has(container)) renderDiagram(container);
+    const state = diagramSources.get(container);
+    if (state?.native) refreshDrawingTheme(container);
+    else if (state?.live) return;
+    else if (state) renderDiagram(container);
   });
+}
+
+function updateDiagram(container: HTMLElement, source: string, signature: string, live: boolean): void {
+  const state = diagramSources.get(container)!;
+  Object.assign(state, { source, signature, live });
+  container.dataset.renderSignature = signature;
+  state.version += 1;
+  try {
+    state.native = updateDrawing(container, source, live);
+    if (state.native || live) return;
+  } catch { /* Older Mermaid dialects and unavailable browser APIs retain the SVG fallback. */ }
+  disposeDrawing(container);
+  container.classList.remove("chat-openghost", "md-diagram");
+  state.native = false;
+  if (live) { container.replaceChildren(contentPlaceholder("Waiting for diagram…")); return; }
+  container.replaceChildren(contentPlaceholder("Rendering diagram…"));
+  renderDiagram(container);
 }
 
 function renderDiagram(container: HTMLElement): void {
