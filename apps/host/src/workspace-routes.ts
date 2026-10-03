@@ -8,6 +8,7 @@ import type { ArtifactRepository, BlobSource, SqliteStore } from "@fitz/storage"
 import type { ContextManager } from "@fitz/context";
 import { ConversationTurnError, type ConversationTurnService } from "./conversation-turns.js";
 import { recentImageResultArtifactId } from "./agent-routes.js";
+import { editDiagramText } from "./diagram-edit.js";
 
 const LOCAL_CONNECTION_ID = "hosted--local";
 const PUBLIC_ROUTE_IDS = new Set(["default", "fast", "smart"]);
@@ -289,6 +290,34 @@ export function registerWorkspaceRoutes(options: WorkspaceRouteOptions): void {
         estimatedContextTokens: context.estimateSession(session.id),
       },
     };
+  });
+
+  app.patch("/api/v1/sessions/:sessionId/diagrams", async (request, reply) => {
+    try {
+      const session = sessionFor((request.params as { sessionId: string }).sessionId);
+      if (!session) return reply.code(404).send({ error: "Session not found" });
+      if (!canAccess(session.ownerUserId, request)) return reply.code(403).send({ error: "Session access denied" });
+      const body = requireRecord(request.body);
+      const entry = typeof body.messageId === "string" && body.messageId
+        ? store.getTranscriptEntry(body.messageId)
+        : store.transcriptBefore(session.id, Number.MAX_SAFE_INTEGER, 500).reverse().find(item => item.kind === "message" && item.role === "assistant" && item.content.runId === body.runId && typeof body.runId === "string");
+      if (!entry || entry.sessionId !== session.id || entry.kind !== "message" || entry.role !== "assistant") return reply.code(404).send({ error: "Assistant message not found" });
+      if (entry.content.streaming === true) return reply.code(409).send({ error: "Wait for the response to finish before editing" });
+      if (typeof entry.content.text !== "string" || typeof body.from !== "string" || typeof body.to !== "string") throw new TypeError("Diagram source must be text");
+      const text = entry.content.text;
+      const from = body.from;
+      const to = body.to;
+      const blockId = requireString(body.blockId, "blockId");
+      const updatedText = editDiagramText(text, blockId, from, to);
+      const revisions = Array.isArray(entry.content.diagramRevisions) ? entry.content.diagramRevisions : [];
+      const updated = store.upsertTranscriptEntry({ ...entry, content: {
+        ...entry.content, text: updatedText,
+        diagramOriginalText: entry.content.diagramOriginalText ?? text,
+        diagramRevisions: [...revisions.slice(-19), { blockId, from, to, editedAt: new Date().toISOString() }],
+      } });
+      security?.audit("session.diagram-edited", principalFor(request)?.user.id, "session", session.id, { messageId: entry.id, blockId });
+      return { data: updated };
+    } catch (error) { return reply.code(400).send({ error: errorMessage(error) }); }
   });
 
   app.post("/api/v1/sessions/:sessionId/messages", async (request, reply) => {
