@@ -410,6 +410,34 @@ describe("Composer", () => {
     expect(running.composer.root.querySelectorAll(".attachment-chip").length).toBe(0);
   });
 
+  it("accepts multiple memory-backed images with the same limits as dropped images", () => {
+    const { composer, calls } = setup();
+    pasteFiles(composer, [
+      { bytes: [new Uint8Array(5_000_001)], name: "memory.png", mimeType: "image/png" },
+      { bytes: ["second"], name: "second.jpg", mimeType: "image/jpeg" },
+      { bytes: ["type-less"], name: "third.webp", mimeType: "" },
+    ]);
+    expect(composer.peekPastedAttachments().map(({ name, kind, mimeType }) => ({ name, kind, mimeType }))).toEqual([
+      { name: "memory.png", kind: "image", mimeType: "image/png" },
+      { name: "second.jpg", kind: "image", mimeType: "image/jpeg" },
+      { name: "third.webp", kind: "image", mimeType: "image/webp" },
+    ]);
+    expect(calls.onError).not.toHaveBeenCalled();
+  });
+
+  it("falls back to clipboard items and leaves text-only paste alone", () => {
+    const { composer } = setup();
+    const file = new File(["pixels"], "", { type: "image/png" });
+    const event = new Event("paste", { bubbles: true, cancelable: true }) as ClipboardEvent;
+    Object.defineProperty(event, "clipboardData", { value: { files: [], items: [{ kind: "file", getAsFile: () => file }] } });
+    promptOf(composer).dispatchEvent(event);
+    expect(event.defaultPrevented).toBe(true);
+    expect(composer.peekPastedAttachments()[0]).toMatchObject({ file, name: "attachment.png", mimeType: "image/png" });
+    const text = new DataTransfer(); text.setData("text/plain", "normal text");
+    const textEvent = new ClipboardEvent("paste", { clipboardData: text, bubbles: true, cancelable: true });
+    promptOf(composer).dispatchEvent(textEvent); expect(textEvent.defaultPrevented).toBe(false);
+  });
+
   it("stages video and audio files as typed, previewable reference chips", () => {
     const { composer } = setup();
     composer.attachFile(new File(["video"], "motion.mp4", { type: "video/mp4" }));

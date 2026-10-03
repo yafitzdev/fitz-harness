@@ -1,6 +1,10 @@
 // @vitest-environment happy-dom
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { ConversationMessageFeed } from "./conversation-message-feed.js";
+import { readFileSync } from "node:fs";
+import { URL } from "node:url";
+
+const read = (path: string) => readFileSync(new URL(path, import.meta.url), "utf8");
 
 function setup(active = false) {
   const messages = document.createElement("main");
@@ -15,6 +19,27 @@ function setup(active = false) {
 beforeEach(() => document.body.replaceChildren());
 
 describe("ConversationMessageFeed", () => {
+  it.each(["original", "design-2"])("shows an unframed image thumbnail in %s while keeping file tiles framed", design => {
+    const shell = read("../../renderer/styles.css");
+    const css = [...shell.matchAll(/@import\s+"([^"]+)"/g)].map(match => read(`../../renderer/${match[1]}`)).join("\n")
+      + shell.replace(/@import\s+"[^"]+";/g, "");
+    const style = document.createElement("style"); style.textContent = css;
+    document.head.append(style); document.documentElement.dataset.design = design;
+    try {
+      const { feed, messages } = setup(); document.body.append(messages);
+      feed.append("user", "prompt", undefined, [
+        { id: "image", name: "image.png", mimeType: "image/png", kind: "image" },
+        { id: "file", name: "notes.txt", mimeType: "text/plain", kind: "file" },
+      ]);
+      const thumbnail = getComputedStyle(messages.querySelector(".message-attachment.image")!);
+      expect(thumbnail.padding).toBe("0px");
+      expect(thumbnail.borderTopWidth).toBe("0px");
+      expect(thumbnail.backgroundColor).toBe("transparent");
+      // Happy DOM does not resolve variables inside the border shorthand;
+      // verify that non-image tiles retain their enclosing padding instead.
+      expect(getComputedStyle(messages.querySelector(".message-attachment.file")!).padding).toBe("5px");
+    } finally { style.remove(); document.documentElement.removeAttribute("data-design"); }
+  });
   it("renders actionable user messages and clears landing content", () => {
     const { feed, messages, activity, actions } = setup();
     const landing = document.createElement("div");
