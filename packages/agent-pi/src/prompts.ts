@@ -1,9 +1,10 @@
 import { createHash } from "node:crypto";
 import type { Skill, ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { formatSkillsForPrompt } from "@earendil-works/pi-coding-agent";
+import { FITZ_DRAWING_GUIDE } from "./drawing-guide.js";
 
 export const FITZ_ROOT_PROMPT_ID = "fitz.root" as const;
-export const FITZ_ROOT_PROMPT_VERSION = 2 as const;
+export const FITZ_ROOT_PROMPT_VERSION = 3 as const;
 export const FITZ_SYSTEM_PROMPT_SEED = "You are Fitz Harness. The Fitz runtime supplies the complete versioned system contract for each provider request.";
 
 export interface PromptProvenance {
@@ -37,7 +38,7 @@ export interface RenderedPrompt {
  * do not depend on the Pi SDK's default prompt wording.
  */
 export function buildFitzSystemPrompt(input: FitzSystemPromptInput): RenderedPrompt {
-  const sections: string[] = ["core", "runtime", "tools"];
+  const sections: string[] = ["core", "runtime", "tools", "chat-graphics"];
   const extensionsDir = `${trimTrailingSlash(input.agentDir)}/extensions`;
   const enginesDir = `${trimTrailingSlash(input.llmRoot)}/engines`;
   const modelsDir = `${trimTrailingSlash(input.llmRoot)}/models`;
@@ -101,6 +102,8 @@ ${toolLines.length ? toolLines.join("\n") : "(none)"}
 ${guidelines.map((guideline) => `- ${singleLine(guideline)}`).join("\n")}
 </tool_guidelines>`,
   ];
+
+  blocks.push(`<chat_graphics>\n${FITZ_DRAWING_GUIDE}\n</chat_graphics>`);
 
   const requestInstructions = nonEmpty(input.requestInstructions);
   if (requestInstructions.length) {
