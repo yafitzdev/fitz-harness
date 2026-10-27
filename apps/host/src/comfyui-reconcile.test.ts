@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { SqliteStore } from "@fitz/storage";
 import type { FitzRuntimePaths } from "./runtime-paths.js";
 import { createComfyUIPlaybook } from "./comfyui-playbook.js";
-import { localComfyUIPaths, localComfyUIRecipeIds, localH3ReferenceModelInstalled, reconcileLocalComfyUIConfiguration } from "./comfyui-reconcile.js";
+import { guestMountPath, localComfyUIPaths, localComfyUIRecipeIds, localH3ReferenceModelInstalled, reconcileLocalComfyUIConfiguration } from "./comfyui-reconcile.js";
 
 const roots: string[] = [];
 afterEach(() => { for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true }); });
@@ -188,6 +188,36 @@ describe("local ComfyUI reconciliation", () => {
     expect(store.listRecipes().find((recipe) => recipe.id === "h3-video")?.capabilities.modalities?.output).toEqual(["video"]);
     expect(store.listRoutes()).toContainEqual(expect.objectContaining({ id: "audio", recipeId: "minimax-music3-audio", kind: "audio", enabled: true }));
     expect(store.listRoutes()).toContainEqual(expect.objectContaining({ id: "video", recipeId: "h3-video", kind: "video", enabled: true }));
+    store.close();
+  });
+
+  it("writes generated media to a Windows output folder and moves an engine registered before", () => {
+    expect(guestMountPath("C:\\Users\\yanfi\\Pictures\\ComfyUI")).toBe("/mnt/c/Users/yanfi/Pictures/ComfyUI");
+    expect(guestMountPath("D:/media/")).toBe("/mnt/d/media");
+    const root = mkdtempSync(join(tmpdir(), "fitz-comfy-reconcile-output-")); roots.push(root);
+    const paths: FitzRuntimePaths = {
+      dataRoot: join(root, "data"), databasePath: join(root, "data", "fitz.db"), piAgentDir: join(root, "data", "pi"),
+      logsDir: join(root, "data", "logs"), cacheDir: join(root, "data", "cache"), llmRoot: join(root, "llm"),
+      engineRoot: join(root, "llm", "engines"), modelRoot: join(root, "llm", "models"), ggufModelRoot: join(root, "llm", "models", "gguf"), runtimeRoot: join(root, "data", "runtimes"), snapshotsDir: join(root, "data", "snapshots"), artifactsDir: join(root, "data", "artifacts"), backupsDir: join(root, "data", "backups"),
+    };
+    const before = localComfyUIPaths(paths);
+    for (const file of [
+      join(before.hostEngineDir, "main.py"), before.hostEnvironmentMarker, before.hostModelConfigPath,
+      join(paths.modelRoot, "comfyui", "diffusion_models", "minimax_h3_fl2va_pruned_int8_convrot.safetensors"),
+      join(paths.modelRoot, "comfyui", "text_encoders", "qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors"),
+      join(paths.modelRoot, "comfyui", "vae", "minimax_h3_video_vae_fp16.safetensors"),
+      join(paths.modelRoot, "comfyui", "vae", "minimax_h3_audio_vae_fp32.safetensors"),
+    ]) { mkdirSync(dirname(file), { recursive: true }); writeFileSync(file, "fixture"); }
+    const store = SqliteStore.memory();
+    reconcileLocalComfyUIConfiguration(store, paths);
+    expect(store.getEngine("comfyui")?.launchArguments).toContain("/llm/logs/comfyui-output");
+
+    const moved = { ...paths, comfyuiOutputDir: join(root, "Pictures", "ComfyUI") };
+    const after = localComfyUIPaths(moved);
+    reconcileLocalComfyUIConfiguration(store, moved);
+    expect(store.getEngine("comfyui")?.launchArguments).toContain(after.outputDir);
+    expect(store.getEngine("comfyui")?.launchArguments).not.toContain("/llm/logs/comfyui-output");
+    expect(after.outputDir).toMatch(/^\/mnt\/[a-z]\/.*\/Pictures\/ComfyUI$/);
     store.close();
   });
 });

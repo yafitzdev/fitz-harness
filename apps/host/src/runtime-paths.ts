@@ -22,6 +22,8 @@ export interface FitzRuntimePaths {
   artifactsDir: string;
   /** Coordinated SQLite + artifact snapshots and pre-restore rollback copies. */
   backupsDir: string;
+  /** Windows folder ComfyUI writes its generated media to; unset keeps it in the inference filesystem's logs. */
+  comfyuiOutputDir?: string;
 }
 
 export function resolveRuntimePaths(environment: NodeJS.ProcessEnv = process.env): FitzRuntimePaths {
@@ -41,6 +43,9 @@ export function resolveRuntimePaths(environment: NodeJS.ProcessEnv = process.env
     snapshotsDir: resolve(environment.FITZ_SNAPSHOTS_DIR ?? join(dataRoot, "snapshots")),
     artifactsDir: resolve(environment.FITZ_ARTIFACTS_DIR ?? join(dataRoot, "artifacts")),
     backupsDir: resolve(environment.FITZ_BACKUPS_DIR ?? join(dataRoot, "backups")),
+    ...(process.platform === "win32"
+      ? { comfyuiOutputDir: resolve(environment.FITZ_COMFYUI_OUTPUT_DIR ?? join(homedir(), "Pictures", "ComfyUI")) }
+      : {}),
   };
 }
 
