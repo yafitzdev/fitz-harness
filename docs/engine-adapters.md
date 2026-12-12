@@ -41,6 +41,17 @@ FreeToken registrations use engine: "freetoken" and format: "ftw-nvfp4". The inf
 
 FreeToken registrations may set recipe.serving.pinBudgetGb to a positive number of GiB. Fitz passes it as FREETOKEN_PIN_BUDGET_GB to the managed WSL process; omission retains FreeToken's default. This is a measured machine setting, not a universal WSL limit. This PC's Qwen3.8 registration uses 64 with moeStrategy: "offload", matching the tested 128K configuration. Fitz invokes the registered ft executable directly, so environment settings in separate shell launchers do not apply.
 
+crit registrations live in `models/crit/*.json` with `engine: "crit"`. Each one names a crit-hub engine
+(`hubEngine`, OWNER/NAME) that `crit pull` installed into a crit engine store, the `crit` executable of
+the crit release that engine's card requires, and the checkpoint folder. Both the executable and the
+store must be under `engines/crit/`, and the checkpoint under `models/crit/`. Fitz launches
+`crit serve --engine OWNER/NAME --store STORE --model-name {model} --lenient` and caps it with
+`--max-concurrency` at the local lane. crit fixes the engine's context when it installs it, so the
+registration's `recipe.contextTokens` states that context and Fitz passes none. Readiness is
+`/health` reporting `ready: true`; a cold load compiles the engine's kernels, so it may take up to
+30 minutes. The recipe exists only while the executable, the installed engine and the checkpoint all exist.
+`installation.environment` may set cache locations such as `CRIT_CACHE_HOME`.
+
 ## Chat-template reasoning controls
 
 Local recipe discovery reads the model's own Jinja chat template and records only exact, centrally registered reasoning conventions. FreeToken and vLLM read `chat_template.jinja` or `tokenizer_config.json`; llama.cpp reads the `tokenizer.chat_template` GGUF metadata value. The protocol registry recognizes effort, thinking-enable, reasoning-preservation, and reasoning-budget field families. It also derives the model's declared effort values, so the product's Light, Normal, and High choices can map to values such as `low`, `medium`, and `xhigh` without a model-name branch.
@@ -49,7 +60,7 @@ The detected controls are recipe capabilities. At request time the selected reci
 
 ## Common local policy
 
-The host administrator assigns one local text recipe to **Default**. That recipe may use NInfer, llama.cpp, vLLM, or another conforming adapter. Fitz warms it at startup, keeps it resident, and force-stops it when the hosting desktop closes.
+The host administrator assigns one local text recipe to **Default**. That recipe may use NInfer, llama.cpp, vLLM, crit, or another conforming adapter. Fitz warms it at startup, keeps it resident, and force-stops it when the hosting desktop closes.
 
 Local scheduling is deliberately engine-agnostic:
 
@@ -110,6 +121,7 @@ Model switches await verified eviction; warmups and recovery use the same admiss
   Fitz reloads the selected recipe before submitting the next prompt.
 - **llama.cpp**: managed local GGUF text/VLM server.
 - **vLLM**: managed local Linux text server materialized from strict registration JSON.
+- **crit**: managed local Linux text server for crit-hub engines installed by `crit pull`, materialized from registration JSON.
 - **FreeToken**: managed OpenAI-compatible FTW/NVFP4 server, including explicit external-WSL registrations for large existing payloads.
 - **OpenAI-compatible**: remote text endpoints used for consumer-owned Smart/Fast roles.
 - **ComfyUI and media providers**: local or remote media engines using the shared job pipeline.

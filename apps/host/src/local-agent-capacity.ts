@@ -57,6 +57,11 @@ export function withLocalAgentCapacity(recipe: Recipe): Recipe {
       },
     };
   }
+  if (normalized.playbookId === "crit") {
+    // crit holds every request it admits in the engine at once; cap it at the
+    // host lane so one main agent and its workers share the engine's KV pool.
+    return { ...normalized, configuration: { ...normalized.configuration, args: withOption(args, "--max-concurrency", LOCAL_MAX_CONCURRENT_AGENTS) } };
+  }
   if (normalized.playbookId === "vllm") {
     return { ...normalized, configuration: { ...normalized.configuration, args: withOption(withOption(args, "--max-num-seqs", LOCAL_MAX_CONCURRENT_AGENTS), "--max-model-len", Math.min(LOCAL_MAIN_CONTEXT_TOKENS, normalized.contextTokens)) } };
   }

@@ -34,6 +34,7 @@ import { HostInstanceLock } from "./host-instance-lock.js";
 import { installGracefulShutdown } from "./graceful-shutdown.js";
 import { LlamaCppModelReconciler } from "./llama-cpp-reconcile.js";
 import { VllmModelReconciler } from "./vllm-reconcile.js";
+import { CritModelReconciler } from "./crit-reconcile.js";
 import { discoverFreeTokenRuntimeTargets, FreeTokenModelReconciler } from "./freetoken-reconcile.js";
 import { subagentRouteBudget } from "./subagent-tools.js";
 import type { AgentRunCoordinator } from "./agent-runs.js";
@@ -124,6 +125,7 @@ const funnelManager = new TailscaleFunnelManager({ target: new URL(sharingGatewa
 const hosting = new HostingService({ config: configuration, gateway: sharingGateway, funnel: funnelManager, startup: startupManager, onError: (error) => console.warn("Hosting reconciliation failed", error) });
 const llamaCppModels = new LlamaCppModelReconciler(store, runtimePaths);
 const vllmModels = new VllmModelReconciler(store, runtimePaths, linuxRuntimeLayout);
+const critModels = new CritModelReconciler(store, runtimePaths, linuxRuntimeLayout);
 const freeTokenModels = new FreeTokenModelReconciler(store, runtimePaths, linuxRuntimes);
 const artifacts = new ArtifactRepository(store, new LocalBlobStore(runtimePaths.artifactsDir), { quotaBytes: () => store.getSetting<number>("artifactStorageQuotaBytes") });
 const artifactRecovery = await artifacts.initialize();
@@ -195,6 +197,7 @@ const runtime = createHost({
     ninferModelCatalog?.refreshIfNewFiles(routes, installedNInferModelFiles());
     llamaCppModels.reconcile(routes);
     vllmModels.reconcile(routes);
+    critModels.reconcile(routes);
     freeTokenModels.reconcile(routes);
   },
   listSpeculativeDrafters: () => llamaCppModels.listDrafterCandidates(),
