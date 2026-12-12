@@ -50,7 +50,12 @@ store must be under `engines/crit/`, and the checkpoint under `models/crit/`. Fi
 registration's `recipe.contextTokens` states that context and Fitz passes none. Readiness is
 `/health` reporting `ready: true`; a cold load compiles the engine's kernels, so it may take up to
 30 minutes. The recipe exists only while the executable, the installed engine and the checkpoint all exist.
-`installation.environment` may set cache locations such as `CRIT_CACHE_HOME`.
+`installation.environment` may set cache locations such as `CRIT_CACHE_HOME`, and `CRIT_CORE_STEP_LIBRARY`
+when crit Core's native library (`crit core build`) is kept beside the installation instead of in a cache that may be
+trimmed. This PC's Qwen4-35B-A3B registration (crit-labs/mtp-rate-captured-2k-chunks, crit 0.29.0) keeps its
+runtime, Core library and engine store in `engines/crit/fitz/` and the checkpoint in
+`models/crit/RadixArk-Qwen4-35B-A3B-NVFP4`. On 2026-12-12 it was ready 221 s after a cold launch (kernels
+compiling), answered a tool call, and streamed 400 tokens in 1.6 s on the RTX 5090.
 
 ## Chat-template reasoning controls
 
