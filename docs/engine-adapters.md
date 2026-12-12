@@ -52,10 +52,13 @@ registration's `recipe.contextTokens` states that context and Fitz passes none. 
 30 minutes. The recipe exists only while the executable, the installed engine and the checkpoint all exist.
 `installation.environment` may set cache locations such as `CRIT_CACHE_HOME`, and `CRIT_CORE_STEP_LIBRARY`
 when crit Core's native library (`crit core build`) is kept beside the installation instead of in a cache that may be
-trimmed. This PC's Qwen4-35B-A3B registration (crit-labs/mtp-rate-captured-2k-chunks, crit 0.29.0) keeps its
-runtime, Core library and engine store in `engines/crit/fitz/` and the checkpoint in
-`models/crit/RadixArk-Qwen4-35B-A3B-NVFP4`. On 2026-12-12 it was ready 221 s after a cold launch (kernels
-compiling), answered a tool call, and streamed 400 tokens in 1.6 s on the RTX 5090.
+trimmed, with `CRIT_CORE_CACHE` naming the folder whose `<version>/source` holds the Core source that library was
+built from (crit checks the library's source stamp against it). This PC's Qwen4-35B-A3B registration
+(crit-labs/mtp-rate-captured-2k-chunks) keeps its runtime, Core library and source, and engine store in
+`engines/crit/fitz/` and the checkpoint in `models/crit/RadixArk-Qwen4-35B-A3B-NVFP4`. On 2026-12-12 it was ready
+221 s after a cold launch on crit 0.29.0 (kernels compiling), answered a tool call, and streamed 400 tokens in 1.6 s on
+the RTX 5090; the same day its runtime moved to crit's unreleased main (the fast-start work), and a warm launch is
+ready in about 21 s.
 
 ## Chat-template reasoning controls
 
