@@ -231,7 +231,9 @@ export function createHost(options: CreateHostOptions = {}): HostRuntime {
     options.initialRecipes ?? DEFAULT_RECIPES,
     options.initialRoutes ?? DEFAULT_ROUTES,
   );
-  ensureDefaultRoute(store, options.initialRecipes ?? DEFAULT_RECIPES, options.initialRoutes ?? DEFAULT_ROUTES, supportedAdapterIds);
+  // Local registrations materialize in reconcileRecipeCatalog below; the
+  // Default is required only once they have.
+  ensureDefaultRoute(store, options.initialRecipes ?? DEFAULT_RECIPES, options.initialRoutes ?? DEFAULT_ROUTES, supportedAdapterIds, true);
   for (const retiredRouteId of ["fast", "smart", "subagent"]) store.deleteRoute(retiredRouteId);
   discardLegacyConsumerConnections(store);
   discardLegacyRecipeAgentTopologies(store);
@@ -901,7 +903,7 @@ function seedDefaults(store: SqliteStore, recipes: Recipe[], routes: Route[]): v
   }
 }
 
-function ensureDefaultRoute(store: SqliteStore, recipes: Recipe[], routes: Route[], supportedAdapterIds: ReadonlySet<string>): void {
+function ensureDefaultRoute(store: SqliteStore, recipes: Recipe[], routes: Route[], supportedAdapterIds: ReadonlySet<string>, allowMissing = false): void {
   const existing = store.listRoutes().find((route) => route.id === "default");
   const existingRecipe = existing ? store.listRecipes().find((recipe) => recipe.id === existing.recipeId) : undefined;
   if (existing && existingRecipe && isLocalTextRecipe(existingRecipe) && supportedAdapterIds.has(existingRecipe.adapter)) {
@@ -910,7 +912,18 @@ function ensureDefaultRoute(store: SqliteStore, recipes: Recipe[], routes: Route
   }
   if (existing) store.deleteRoute(existing.id);
   const route = routes.find((candidate) => candidate.id === "default");
-  if (!route) throw new Error("Host configuration must define a Default route");
+  if (!route) {
+    // The engine mode seeds no Default when none of its models is installed
+    // (NInfer without payloads). Fall back to a registered local text recipe,
+    // such as a vLLM, llama.cpp or crit registration, before giving up.
+    const fallback = store.listRecipes().find((recipe) => isLocalTextRecipe(recipe) && supportedAdapterIds.has(recipe.adapter));
+    if (fallback) {
+      store.upsertRoute({ id: "default", displayName: "Local", description: "Primary route", recipeId: fallback.id, enabled: true, isDefault: true });
+      return;
+    }
+    if (allowMissing) return;
+    throw new Error("No local text model is installed for the Default route: install a model of the engine mode or register one under the inference registry's models/");
+  }
   const recipe = recipes.find((candidate) => candidate.id === route.recipeId);
   if (!recipe) throw new Error(`Default route recipe is unavailable: ${route.recipeId}`);
   if (!isLocalTextRecipe(recipe)) throw new Error(`Default route recipe must use a local text engine: ${recipe.id}`);

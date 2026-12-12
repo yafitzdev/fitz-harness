@@ -7,6 +7,7 @@ import { createServer } from "node:http";
 import { once } from "node:events";
 import { createHost as createHostRuntime, type CreateHostOptions } from "./create-app.js";
 import { ModelCatalogService } from "./model-catalog.js";
+import { DEFAULT_RECIPES } from "./defaults.js";
 import { SecurityService } from "@fitz/security";
 import { ArtifactRepository, LocalBlobStore, SqliteStore, StorageDurabilityService } from "@fitz/storage";
 import { FakeEngineAdapter } from "@fitz/inference-core/testing";
@@ -34,6 +35,19 @@ describe("Fitz host", () => {
     expect(models.json().data.map((model: { id: string }) => model.id)).toEqual(["fake-best-v1"]);
     expect(models.body).not.toContain('"fake-best"');
     await runtime.app.close();
+  });
+
+  it("assigns Default to a registered local recipe when the engine mode seeds none", async () => {
+    const store = SqliteStore.memory();
+    const registered = { ...DEFAULT_RECIPES[0]!, id: "registered-local", playbookId: "crit" };
+    const runtime = createHost({ store, initialRecipes: [], initialRoutes: [], reconcileLocalModels: (routes) => { store.upsertRecipe(registered); routes.upsertRecipe(registered); } });
+    try {
+      expect(store.listRoutes().find((route) => route.id === "default")).toEqual(expect.objectContaining({ recipeId: "registered-local", isDefault: true }));
+    } finally { await runtime.app.close(); }
+  });
+
+  it("refuses to start without any local text recipe for Default", () => {
+    expect(() => createHost({ store: SqliteStore.memory(), initialRecipes: [], initialRoutes: [] })).toThrow(/No local text model is installed/);
   });
 
   it("exposes the recipe model ID while keeping the internal Default route as a legacy alias", async () => {
