@@ -36,6 +36,9 @@ interface CritModelRegistration {
     /** The context the engine was installed at (its KV pool). */
     contextTokens: number;
     toolCalls: boolean;
+    /** Only for an engine package that declares chat-tools-strict-v1; crit
+     * refuses strict tool schemas (400) from any other package. */
+    strictToolSchemas?: boolean;
   };
 }
 
@@ -138,6 +141,7 @@ export class CritModelReconciler {
         toolCalls: declared.toolCalls,
         responseFormat: false,
         minP: false,
+        strictToolSchemas: declared.strictToolSchemas === true,
         maxConcurrentGenerations: 1,
         ...(chatTemplateReasoning ? { chatTemplateReasoning } : {}),
       },
@@ -222,7 +226,8 @@ function validRegistration(value: unknown, layout: ManagedLinuxRuntimeLayout): v
     && typeof recipe.displayName === "string" && recipe.displayName.trim()
     && safeId(recipe.modelId)
     && typeof recipe.contextTokens === "number" && Number.isSafeInteger(recipe.contextTokens) && recipe.contextTokens >= 2048
-    && typeof recipe.toolCalls === "boolean");
+    && typeof recipe.toolCalls === "boolean"
+    && (recipe.strictToolSchemas === undefined || typeof recipe.strictToolSchemas === "boolean"));
 }
 
 function validEnvironment(value: unknown): value is Record<string, string> {

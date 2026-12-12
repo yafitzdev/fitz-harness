@@ -35,7 +35,7 @@ describe("crit model reconciliation", () => {
       adapter: "openai-managed",
       modelId: "qwen4-35b-a3b",
       contextTokens: 200_000,
-      capabilities: expect.objectContaining({ toolCalls: true, maxConcurrentGenerations: 3, chatTemplateReasoning: { enabled: "enable_thinking" } }),
+      capabilities: expect.objectContaining({ toolCalls: true, strictToolSchemas: false, maxConcurrentGenerations: 3, chatTemplateReasoning: { enabled: "enable_thinking" } }),
       configuration: expect.objectContaining({
         command: `${layout.engineRoot}/crit/fitz/venv/bin/crit`,
         enginePath: `${layout.engineRoot}/crit`,
