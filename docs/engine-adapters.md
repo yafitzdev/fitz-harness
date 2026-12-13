@@ -60,6 +60,15 @@ built from (crit checks the library's source stamp against it). This PC's Qwen4-
 the RTX 5090; the same day its runtime moved to crit's unreleased main (the fast-start work), and a warm launch is
 ready in about 21 s.
 
+The Qwen3.8-Flash-Next registration (crit-labs/expert-cache-keep7-mtp3, checkpoint in
+`models/crit/nvidia-Qwen3.8-Flash-Next-FP4-Local`) shares that runtime and store. Its 117 GB checkpoint does not fit the
+GPU, so the engine keeps its 65 GB of experts locked in host memory: while it is loaded WSL has about 8 GB of its 78 GB
+left, and nothing else model-bearing fits beside it. On 2026-12-13 (crit main, engine from the fast-start branches) its
+first launch on an empty cache was ready in 282 s (it packs the expert store, about 67 GB in `CRIT_CACHE_HOME`), a
+launch that repacks after an engine update in about 215 s, and a warm launch in 38 to 49 s. crit captures its decode
+graphs and warms up for about 12 s after it reports ready, so the first request or two are slower; after that it
+decodes at about 100 to 120 tokens/s greedy. It answered a tool call and streamed 400 tokens in 5.0 s.
+
 ## Chat-template reasoning controls
 
 Local recipe discovery reads the model's own Jinja chat template and records only exact, centrally registered reasoning conventions. FreeToken and vLLM read `chat_template.jinja` or `tokenizer_config.json`; llama.cpp reads the `tokenizer.chat_template` GGUF metadata value. The protocol registry recognizes effort, thinking-enable, reasoning-preservation, and reasoning-budget field families. It also derives the model's declared effort values, so the product's Light, Normal, and High choices can map to values such as `low`, `medium`, and `xhigh` without a model-name branch.
