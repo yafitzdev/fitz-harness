@@ -402,6 +402,8 @@ function renderBlocks(target: HTMLElement, lines: string[]): void {
     if (/^\s*>\s?/.test(line)) {
       const quote = document.createElement("blockquote"); const values: string[] = [];
       while (index < lines.length && /^\s*>\s?/.test(lines[index] ?? "")) values.push((lines[index++] ?? "").replace(/^\s*>\s?/, ""));
+      const callout = calloutBlock(values);
+      if (callout) { target.append(callout); continue; }
       appendInline(quote, values.join(" ")); target.append(quote); continue;
     }
 
@@ -441,6 +443,42 @@ function renderBlocks(target: HTMLElement, lines: string[]): void {
     paragraphLines.forEach((value, lineIndex) => { appendInline(paragraph, value.trimEnd()); if (lineIndex < paragraphLines.length - 1) paragraph.append(value.endsWith("  ") ? document.createElement("br") : document.createTextNode(" ")); });
     target.append(paragraph);
   }
+}
+
+type CalloutKind = "note" | "tip" | "important" | "warning" | "caution";
+const CALLOUT_KINDS: Record<string, CalloutKind> = {
+  note: "note", info: "note", tip: "tip", hint: "tip", important: "important",
+  warning: "warning", caution: "caution", danger: "caution", error: "caution",
+};
+const CALLOUT_ICONS: Record<CalloutKind, string> = {
+  note: '<circle cx="8" cy="8" r="6.25"/><path d="M8 7.25v3.75M8 5h.01"/>',
+  tip: '<path d="M5.75 13.25h4.5M6.5 11h3c0-1.6 2.25-2.6 2.25-5a3.75 3.75 0 0 0-7.5 0c0 2.4 2.25 3.4 2.25 5z"/>',
+  important: '<path d="M2.75 3.25a1 1 0 0 1 1-1h8.5a1 1 0 0 1 1 1v7a1 1 0 0 1-1 1H7l-3 2.5v-2.5h-.25a1 1 0 0 1-1-1z"/><path d="M8 4.75v2.75M8 9.5h.01"/>',
+  warning: '<path d="M7.13 2.5a1 1 0 0 1 1.74 0l5.5 9.75a1 1 0 0 1-.87 1.5H2.5a1 1 0 0 1-.87-1.5z"/><path d="M8 6v3M8 11.25h.01"/>',
+  caution: '<path d="M5.4 1.75h5.2l3.65 3.65v5.2l-3.65 3.65H5.4L1.75 10.6V5.4z"/><path d="M8 5v3.5M8 10.75h.01"/>',
+};
+
+/**
+ * GitHub-style alerts: a blockquote whose first line is `[!TIP]`, `[!NOTE]`,
+ * `[!IMPORTANT]`, `[!WARNING]` or `[!CAUTION]`. Models often continue the
+ * first line with body text, so text after the marker starts the body.
+ */
+function calloutBlock(lines: string[]): HTMLElement | undefined {
+  const marker = (lines[0] ?? "").match(/^\s*\[!([A-Za-z]+)\]-?\+?\s*(.*)$/);
+  const kind = marker ? CALLOUT_KINDS[marker[1]!.toLowerCase()] : undefined;
+  if (!marker || !kind) return undefined;
+  const callout = document.createElement("div");
+  callout.className = `markdown-callout markdown-callout-${kind}`;
+  callout.setAttribute("role", "note");
+  const title = document.createElement("p");
+  title.className = "markdown-callout-title";
+  title.innerHTML = `<svg viewBox="0 0 16 16" aria-hidden="true">${CALLOUT_ICONS[kind]}</svg>`;
+  title.append(kind[0]!.toUpperCase() + kind.slice(1));
+  const body = document.createElement("div");
+  body.className = "markdown-callout-body";
+  renderBlocks(body, [marker[2] ?? "", ...lines.slice(1)]);
+  callout.append(title, body);
+  return callout;
 }
 
 function codeBlock(source: string, language: string): HTMLElement {

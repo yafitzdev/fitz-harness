@@ -216,3 +216,26 @@ describe("Resource links in rendered output", () => {
     expect(normalizeResourceReference("(draft) notes.md")).toBe("(draft) notes.md");
   });
 });
+
+describe("GitHub-style callouts", () => {
+  it("renders each alert kind as a titled callout with Markdown body", () => {
+    const target = document.createElement("div");
+    setMarkdown(target, "> [!TIP]\n> Run `pnpm check` first.\n>\n> - one\n> - two\n\n> [!warning] Inline body text.\n\n> [!CAUTION]\n> Risky.");
+    const callouts = [...target.querySelectorAll<HTMLElement>(".markdown-callout")];
+    expect(callouts.map(callout => callout.className)).toEqual([
+      "markdown-callout markdown-callout-tip", "markdown-callout markdown-callout-warning", "markdown-callout markdown-callout-caution",
+    ]);
+    expect(callouts.map(callout => callout.querySelector(".markdown-callout-title")?.textContent)).toEqual(["Tip", "Warning", "Caution"]);
+    expect(callouts[0]!.querySelector(".markdown-callout-body code")?.textContent).toBe("pnpm check");
+    expect(callouts[0]!.querySelectorAll(".markdown-callout-body li")).toHaveLength(2);
+    expect(callouts[1]!.querySelector(".markdown-callout-body")?.textContent).toBe("Inline body text.");
+    expect(target.textContent).not.toContain("[!");
+  });
+
+  it("keeps ordinary and unknown-marker quotes as blockquotes", () => {
+    const target = document.createElement("div");
+    setMarkdown(target, "> Just a quote.\n\n> [!FOO] Not an alert.");
+    expect(target.querySelector(".markdown-callout")).toBeNull();
+    expect(target.querySelectorAll("blockquote")).toHaveLength(2);
+  });
+});
