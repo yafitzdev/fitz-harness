@@ -17,6 +17,9 @@ jobs:
       - uses: actions/setup-node@v4
         with: { node-version: 22.23.2, cache: pnpm }
       - run: pnpm install --frozen-lockfile
+      # Injected workspace packages are snapshots taken at install time, before
+      # any dist/ exists; a pnpm-run build refreshes them (syncInjectedDepsAfterScripts).
+      - run: pnpm -r --filter "./packages/**" run build
       - run: pnpm check
       - run: pnpm smoke
       - name: Set desktop version from release tag

@@ -196,7 +196,7 @@ const inspectorPanel = new InspectorPanel({
 inAppBrowser = new InAppBrowser({ mount: inspectorPanel.browserMount, bridge: window.fitz, showStatus });
 closeBrowserPreview = () => inAppBrowser.close();
 syncBrowserPreview = () => inAppBrowser.syncBounds();
-const composer = new Composer({
+const composer: Composer = new Composer({
   mount: workspace,
   overlayHost,
   getProjectRoot: () => String(projects?.activeProject()?.rootPath ?? "") || undefined,
@@ -270,7 +270,7 @@ const composer = new Composer({
   ],
 });
 const agentPlanPanel = new AgentPlanPanel(composer.root);
-const conversationContext = new ConversationContextController({
+const conversationContext: ConversationContextController = new ConversationContextController({
   draft: () => composer.value,
   estimateTokens,
   configuredLimit: () => {
@@ -298,7 +298,7 @@ const conversationContext = new ConversationContextController({
 conversationLayout = new ConversationLayout({ workspace, messages, composer: composer.root, scrollButton: composer.scrollButton, inspectorWidth: () => inspectorPanel.width() });
 adaptiveWorkspace = new AdaptiveWorkspace({ shell, workspace, onLayoutChange: () => conversationLayout?.sync() });
 new CustomSelectController(overlayHost, selectPopover, closePopovers);
-const projectSidebar = new ProjectSidebarController({
+const projectSidebar: ProjectSidebarController = new ProjectSidebarController({
   mount: element("projects"),
   pinnedMount: element("pinned"),
   pinnedSection: element("pinned-section"),
@@ -326,7 +326,7 @@ const projectSidebar = new ProjectSidebarController({
   copyValue: (value, message) => void copyValue(value, message),
   continueSession: (session, projectId) => void projects.continueInNewChat(session, projectId),
 });
-const projects = new ProjectsController({
+const projects: ProjectsController = new ProjectsController({
   api,
   bridge: { openPath: (path) => window.fitz.openPath(path) },
   sidebar: {
@@ -398,7 +398,7 @@ sidebarActivity = new SidebarActivityController({
   api,
   onChange: () => renderTree(),
 });
-const artifactController = new ArtifactController({
+const artifactController: ArtifactController = new ArtifactController({
   list: element("artifacts"),
   fileInput: element("artifact-file") as HTMLInputElement,
   pickButton: element("add-artifact") as HTMLButtonElement,
@@ -531,7 +531,7 @@ const runRecovery = new RunRecoveryView({
   messages,
   resume: (runId, confirmUnsafe, onAccepted) => agentRuns.resume(runId, confirmUnsafe, onAccepted),
 });
-const promptSubmission = new PromptSubmissionController({
+const promptSubmission: PromptSubmissionController = new PromptSubmissionController({
   draft: () => composer.submission,
   peekAttachments: () => composer.peekPastedAttachments(),
   browserContext: () => inAppBrowser.agentContext(),
@@ -719,7 +719,7 @@ const modelsPageController = new ModelsPageController({
   showStatus,
   errorMessage,
 });
-const messageActions = new MessageActions({
+const messageActions: MessageActions = new MessageActions({
   canEdit: () => !agentRuns.active && !promptSubmission.admitting,
   onEditBlocked: () => showStatus("Wait for the current response before editing a message.", "error"),
   copyText: (text) => window.fitz.copyText(text),
@@ -845,7 +845,7 @@ element("refresh-administration").addEventListener("click", () => {
   else if (activeHostingTab === "hosting-usage-tab") void usagePageController.load();
   else void Promise.all([administrationPageController.loadAdvanced(), hostingPageController.load()]);
 });
-const conversationSessions = new ConversationSessionController({
+const conversationSessions: ConversationSessionController = new ConversationSessionController({
   api,
   projects: {
     get currentSessionId() { return projects.currentSessionId; },
