@@ -13,7 +13,7 @@ Version 1 recognizes these block types:
 | `code` | fenced code | highlighted source with copy action |
 | `diff` | `diff` or `patch` fence | highlighted patch |
 | `table` | GFM pipe table | bounded, horizontally scrollable table |
-| `diagram` | `mermaid` fence | rendered Mermaid SVG with source disclosure |
+| `diagram` | `mermaid` fence | live OpenGhost drawing with an inline editor; Mermaid SVG fallback |
 | `math` | `$$` block | KaTeX MathML |
 | `image` | standalone Markdown image | inline image |
 | `media` | standalone audio or video link | native player |
@@ -36,7 +36,30 @@ offset at which a block begins. The desktop reconciles those IDs while deltas ar
 code, media, table, diagram, and math nodes remain mounted while the final block changes. This keeps
 playback state, selection, and rendered diagrams stable during streaming.
 
-Rich rendering is progressive. A failed diagram or equation exposes its source. Missing media offers
-an open-source action. Mermaid runs in strict mode and its generated SVG is filtered for scripts,
-event handlers, and JavaScript links. Interactive HTML is rendered only by the Inspector's sandboxed
-frame. Unknown content continues to render as ordinary Markdown.
+Chat drawings use the bundled OpenGhost renderer, including its drawing styles, animations,
+hover details, and visual/source editor. Besides standard diagram forms such as flowcharts and
+sequences, it handles charts, metrics, nutrition, recipes, routes, plans, wireframes, and other
+specialized drawings. Drawing fences contain data; the model does not supply executable JavaScript.
+The Fitz system prompt includes the supported syntax. During streaming, existing drawing nodes
+stay mounted while their data changes. Designs apply their fonts and light/dark treatment to drawings.
+
+Inline edits to completed assistant diagrams persist through
+`PATCH /api/v1/sessions/:sessionId/diagrams`. The host checks chat ownership, message identity,
+the selected block, and its previous source. It preserves the original answer in
+`content.diagramOriginalText`, retains the latest 20 `diagramRevisions`, and rebuilds the block
+index. Edits survive session replay. Editing waits until the active response finishes.
+
+Rich rendering is progressive. Unsupported drawing syntax uses Mermaid in strict mode; its generated
+SVG is filtered for scripts, event handlers, and JavaScript links. A failed diagram or equation exposes
+its source. Missing media offers an open-source action. A picture of a diagram is an ordinary inline
+image and works independently of the drawing engine.
+
+The `interactive` content type remains an HTML preview card in the Inspector. Its iframe sandbox
+does not permit scripts, so arbitrary JavaScript charts or simulations in those HTML files cannot
+run there. Built-in chat drawings supply their own trusted renderer and interactive controls.
+Unknown content continues to render as ordinary Markdown.
+
+The copied renderer and helper source retain OpenGhost's MIT notice. Its visual design and animations
+retain the upstream non-commercial terms in
+`apps/desktop/src/ui/graphics/openghost/LICENSE.openghost`. This copy is for personal, non-commercial
+Fitz use and is not the official OpenGhost application.

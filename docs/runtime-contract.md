@@ -50,13 +50,6 @@ the local desktop hosting plane opens. Local media may
 displace it temporarily, but Default is restored before the local lane admits later text work. The
 desktop's chat-route picker only changes request configuration and never triggers model activation.
 
-For vLLM, loader and startup-profile choices are explicit registration data. The tested consumer-
-Blackwell NVFP4 profile uses text-only mode, skips multimodal profiling, persists the KV startup plan,
-and uses InstantTensor's buffered backend. `VLLM_HOST_IP=127.0.0.1` is a managed-runtime invariant:
-all vLLM processes share one WSL host, and loopback avoids the reverse-DNS timeout caused by WSL's
-ephemeral private address. These settings reduce cold-start work; they do not pretend that vLLM's
-Python/API initialization or ModelOpt-to-Marlin materialization is instantaneous.
-
 ## Queue identity, visibility, and cancellation
 
 - Every local or remote work item has one stable id and one trusted owner/session/run context.

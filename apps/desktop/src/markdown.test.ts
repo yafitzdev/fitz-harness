@@ -1,6 +1,9 @@
 // @vitest-environment happy-dom
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { appendMarkdown, configureChatContentRuntime, normalizeResourceReference, setMarkdown } from "./markdown.js";
+// This suite verifies the Markdown integration and SVG/source fallback. Native
+// layout and editing are exercised by ui/graphics/drawings.test.ts.
+vi.mock("mermaid", () => ({ default: { initialize: vi.fn(), render: vi.fn(async () => ({ svg: '<svg xmlns="http://www.w3.org/2000/svg"><text>Diagram</text></svg>' })) } }));
 
 beforeEach(() => {
   document.body.replaceChildren();
@@ -211,5 +214,28 @@ describe("Resource links in rendered output", () => {
     expect(normalizeResourceReference("src/app.ts")).toBe("src/app.ts");
     // Parens that are genuinely part of the name are left alone.
     expect(normalizeResourceReference("(draft) notes.md")).toBe("(draft) notes.md");
+  });
+});
+
+describe("GitHub-style callouts", () => {
+  it("renders each alert kind as a titled callout with Markdown body", () => {
+    const target = document.createElement("div");
+    setMarkdown(target, "> [!TIP]\n> Run `pnpm check` first.\n>\n> - one\n> - two\n\n> [!warning] Inline body text.\n\n> [!CAUTION]\n> Risky.");
+    const callouts = [...target.querySelectorAll<HTMLElement>(".markdown-callout")];
+    expect(callouts.map(callout => callout.className)).toEqual([
+      "markdown-callout markdown-callout-tip", "markdown-callout markdown-callout-warning", "markdown-callout markdown-callout-caution",
+    ]);
+    expect(callouts.map(callout => callout.querySelector(".markdown-callout-title")?.textContent)).toEqual(["Tip", "Warning", "Caution"]);
+    expect(callouts[0]!.querySelector(".markdown-callout-body code")?.textContent).toBe("pnpm check");
+    expect(callouts[0]!.querySelectorAll(".markdown-callout-body li")).toHaveLength(2);
+    expect(callouts[1]!.querySelector(".markdown-callout-body")?.textContent).toBe("Inline body text.");
+    expect(target.textContent).not.toContain("[!");
+  });
+
+  it("keeps ordinary and unknown-marker quotes as blockquotes", () => {
+    const target = document.createElement("div");
+    setMarkdown(target, "> Just a quote.\n\n> [!FOO] Not an alert.");
+    expect(target.querySelector(".markdown-callout")).toBeNull();
+    expect(target.querySelectorAll("blockquote")).toHaveLength(2);
   });
 });

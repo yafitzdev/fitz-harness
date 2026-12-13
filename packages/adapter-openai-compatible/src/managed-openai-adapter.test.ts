@@ -20,7 +20,7 @@ describe("ManagedOpenAIEngineAdapter", () => {
     await expect(adapter.validateRecipe(recipe)).resolves.toEqual({ valid: true, issues: [] });
     await expect(adapter.buildLaunchSpec(recipe, { host: "127.0.0.1", port: 19191 })).resolves.toMatchObject({
       executable: "wsl.exe",
-      args: ["-d", "Fitz-Inference", "-u", "root", "--", "sh", "-s", "--", "/opt/fitz/llm/engines/private-fork", "/opt/fitz/llm/engines/private-fork/build/server", "--host", "127.0.0.1", "--port", "19191", "--model", "custom-model", "--ctx-size", "32768"],
+      args: ["-d", "Fitz-Inference", "-u", "root", "--", "setsid", "--wait", "sh", "-s", "--", "/opt/fitz/llm/engines/private-fork", "/opt/fitz/llm/engines/private-fork/build/server", "--host", "127.0.0.1", "--port", "19191", "--model", "custom-model", "--ctx-size", "32768"],
     });
   });
 
@@ -40,7 +40,7 @@ describe("ManagedOpenAIEngineAdapter", () => {
     await expect(adapter.validateRecipe(recipe)).resolves.toEqual({ valid: true, issues: [] });
     await expect(adapter.buildLaunchSpec(recipe, { host: "127.0.0.1", port: 18181 })).resolves.toMatchObject({
       executable: "wsl.exe",
-      args: ["-d", "Fitz-Inference", "-u", "root", "--", "sh", "-s", "--", "/llm/engines/vllm/.venv/bin", "/llm/engines/vllm/.venv/bin/serve.sh", "--port", "18181"],
+      args: ["-d", "Fitz-Inference", "-u", "root", "--", "setsid", "--wait", "sh", "-s", "--", "/llm/engines/vllm/.venv/bin", "/llm/engines/vllm/.venv/bin/serve.sh", "--port", "18181"],
     });
   });
 
@@ -62,7 +62,7 @@ describe("ManagedOpenAIEngineAdapter", () => {
     await expect(adapter.buildLaunchSpec(recipe, { host: "127.0.0.1", port: 1919 })).resolves.toMatchObject({
       executable: "wsl.exe",
       args: [
-        "-d", "WSL-Lab", "-u", "yanfi", "--", "sh", "-s", "--",
+        "-d", "WSL-Lab", "-u", "yanfi", "--", "setsid", "--wait", "sh", "-s", "--",
         "/home/yanfi/.local/share/freetoken/venv",
         "/home/yanfi/.local/share/freetoken/venv/bin/ft",
         "serve", "--host", "127.0.0.1", "--port", "1919",
@@ -86,7 +86,7 @@ describe("ManagedOpenAIEngineAdapter", () => {
 
     await expect(adapter.validateRecipe(recipe)).resolves.toEqual({ valid: true, issues: [] });
     await expect(adapter.buildLaunchSpec(recipe, { host: "127.0.0.1", port: 18181 })).resolves.toMatchObject({
-      args: ["-d", "Fitz-Inference", "-u", "root", "--", "sh", "-s", "--", "/opt/fitz/llm/engines/vllm", "/usr/bin/env", "VLLM_SERVER_DEV_MODE=1", "/llm/engines/vllm/.venv/bin/vllm", "serve", "/models/qwen"],
+      args: ["-d", "Fitz-Inference", "-u", "root", "--", "setsid", "--wait", "sh", "-s", "--", "/opt/fitz/llm/engines/vllm", "/usr/bin/env", "VLLM_SERVER_DEV_MODE=1", "/llm/engines/vllm/.venv/bin/vllm", "serve", "/models/qwen"],
     });
   });
 

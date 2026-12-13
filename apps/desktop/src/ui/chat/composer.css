@@ -93,7 +93,7 @@
 .run-status { max-width: 100px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); font-size: 11px; }
 .run-status[data-state="active"] { color: var(--status-success); }
 .run-status[data-state="error"] { color: var(--status-danger); }
-.send-button { width: 30px; height: 30px; display: grid; place-items: center; border-radius: 50%; background: var(--accent); color: var(--brand-white); cursor: pointer; }
+.send-button { width: 30px; height: 30px; display: grid; place-items: center; border-radius: 50%; background: var(--accent); color: var(--accent-text); cursor: pointer; }
 .send-button .send-icon { width: 19px; height: 19px; stroke-width: 1.85; }
 .send-button:disabled { opacity: .35; cursor: default; }
 .send-button .stop-icon { display: none; fill: currentColor; stroke: none; }

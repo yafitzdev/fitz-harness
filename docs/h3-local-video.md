@@ -13,7 +13,7 @@ and generated output do not pollute that repository.
 | H3 model files | `/llm/models/comfyui` |
 | ComfyUI LoRAs | `/llm/models/comfyui/loras` |
 | ComfyUI model-path config | `/llm/config/comfyui-extra-model-paths.yaml` |
-| Generated intermediates | `/llm/logs/comfyui-output` |
+| Generated intermediates | `%USERPROFILE%\Pictures\ComfyUI` on Windows (`FITZ_COMFYUI_OUTPUT_DIR`), else `/llm/logs/comfyui-output` |
 
 The first local install uses Comfy-Org's official FL2VA subset (about 42.5 GB):
 

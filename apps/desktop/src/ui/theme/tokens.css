@@ -1,7 +1,11 @@
 :root {
-  color-scheme: dark;
+  --color-scheme: dark;
+  color-scheme: var(--color-scheme);
   --font-ui: -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans", "Helvetica Neue", Arial, sans-serif;
   --font-mono: "Cascadia Mono", "SFMono-Regular", Consolas, "Liberation Mono", Menlo, monospace;
+  --font-assistant: var(--font-ui);
+  --font-prompt-preview: Consolas, "Cascadia Mono", monospace;
+  --font-technical-label: "Cascadia Mono", Consolas, monospace;
   font: 14px/1.5 var(--font-ui);
 
   /* ---- Conversation typography -------------------------------------------
@@ -15,82 +19,85 @@
   --chat-code-line-height: 21px;
   --chat-measure: 748px;
   --chat-turn-gap: 16px;
+  --assistant-font-size: var(--chat-font-size);
+  --assistant-line-height: var(--chat-line-height);
+  --user-message-surface: var(--tint-2);
 
   /* ---- Fitz Harness brand palette -----------------------------------------
      These are the only brand-color inputs. Components consume the semantic
-     roles below, so future palette changes stay inside this file. */
-  --brand-black: #0d0d0d;
+     roles below; additional designs override inputs in registered palettes. */
+  --brand-black: var(--grey-100);
   --brand-white: #ffffff;
   --brand-blue: #6bb2ff;
-  --brand-blue-hover: #82beff;
-  --brand-blue-soft: #a8d2ff;
-  --brand-blue-tint: rgba(107,178,255,.16);
-  --brand-neutral: #70747a;
-  --brand-neutral-light: #aeb2b8;
-  --brand-neutral-tint: rgba(174,178,184,.18);
-  --brand-electric-blue: #458ce6;
+  --brand-blue-hover: color-mix(in srgb, var(--brand-blue), var(--brand-white) 15.5%);
+  --brand-blue-soft: color-mix(in srgb, var(--brand-blue), var(--brand-white) 41.2%);
+  --brand-neutral-light: var(--grey-700);
+  --palette-coral: #e06c75; /* shared syntax-tag / danger-tint RGB input */
+  --brand-neutral-tint: color-mix(in srgb, var(--brand-neutral-light) 18%, transparent);
+  --overlay-color: var(--brand-white); /* contrast overlay; independent from text */
+  --shadow-color: var(--grey-0);       /* shadows stay dark in light designs too */
 
   /* ---- The app's warm grey ramp -------------------------------------------
      One scale for every neutral grey: text, borders, and dark surfaces.
-     Higher numbers are brighter; grey-100 is the app background. */
+     Higher numbers are brighter; grey-100 is the app background. Adjacent
+     roles within the 8% complete-link RGB budget deliberately share anchors. */
   --grey-950: #f2f3ef;   /* brightest text: body, active tabs, checkmarks */
-  --grey-900: #e8e9e5;   /* body text on dark surfaces */
+  --grey-900: var(--grey-950); /* body text on dark surfaces */
   --grey-850: #d8dad5;   /* soft body text, source text */
-  --grey-800: #c8cbc5;   /* labels, headings, list text */
-  --grey-750: #b9bcb6;   /* secondary labels */
+  --grey-800: var(--grey-850); /* labels, headings, list text */
+  --grey-750: var(--grey-700); /* secondary labels */
   --grey-700: #a9ada7;   /* titlebar text, muted labels */
   --grey-650: #9a9d98;   /* placeholders, icon accents */
   --grey-600: #8d918b;   /* control accents (checkboxes, progress tracks) */
-  --grey-550: #7d807b;   /* dotted separators, disabled text */
+  --grey-550: var(--grey-600); /* dotted separators, disabled text */
   --grey-500: #6b6e69;   /* focus rings, strong borders */
   --grey-450: #5a5e58;   /* input borders, scrollbar rails */
-  --grey-400: #4a4d49;   /* dividers, chip borders, spinner tracks */
+  --grey-400: var(--grey-450); /* dividers, chip borders, spinner tracks */
   --grey-350: var(--tint-1); /* shared low-contrast surfaces: tags and compact controls */
   --grey-300: var(--tint-1); /* shared low-contrast surfaces: menus, code blocks, shell output */
   --grey-250: var(--grey-300); /* composer and matching active surfaces share the same tone */
   --grey-200: var(--grey-300); /* raised surfaces: inputs, cards, and artifact bubbles */
   --grey-100: #17181c;   /* inputs and the app background */
-  --grey-50: #0d0d0d;    /* deepest background, dark button text */
-  --grey-0: #000000;     /* pure black (masks and masks only) */
+  --grey-0: #000000;     /* pure black for alpha masks and shadow derivation */
+  --mask-opaque: var(--grey-0); /* alpha mask coverage, not a visible theme color */
 
   /* ---- White overlay tints ------------------------------------------------
      The translucent "grey tone" used for chips, bubbles, hovers, and active
      rows on dark surfaces. tint-3 is the bubble grey. */
-  --tint-1: rgba(255,255,255,.04);      /* faint rows */
-  --tint-2: rgba(255,255,255,.05);      /* resting chips, user messages, cards */
-  --tint-3: rgba(255,255,255,.06);      /* quiet toggles, choose buttons */
-  --tint-4: rgba(255,255,255,.07);      /* inline code chips, hovers on subtle rows */
-  --tint-5: rgba(255,255,255,.10);      /* default hover / active rows, buttons */
-  --tint-6: rgba(255,255,255,.12);      /* selected items */
-  --tint-7: rgba(255,255,255,.14);      /* strong hover: buttons, bubble hover */
-  --tint-border: rgba(255,255,255,.22); /* bright hover borders */
-  --tint-accent: rgba(211,214,207,.45); /* divider accent (inspector resizer) */
+  --tint-1: color-mix(in srgb, var(--overlay-color) 4%, transparent);  /* faint rows */
+  --tint-2: color-mix(in srgb, var(--overlay-color) 5%, transparent);  /* resting chips, user messages, cards */
+  --tint-3: color-mix(in srgb, var(--overlay-color) 6%, transparent);  /* quiet toggles, choose buttons */
+  --tint-4: color-mix(in srgb, var(--overlay-color) 7%, transparent);  /* inline code chips, hovers on subtle rows */
+  --tint-5: color-mix(in srgb, var(--overlay-color) 10%, transparent); /* default hover / active rows, buttons */
+  --tint-6: color-mix(in srgb, var(--overlay-color) 12%, transparent); /* selected items */
+  --tint-7: color-mix(in srgb, var(--overlay-color) 14%, transparent); /* strong hover: buttons, bubble hover */
+  --tint-border: color-mix(in srgb, var(--overlay-color) 22%, transparent); /* bright hover borders */
+  --tint-accent: color-mix(in srgb, var(--grey-850) 45%, transparent); /* inspector resizer */
 
   /* ---- Semantic roles ------------------------------------------------------
      What each color IS, mapped onto the scales above so a single knob moves
      every place that uses a role. */
   --window-background: var(--brand-black); /* Electron window before first paint */
-  --browser-surface: #151515;            /* isolated web preview before a page paints */
+  --browser-surface: var(--bg);         /* isolated web preview before a page paints */
   --bg: var(--grey-100);                /* app + workspace background */
-  --sidebar: #121316;                   /* titlebar + navigation rail */
-  --sidebar-text: rgba(242,243,239,.82);
-  --sidebar-muted: rgba(255,255,255,.58);
-  --sidebar-subtle: rgba(255,255,255,.41);
+  --sidebar: var(--bg);                 /* titlebar + navigation rail */
+  --sidebar-text: color-mix(in srgb, var(--text) 82%, transparent);
+  --sidebar-muted: color-mix(in srgb, var(--overlay-color) 58%, transparent);
+  --sidebar-subtle: color-mix(in srgb, var(--overlay-color) 41%, transparent);
   --surface: var(--grey-200);           /* inputs and bounded controls */
-  --chat-panel-surface: #202125;        /* opaque tint-1 over the chat background */
-  --floating-surface: rgba(33,33,33,.96); /* popovers + dialogs (frosted) */
-  --border: rgba(255,255,255,.16);      /* strong hairline (cards, code blocks) */
+  --chat-panel-surface: color-mix(in srgb, var(--bg), var(--overlay-color) 4%); /* opaque tint-1 */
+  --floating-surface: color-mix(in srgb, var(--bg) 96%, transparent); /* frosted popovers */
+  --border: color-mix(in srgb, var(--overlay-color) 16%, transparent); /* strong hairline */
   --border-strong: var(--tint-border);  /* emphasized outlines and feedback */
-  --border-soft: rgba(255,255,255,.08); /* faint hairline (lists, dividers) */
+  --border-soft: color-mix(in srgb, var(--overlay-color) 8%, transparent); /* faint hairline */
   --text: var(--grey-950);              /* brightest text */
-  --muted: rgba(255,255,255,.70);       /* secondary text */
-  --subtle: rgba(255,255,255,.50);      /* tertiary text, labels */
+  --muted: color-mix(in srgb, var(--overlay-color) 70%, transparent); /* secondary text */
+  --subtle: color-mix(in srgb, var(--overlay-color) 50%, transparent); /* tertiary text */
   --accent: var(--brand-blue);          /* primary button face */
   --accent-hover: var(--brand-blue-hover);
   --accent-text: var(--brand-black);    /* primary button label */
   --focus: var(--brand-blue);           /* keyboard and jump-target focus */
   --selection: var(--brand-neutral-tint);  /* selected navigation and tabs */
-  --selection-strong: var(--brand-neutral);/* compact selected indicators */
 
   /* ---- Radii, sizing, elevation, scrollbar -------------------------------- */
   --radius-sm: 7.5px;
@@ -104,49 +111,55 @@
   --control-size: 28px;
   --elevation-stroke: 0 0 0 .5px var(--border);
   --scrollbar-size: 10px;
-  --scrollbar-thumb: rgba(255,255,255,.22);
-  --scrollbar-thumb-hover: rgba(255,255,255,.34);
+  --scrollbar-thumb: var(--tint-border);
+  --scrollbar-thumb-hover: color-mix(in srgb, var(--overlay-color) 34%, transparent);
 
   /* ---- Link and status colors --------------------------------------------- */
   --link: var(--brand-blue-soft);
   --link-hover: var(--brand-white);
-  --link-underline: rgba(107,178,255,.45);
-  --link-tint: rgba(107,178,255,.15);
+  --link-underline: color-mix(in srgb, var(--brand-blue) 45%, transparent);
+  --link-tint: color-mix(in srgb, var(--brand-blue) 15%, transparent);
   --data-primary: var(--brand-blue);
-  --data-primary-tint: rgba(107,178,255,.10);
+  --data-primary-tint: color-mix(in srgb, var(--data-primary) 10%, transparent);
   --media-image: var(--brand-neutral-light);
-  --media-video: #65c98a;
-  --media-audio: #e99a61;
+  --media-video: var(--status-success);
+  --media-audio: var(--status-warning);
   --status-danger: #ff6b63;             /* errors: dots, system messages */
   --status-danger-soft: #e3a4a1;
   --status-danger-strong: #c42b1c;
-  --status-danger-tint: rgba(232,124,120,.06);
+  --danger-action-text: var(--text);
+  --status-danger-tint: color-mix(in srgb, var(--palette-coral) 6%, transparent);
   --status-success: #65c98a;            /* online, success */
-  --status-success-tint: rgba(101,201,138,.15);
-  --status-success-glow: rgba(101,201,138,.11);
+  --status-success-tint: color-mix(in srgb, var(--status-success) 15%, transparent);
   --status-warning: #e99a61;            /* connecting, active, progress */
 
   /* ---- Syntax highlighting (One Dark) -------------------------------------- */
-  --syntax-comment: #7f848e;
+  --syntax-comment: var(--grey-600);
   --syntax-keyword: #c678dd;
-  --syntax-title: #61afef;
+  --syntax-title: var(--brand-blue);
   --syntax-string: #98c379;
-  --syntax-number: #d19a66;
-  --syntax-tag: #e06c75;
+  --syntax-number: var(--status-warning);
+  --syntax-tag: var(--palette-coral);
   --syntax-builtin: #56b6c2;
   --syntax-property: #e5c07b;
 
   /* ---- Overlays and shadows ------------------------------------------------- */
-  --backdrop: rgba(0,0,0,.55);          /* modal backdrop */
-  --backdrop-strong: rgba(24,24,24,.88);/* floating chip over web previews */
-  --shadow-sidebar: 18px 0 40px rgba(0,0,0,.35);
-  --shadow-float: 0 5px 16px rgba(0,0,0,.22);
-  --shadow-panel: -12px 0 30px rgba(0,0,0,.12);
-  --shadow-popover: 0 8px 16px -4px rgba(0,0,0,.12);
+  --backdrop: color-mix(in srgb, var(--shadow-color) 55%, transparent); /* modal backdrop */
+  --backdrop-strong: color-mix(in srgb, var(--bg) 88%, transparent); /* preview chip */
+  --shadow-sidebar: 18px 0 40px color-mix(in srgb, var(--shadow-color) 35%, transparent);
+  --shadow-float: 0 5px 16px color-mix(in srgb, var(--shadow-color) 22%, transparent);
+  --shadow-panel: -12px 0 30px color-mix(in srgb, var(--shadow-color) 12%, transparent);
+  --shadow-popover: 0 8px 16px -4px color-mix(in srgb, var(--shadow-color) 12%, transparent);
   --new-chat-base: var(--grey-100);
-  --new-chat-outline: rgba(255,255,255,.68);
-  --row-outline: rgba(255,255,255,.11);
-  --row-outline-hover: rgba(255,255,255,.28);
+  --new-chat-outline: color-mix(in srgb, var(--overlay-color) 68%, transparent);
+  --row-outline: color-mix(in srgb, var(--overlay-color) 11%, transparent);
+  --row-outline-hover: color-mix(in srgb, var(--overlay-color) 28%, transparent);
+  /* Third-party diagram rendering consumes these roles, not its own palette. */
+  --diagram-surface: var(--bg);
+  --diagram-node: var(--chat-panel-surface);
+  --diagram-text: var(--text);
+  --diagram-border: var(--grey-450);
+  --diagram-line: var(--grey-750);
   --layer-overlay: 1000;
   --layer-overlay-surface: 1;
 }

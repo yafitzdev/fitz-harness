@@ -26,7 +26,7 @@ const MAX_CAPTURE_TEXT = 50_000;
 /** Owns the isolated Chromium surface shown beneath the renderer-owned browser toolbar. */
 export class InAppBrowserController {
   readonly #window: BrowserWindow;
-  readonly #backgroundColor: string;
+  #backgroundColor: string;
   #view: WebContentsView | undefined;
   #visible = false;
   #error: string | undefined;
@@ -37,6 +37,11 @@ export class InAppBrowserController {
   }
 
   get visible(): boolean { return this.#visible; }
+
+  setBackgroundColor(color: string): void {
+    this.#backgroundColor = color;
+    if (this.#view && !this.#view.webContents.isDestroyed()) this.#view.setBackgroundColor(color);
+  }
 
   async open(value: unknown): Promise<void> {
     const url = requireInAppBrowserUrl(value);

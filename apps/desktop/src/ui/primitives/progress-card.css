@@ -10,6 +10,7 @@
 .progress-card-copy strong, .progress-card-copy small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .progress-card-copy strong { color: var(--text); font-size: 13px; font-weight: 550; }
 .progress-card-copy small { color: var(--subtle); font-size: 11px; }
+.progress-card-copy small:empty { display: none; }
 .progress-card-chevron { width: 18px; height: 18px; display: grid; place-items: center; color: var(--subtle); transition: transform 120ms ease; }
 .progress-card-chevron svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
 .progress-card-view.open > .progress-card-chevron { transform: rotate(90deg); }

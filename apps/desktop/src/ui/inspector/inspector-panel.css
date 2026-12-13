@@ -31,7 +31,7 @@
 .workspace-header .inspector-tabs[hidden] { display: none; }
 .workspace-header .inspector-tab, .workspace-header .inspector-peer-tab { position: relative; flex: 0 1 156px; min-width: 104px; height: 26px; max-width: 180px; padding: 0 8px 0 12px; border-radius: 8px; border: 0; background: var(--grey-200); color: var(--subtle); font-size: 12px; }
 .workspace-header .inspector-peer-tab { flex-basis: 92px; min-width: 78px; }
-.workspace-header .inspector-tab > span, .workspace-header .inspector-peer-tab > span { flex: 1 1 auto; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: clip; transition: opacity 120ms ease; -webkit-mask-image: linear-gradient(90deg, #000 0, #000 calc(100% - 16px), transparent 100%); mask-image: linear-gradient(90deg, #000 0, #000 calc(100% - 16px), transparent 100%); }
+.workspace-header .inspector-tab > span, .workspace-header .inspector-peer-tab > span { flex: 1 1 auto; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: clip; transition: opacity 120ms ease; -webkit-mask-image: linear-gradient(90deg, var(--mask-opaque) 0, var(--mask-opaque) calc(100% - 16px), transparent 100%); mask-image: linear-gradient(90deg, var(--mask-opaque) 0, var(--mask-opaque) calc(100% - 16px), transparent 100%); }
 .workspace-header .inspector-tab:has(.inspector-tab-close:hover) span { opacity: .4; }
 .workspace-header .inspector-tab + .inspector-tab, .workspace-header .inspector-peer-tab + .inspector-peer-tab, .workspace-header .inspector-peer-tab + .inspector-tab { margin-left: 6px; }
 .workspace-header .inspector-tab:hover, .workspace-header .inspector-peer-tab:hover { background: var(--tint-7); color: var(--muted); }
@@ -49,7 +49,7 @@
 .inspector-source { min-height: 100%; margin: 0; padding: 18px 20px 36px; overflow: auto; background: transparent; color: var(--grey-850); tab-size: 2; white-space: pre-wrap; word-break: break-word; font: 12px/1.6 "Cascadia Mono", Consolas, monospace; }
 .inspector-source code { font: inherit; }
 .inspector-markdown { padding: 20px 24px 42px; color: var(--grey-900); font-size: 13px; }
-.inspector-frame { width: 100%; height: 100%; display: block; border: 0; background: var(--grey-100); color-scheme: dark; }
+.inspector-frame { width: 100%; height: 100%; display: block; border: 0; background: var(--grey-100); color-scheme: var(--color-scheme); }
 .inspector-media { max-width: 100%; display: block; margin: 0 auto; }
 img.inspector-media { padding: 16px 20px 24px; }
 video.inspector-media, audio.inspector-media { width: 100%; }

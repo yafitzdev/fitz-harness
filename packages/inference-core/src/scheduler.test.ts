@@ -488,6 +488,7 @@ describe("InferenceScheduler", () => {
       { unloadAfterCompletion: true },
     ))).resolves.toContain("Say hi.");
     expect(adapter.stops).toHaveLength(1);
+    await waitFor(() => lifecycle.snapshot().state === "FAILED");
     expect(lifecycle.snapshot().state).toBe("FAILED");
   });
 

@@ -1,9 +1,6 @@
-import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
-import { once } from "node:events";
-import { createServer } from "node:http";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 import { FakeEngineAdapter } from "@fitz/inference-core/testing";
@@ -15,11 +12,9 @@ import { testThermalGuard } from "./test-thermal.js";
 
 const FIXTURE = fileURLToPath(new URL("../../../packages/adapter-comfyui/src/fixtures/comfyui-server.mjs", import.meta.url));
 
-const children: Array<ChildProcessWithoutNullStreams> = [];
 const tempRoots: string[] = [];
 
 afterEach(() => {
-  for (const child of children.splice(0)) child.kill("SIGKILL");
   for (const root of tempRoots.splice(0)) rmSync(root, { recursive: true, force: true });
 });
 
@@ -34,13 +29,9 @@ afterEach(() => {
  */
 describe("ComfyUI media generation end-to-end (engine-side pacing)", () => {
   it("submits the workflow unchanged; pacing is applied engine-side by the extension", async () => {
-    const fixturePort = await unusedPort();
     const tempRoot = mkdtempSync(join(tmpdir(), "fitz-comfy-safe-e2e-"));
     tempRoots.push(tempRoot);
     const graphFile = join(tempRoot, "graphs.jsonl");
-    const child = spawn(process.execPath, [FIXTURE, "--listen", "127.0.0.1", "--port", String(fixturePort), "--progress-per-poll", "0.5", "--graph-file", graphFile]);
-    children.push(child);
-    await waitForHttp(fixturePort);
 
     const store = SqliteStore.memory();
     const now = new Date().toISOString();
@@ -59,7 +50,10 @@ describe("ComfyUI media generation end-to-end (engine-side pacing)", () => {
       createdAt: now,
       updatedAt: now,
     });
-    const playbook = createComfyUIPlaybook({ engineDir: ".", baseUrl: `http://127.0.0.1:${fixturePort}` });
+    const playbook = createComfyUIPlaybook({
+      engineDir: dirname(FIXTURE), executable: process.execPath,
+      entrypoint: FIXTURE, launchArgs: ["--progress-per-poll", "0.5", "--graph-file", graphFile],
+    });
     const recipe = playbook.recipes.find((candidate) => candidate.id === "h3-video")!;
     store.upsertRecipe(recipe);
     store.upsertRoute({ id: "video", displayName: "Video generation", description: "Local video generation via ComfyUI", recipeId: "h3-video", kind: "video", enabled: true });
@@ -99,28 +93,3 @@ describe("ComfyUI media generation end-to-end (engine-side pacing)", () => {
     }
   });
 });
-
-async function unusedPort(): Promise<number> {
-  const server = createServer();
-  server.listen(0, "127.0.0.1");
-  await once(server, "listening");
-  const address = server.address();
-  if (!address || typeof address === "string") throw new Error("Expected TCP address");
-  const port = address.port;
-  await new Promise<void>((resolve) => server.close(() => resolve()));
-  return port;
-}
-
-async function waitForHttp(port: number): Promise<void> {
-  const deadline = Date.now() + 5_000;
-  while (Date.now() < deadline) {
-    try {
-      const response = await fetch(`http://127.0.0.1:${port}/system_stats`);
-      if (response.ok) return;
-    } catch {
-      // not up yet
-    }
-    await new Promise((resolve) => setTimeout(resolve, 25));
-  }
-  throw new Error(`Fixture server on port ${port} did not become ready`);
-}

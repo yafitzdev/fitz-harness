@@ -30,10 +30,32 @@ export class MediaJobFeed {
   readonly #rows = new Map<string, HTMLElement>();
   readonly #jobsById = new Map<string, MediaJobSummary>();
   readonly #jobsByArtifactId = new Map<string, MediaJobSummary>();
+  readonly #pendingActions = new Set<string>();
+  readonly #proposalCleanup = new Map<HTMLElement, () => void>();
+  #generation = 0;
 
   constructor(options: MediaJobFeedOptions) { this.#options = options; }
 
-  reset(): void { this.#rows.clear(); this.#jobsById.clear(); this.#jobsByArtifactId.clear(); }
+  reset(): void {
+    this.#generation++;
+    for (const dispose of this.#proposalCleanup.values()) dispose();
+    this.#proposalCleanup.clear();
+    this.#pendingActions.clear(); this.#rows.clear(); this.#jobsById.clear(); this.#jobsByArtifactId.clear();
+  }
+
+  connectionChanged(jobId: string, message?: string): void {
+    const row = this.#rows.get(jobId);
+    if (!row) return;
+    let notice = row.querySelector<HTMLElement>(".media-job-connection");
+    if (!message) { notice?.remove(); return; }
+    if (!notice) {
+      notice = document.createElement("small");
+      notice.className = "media-job-connection";
+      notice.setAttribute("role", "status");
+      row.querySelector(".progress-card-copy")?.append(notice);
+    }
+    notice.textContent = message;
+  }
 
   /** Regenerates a durable media result from the message-level regenerate
    * action. Media answers are jobs, not agent runs, so they must use the media
@@ -75,12 +97,14 @@ export class MediaJobFeed {
     if (artifact) {
       actions.push(this.#action("Open", () => this.#options.openArtifact(artifact)));
       if (artifact.id && this.#options.downloadArtifact) actions.push(this.#action("Download", (button) => this.#download(artifact, button), `Download ${job.modality}`));
-    } else if (["failed", "cancelled", "interrupted"].includes(job.status)) actions.push(this.#action("Retry", (button) => this.#retry(job, button)));
+      if (completed) actions.push(this.#retryAction(job, "Reload"));
+    } else if (["failed", "cancelled", "interrupted"].includes(job.status)) actions.push(this.#retryAction(job, "Retry"));
     const terminal = this.#terminal(job.status);
     const generating = displayProgress !== undefined || completed;
     const startupSteps = (job.startupSteps ?? []).map((step) => ({ ...step,
       status: step.status === "running" ? generating ? "completed" as const : terminal ? "failed" as const : step.status : step.status,
     }));
+    for (const [panel, dispose] of this.#proposalCleanup) if (row.contains(panel)) { dispose(); this.#proposalCleanup.delete(panel); }
     renderProgressCard(row, {
       title: presentation.title,
       detail: failure ?? (artifact ? presentation.detail : terminal ? presentation.detail
@@ -315,6 +339,8 @@ export class MediaJobFeed {
     action: (job: MediaJobSummary, prompt: string, provenance?: MediaPromptProvenance) => Promise<MediaJobSummary>,
     proposalPanel: HTMLElement,
   ): Promise<void> {
+    if (submit.disabled) return;
+    const generation = this.#generation;
     const instruction = prompt.value.trim();
     if (!instruction) {
       prompt.setCustomValidity("Enter a prompt");
@@ -324,6 +350,7 @@ export class MediaJobFeed {
     prompt.setCustomValidity("");
     prompt.disabled = true;
     submit.disabled = true;
+    this.#proposalCleanup.get(proposalPanel)?.();
     error.hidden = true;
     try {
       const proposalId = proposalPanel.dataset.proposalId;
@@ -335,6 +362,7 @@ export class MediaJobFeed {
         ...(proposalPanel.dataset.rewriterRouteId ? { rewriterRouteId: proposalPanel.dataset.rewriterRouteId } : {}),
       } satisfies MediaPromptProvenance : undefined;
       const created = await action(job, instruction, provenance);
+      if (generation !== this.#generation) return;
       prompt.value = "";
       prompt.style.height = "29px";
       // The source remains available in the prompt lineage, but its editing
@@ -344,6 +372,7 @@ export class MediaJobFeed {
       this.render(created);
       this.#options.watch(created.id);
     } catch (caught) {
+      if (generation !== this.#generation) return;
       error.textContent = this.#options.errorMessage(caught);
       error.hidden = false;
     } finally {
@@ -358,6 +387,11 @@ export class MediaJobFeed {
     let timer: ReturnType<typeof setTimeout> | undefined;
     let abort: AbortController | undefined;
     let sequence = 0;
+    this.#proposalCleanup.set(panel, () => {
+      sequence++;
+      abort?.abort();
+      if (timer !== undefined) clearTimeout(timer);
+    });
     const sourceRef: MediaGenerationReference = { artifactId: job.artifactId!, modality: "image", role: "source" };
     const schedule = (): void => {
       const value = prompt.value.trim();
@@ -369,8 +403,8 @@ export class MediaJobFeed {
         delete panel.dataset.originalPrompt;
         delete panel.dataset.rewriterRouteId;
       }
-      if (value.length < 2) return;
       const current = ++sequence;
+      if (value.length < 2) return;
       panel.hidden = false;
       const status = document.createElement("span");
       status.className = "media-creation-proposal-status";
@@ -383,10 +417,11 @@ export class MediaJobFeed {
       status.append(label, spinner);
       panel.replaceChildren(status);
       timer = setTimeout(() => {
+        if (!panel.isConnected || prompt.disabled) return;
         const controller = new AbortController();
         abort = controller;
         void requestProposal({ modality: operation === "edit" ? "image" : "video", operation, prompt: value, refs: [sourceRef] }, controller.signal).then((proposal) => {
-          if (current !== sequence || controller.signal.aborted) return;
+          if (current !== sequence || controller.signal.aborted || !panel.isConnected || prompt.disabled) return;
           if (!proposal) {
             renderProposalUnavailable(panel);
             return;
@@ -413,15 +448,37 @@ export class MediaJobFeed {
   }
 
   async #retry(job: MediaJobSummary, button?: HTMLButtonElement): Promise<void> {
+    if (this.#pendingActions.has(job.id)) return;
+    this.#pendingActions.add(job.id);
+    const generation = this.#generation;
     if (button) button.disabled = true;
+    this.#setRetryBusy(job.id, true);
     try {
       const retried = await this.#options.retry(job);
+      if (generation !== this.#generation) return;
       this.render(retried);
       this.#options.watch(retried.id);
     } catch (error) {
-      if (button) button.disabled = false;
+      if (generation !== this.#generation) return;
       this.#options.showStatus(this.#options.errorMessage(error), "error");
+    } finally {
+      if (generation === this.#generation) {
+        this.#pendingActions.delete(job.id);
+        if (button) button.disabled = false;
+        this.#setRetryBusy(job.id, false);
+      }
     }
+  }
+
+  #retryAction(job: MediaJobSummary, label: "Reload" | "Retry"): HTMLButtonElement {
+    const button = this.#action(label, button => this.#retry(job, button), label === "Reload" ? `Regenerate ${job.modality}` : `Retry ${job.modality}`);
+    button.dataset.mediaRetry = job.id;
+    button.disabled = this.#pendingActions.has(job.id);
+    return button;
+  }
+
+  #setRetryBusy(jobId: string, busy: boolean): void {
+    for (const button of this.#rows.get(jobId)?.querySelectorAll<HTMLButtonElement>("button[data-media-retry]") ?? []) button.disabled = busy;
   }
 }
 

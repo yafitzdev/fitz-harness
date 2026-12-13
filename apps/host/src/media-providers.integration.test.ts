@@ -74,10 +74,10 @@ describe("Fitz media provider templates", () => {
       const videoArtifact = runtime.store.getArtifact(videoJob.artifactId);
       expect(videoArtifact).toMatchObject({ kind: "video", mimeType: "video/mp4" });
 
-      // Durable events carry the provider job id: started → completed.
+      // Preparation events may precede the provider's started → completed lifecycle.
       const persisted = runtime.store.mediaJobEventsAfter(videoJob.id, 0);
-      expect(persisted[0]?.event.type).toBe("started");
-      expect((persisted[0]?.event as { providerJobId: string }).providerJobId).toMatch(/^video-job-/);
+      const started = persisted.find(entry => entry.event.type === "started");
+      expect(started?.event).toMatchObject({ type: "started", providerJobId: videoJob.providerJobId });
       expect(persisted.at(-1)?.event.type).toBe("completed");
 
       // The fixture saw the generation submits and the artifact downloads.

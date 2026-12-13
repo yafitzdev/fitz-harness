@@ -2,6 +2,14 @@ import { describe, expect, it } from "vitest";
 import { mediaCardPresentation, mediaExecutionSettings, mediaPromptChain, type MediaCardJob } from "./media-card-model.js";
 
 describe("media card model", () => {
+  it("hides image filenames while preserving failures and other media filenames", () => {
+    const image: MediaCardJob = { id: "image", modality: "image", status: "completed" };
+    expect(mediaCardPresentation(image, undefined, "generated.png").detail).toBe("");
+    expect(mediaCardPresentation({ ...image, status: "failed" }, "Generation failed", "generated.png").detail).toBe("Generation failed");
+    expect(mediaCardPresentation({ ...image, status: "queued" }, undefined, "source.png").detail).toBe("Fitz is following this job in the background.");
+    for (const modality of ["video", "audio"] as const)
+      expect(mediaCardPresentation({ ...image, modality }, undefined, "result.file").detail).toBe("result.file");
+  });
   it.each([
     ["queued", "Image generation in progress"],
     ["started", "Image generation in progress"],

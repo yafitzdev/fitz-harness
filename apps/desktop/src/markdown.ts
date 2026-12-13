@@ -1,12 +1,18 @@
 import { applyPostGeneration } from "./post-generation.js";
 import { highlightSource } from "./syntax-highlighting.js";
 import { createCopyButton } from "./ui/primitives/copy-button.js";
+import { diagramThemeConfig } from "./ui/theme/diagram-theme.js";
+import { disposeDrawing, refreshDrawingTheme, updateDrawing } from "./ui/graphics/drawings.js";
 import { chatContentBlockSource, isChatContentDocument, parseChatContent, type ChatContentBlock, type ChatContentDocument } from "@fitz/protocol";
 
 interface ChatContentRuntime {
   openReference(reference: string): void;
   openArtifact?(artifactId: string): void;
   resolveMedia?(reference: string, kind: "image" | "audio" | "video"): Promise<string | undefined>;
+  canEditDiagram?(): boolean;
+  onDiagramEditBlocked?(): void;
+  saveDiagram?(input: { target: HTMLElement; blockId: string; from: string; to: string }): Promise<{ text: string; document?: ChatContentDocument }>;
+  onDiagramEditError?(error: unknown): void;
 }
 
 interface RenderedBlock { element: HTMLElement; signature: string }
@@ -17,6 +23,8 @@ let contentRuntime: ChatContentRuntime = {
   openReference: (reference) => window.dispatchEvent(new CustomEvent("fitz:open-resource", { detail: { reference } })),
 };
 let diagramSequence = 0;
+let diagramQueue: Promise<unknown> = Promise.resolve();
+const diagramSources = new WeakMap<HTMLElement, { source: string; signature: string; version: number; blockId: string; live: boolean; native: boolean }>();
 
 export function configureChatContentRuntime(runtime: ChatContentRuntime): void { contentRuntime = runtime; }
 
@@ -57,13 +65,19 @@ function reconcileContentBlocks(target: HTMLElement, state: ChatContentState, do
     const signature = `${block.type}\0${renderSource}\0${blockSignatureMetadata(block)}`;
     let rendered = state.rendered.get(block.id);
     if (!rendered || rendered.signature !== signature) {
-      const element = renderContentBlock(block, renderSource, signature);
-      if (rendered?.element.parentNode === target) {
-        delete rendered.element.dataset.renderSignature;
-        target.replaceChild(element, rendered.element);
+      if (rendered && block.type === "diagram" && diagramSources.has(rendered.element)) {
+        updateDiagram(rendered.element, fencedBody(renderSource), signature, !fencedBlockClosed(renderSource));
+        rendered.signature = signature;
+      } else {
+        const element = renderContentBlock(block, renderSource, signature);
+        if (rendered?.element.parentNode === target) {
+          disposeDrawing(rendered.element);
+          delete rendered.element.dataset.renderSignature;
+          target.replaceChild(element, rendered.element);
+        }
+        rendered = { element, signature };
+        state.rendered.set(block.id, rendered);
       }
-      rendered = { element, signature };
-      state.rendered.set(block.id, rendered);
     }
     const current = target.childNodes[position] ?? null;
     if (rendered.element !== current) target.insertBefore(rendered.element, current);
@@ -72,6 +86,7 @@ function reconcileContentBlocks(target: HTMLElement, state: ChatContentState, do
   for (const [id, rendered] of state.rendered) {
     if (active.has(id)) continue;
     delete rendered.element.dataset.renderSignature;
+    disposeDrawing(rendered.element);
     rendered.element.remove();
     state.rendered.delete(id);
   }
@@ -87,7 +102,7 @@ function renderContentBlock(block: ChatContentBlock, source: string, signature: 
   if (block.type === "image") return mediaFigure("image", block.reference, block.alt, block.title);
   if (block.type === "media") return mediaFigure(block.mediaType, block.reference, block.label);
   if (block.type === "file" || block.type === "interactive") return artifactCard(block);
-  if (block.type === "diagram") return fencedBlockClosed(source) ? diagramBlock(fencedBody(source), signature) : pendingRichBlock("Waiting for diagram…");
+  if (block.type === "diagram") return diagramBlock(fencedBody(source), signature, block.id, !fencedBlockClosed(source));
   if (block.type === "math") return mathBlockClosed(source) ? mathBlock(mathBody(source), signature) : pendingRichBlock("Waiting for equation…");
   const container = document.createElement("div");
   container.className = `chat-content-block chat-content-${block.type}`;
@@ -160,23 +175,95 @@ function mediaFigure(kind: "image" | "audio" | "video", reference: string, label
   return figure;
 }
 
-function diagramBlock(source: string, signature: string): HTMLElement {
+function diagramBlock(source: string, signature: string, blockId: string, live: boolean): HTMLElement {
   const container = document.createElement("figure");
   container.className = "chat-content-block chat-diagram";
   container.dataset.renderSignature = signature;
   container.append(contentPlaceholder("Rendering diagram…"));
-  void import("mermaid").then(async ({ default: mermaid }) => {
-    mermaid.initialize({ startOnLoad: false, securityLevel: "strict", theme: "neutral", suppressErrorRendering: true });
+  diagramSources.set(container, { source, signature, version: 0, blockId, live, native: false });
+  const guardEditor = (event: Event) => {
+    const editing = event.type === "dblclick" || (event.target instanceof Element && !!event.target.closest('[data-action="edit"]'));
+    if (editing && contentRuntime.canEditDiagram?.() === false) {
+      event.preventDefault(); event.stopImmediatePropagation(); contentRuntime.onDiagramEditBlocked?.();
+    }
+  };
+  container.addEventListener("click", guardEditor, true);
+  container.addEventListener("dblclick", guardEditor, true);
+  container.addEventListener("diagram-edit", (event) => {
+    const detail = (event as CustomEvent<{ from: string; to: string }>).detail;
+    const state = diagramSources.get(container);
+    const target = container.parentElement;
+    if (!state || !target || !detail || typeof detail.from !== "string" || typeof detail.to !== "string") return;
+    const sourceState = markdownStates.get(target);
+    if (!sourceState) return;
+    const visibleDiagrams = parseChatContent(sourceState.display).blocks.filter(item => item.type === "diagram");
+    const index = visibleDiagrams.findIndex(item => item.id === state.blockId);
+    const block = parseChatContent(sourceState.source).blocks.filter(item => item.type === "diagram")[index];
+    if (!block) return;
+    const body = chatContentBlockSource(sourceState.source, block);
+    const from = body.includes("\r\n") ? detail.from.replace(/\r?\n/g, "\r\n") : detail.from;
+    const to = body.includes("\r\n") ? detail.to.replace(/\r?\n/g, "\r\n") : detail.to;
+    const replacement = body.replace(from, () => to);
+    if (replacement === body) return;
+    const localText = sourceState.source.slice(0, block.start) + replacement + sourceState.source.slice(block.end);
+    if (!contentRuntime.saveDiagram) { setMarkdown(target, localText); return; }
+    void contentRuntime.saveDiagram({ target, blockId: block.id, ...detail }).then(result => {
+      if (container.parentElement === target) setMarkdown(target, result.text, result.document);
+    }).catch(error => {
+      updateDiagram(container, detail.from, state.signature, false);
+      contentRuntime.onDiagramEditError?.(error);
+    });
+  });
+  updateDiagram(container, source, signature, live);
+  return container;
+}
+
+export function refreshDiagramThemes(): void {
+  document.querySelectorAll<HTMLElement>(".chat-diagram").forEach(container => {
+    const state = diagramSources.get(container);
+    if (state?.native) refreshDrawingTheme(container);
+    else if (state?.live) return;
+    else if (state) renderDiagram(container);
+  });
+}
+
+function updateDiagram(container: HTMLElement, source: string, signature: string, live: boolean): void {
+  const state = diagramSources.get(container)!;
+  Object.assign(state, { source, signature, live });
+  container.dataset.renderSignature = signature;
+  state.version += 1;
+  try {
+    state.native = updateDrawing(container, source, live);
+    if (state.native || live) return;
+  } catch { /* Older Mermaid dialects and unavailable browser APIs retain the SVG fallback. */ }
+  disposeDrawing(container);
+  container.classList.remove("chat-openghost", "md-diagram");
+  state.native = false;
+  if (live) { container.replaceChildren(contentPlaceholder("Waiting for diagram…")); return; }
+  container.replaceChildren(contentPlaceholder("Rendering diagram…"));
+  renderDiagram(container);
+}
+
+function renderDiagram(container: HTMLElement): void {
+  const state = diagramSources.get(container)!;
+  const { source, signature } = state;
+  const version = ++state.version;
+  const current = () => container.dataset.renderSignature === signature && state.version === version;
+  // Mermaid has process-global configuration; initialize/render are one queued
+  // operation, so concurrent diagrams cannot borrow another palette.
+  diagramQueue = diagramQueue.catch(() => undefined).then(async () => {
+    if (!current()) return;
+    const { default: mermaid } = await import("mermaid");
+    mermaid.initialize(diagramThemeConfig());
     const rendered = await mermaid.render(`fitz-mermaid-${++diagramSequence}`, source);
-    if (container.dataset.renderSignature !== signature) return;
+    if (!current()) return;
     const body = document.createElement("div"); body.className = "chat-diagram-canvas"; body.innerHTML = sanitizeGeneratedSvg(rendered.svg);
     const caption = document.createElement("figcaption"); caption.textContent = "Diagram";
     container.replaceChildren(body, caption, sourceDisclosure("Mermaid source", source, "mermaid"));
   }).catch((error) => {
-    if (container.dataset.renderSignature !== signature) return;
+    if (!current()) return;
     container.replaceChildren(renderFailure("Diagram could not be rendered", source, error));
   });
-  return container;
 }
 
 function fencedBody(source: string): string {
@@ -315,6 +402,8 @@ function renderBlocks(target: HTMLElement, lines: string[]): void {
     if (/^\s*>\s?/.test(line)) {
       const quote = document.createElement("blockquote"); const values: string[] = [];
       while (index < lines.length && /^\s*>\s?/.test(lines[index] ?? "")) values.push((lines[index++] ?? "").replace(/^\s*>\s?/, ""));
+      const callout = calloutBlock(values);
+      if (callout) { target.append(callout); continue; }
       appendInline(quote, values.join(" ")); target.append(quote); continue;
     }
 
@@ -354,6 +443,42 @@ function renderBlocks(target: HTMLElement, lines: string[]): void {
     paragraphLines.forEach((value, lineIndex) => { appendInline(paragraph, value.trimEnd()); if (lineIndex < paragraphLines.length - 1) paragraph.append(value.endsWith("  ") ? document.createElement("br") : document.createTextNode(" ")); });
     target.append(paragraph);
   }
+}
+
+type CalloutKind = "note" | "tip" | "important" | "warning" | "caution";
+const CALLOUT_KINDS: Record<string, CalloutKind> = {
+  note: "note", info: "note", tip: "tip", hint: "tip", important: "important",
+  warning: "warning", caution: "caution", danger: "caution", error: "caution",
+};
+const CALLOUT_ICONS: Record<CalloutKind, string> = {
+  note: '<circle cx="8" cy="8" r="6.25"/><path d="M8 7.25v3.75M8 5h.01"/>',
+  tip: '<path d="M5.75 13.25h4.5M6.5 11h3c0-1.6 2.25-2.6 2.25-5a3.75 3.75 0 0 0-7.5 0c0 2.4 2.25 3.4 2.25 5z"/>',
+  important: '<path d="M2.75 3.25a1 1 0 0 1 1-1h8.5a1 1 0 0 1 1 1v7a1 1 0 0 1-1 1H7l-3 2.5v-2.5h-.25a1 1 0 0 1-1-1z"/><path d="M8 4.75v2.75M8 9.5h.01"/>',
+  warning: '<path d="M7.13 2.5a1 1 0 0 1 1.74 0l5.5 9.75a1 1 0 0 1-.87 1.5H2.5a1 1 0 0 1-.87-1.5z"/><path d="M8 6v3M8 11.25h.01"/>',
+  caution: '<path d="M5.4 1.75h5.2l3.65 3.65v5.2l-3.65 3.65H5.4L1.75 10.6V5.4z"/><path d="M8 5v3.5M8 10.75h.01"/>',
+};
+
+/**
+ * GitHub-style alerts: a blockquote whose first line is `[!TIP]`, `[!NOTE]`,
+ * `[!IMPORTANT]`, `[!WARNING]` or `[!CAUTION]`. Models often continue the
+ * first line with body text, so text after the marker starts the body.
+ */
+function calloutBlock(lines: string[]): HTMLElement | undefined {
+  const marker = (lines[0] ?? "").match(/^\s*\[!([A-Za-z]+)\]-?\+?\s*(.*)$/);
+  const kind = marker ? CALLOUT_KINDS[marker[1]!.toLowerCase()] : undefined;
+  if (!marker || !kind) return undefined;
+  const callout = document.createElement("div");
+  callout.className = `markdown-callout markdown-callout-${kind}`;
+  callout.setAttribute("role", "note");
+  const title = document.createElement("p");
+  title.className = "markdown-callout-title";
+  title.innerHTML = `<svg viewBox="0 0 16 16" aria-hidden="true">${CALLOUT_ICONS[kind]}</svg>`;
+  title.append(kind[0]!.toUpperCase() + kind.slice(1));
+  const body = document.createElement("div");
+  body.className = "markdown-callout-body";
+  renderBlocks(body, [marker[2] ?? "", ...lines.slice(1)]);
+  callout.append(title, body);
+  return callout;
 }
 
 function codeBlock(source: string, language: string): HTMLElement {

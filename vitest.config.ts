@@ -18,14 +18,8 @@ export default defineConfig({
       "@fitz/inference-core": fileURLToPath(
         new URL("./packages/inference-core/src/index.ts", import.meta.url),
       ),
-      "@fitz/adapter-ninfer": fileURLToPath(
-        new URL("./packages/adapter-ninfer/src/index.ts", import.meta.url),
-      ),
       "@fitz/adapter-openai-compatible": fileURLToPath(
         new URL("./packages/adapter-openai-compatible/src/index.ts", import.meta.url),
-      ),
-      "@fitz/adapter-llama-cpp": fileURLToPath(
-        new URL("./packages/adapter-llama-cpp/src/index.ts", import.meta.url),
       ),
       "@fitz/adapter-comfyui": fileURLToPath(
         new URL("./packages/adapter-comfyui/src/index.ts", import.meta.url),

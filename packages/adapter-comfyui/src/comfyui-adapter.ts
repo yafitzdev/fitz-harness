@@ -1,9 +1,8 @@
 import { access, readFile } from "node:fs/promises";
 import { randomUUID } from "node:crypto";
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
-import { execFile } from "node:child_process";
-import { promisify } from "node:util";
-import type { Readable } from "node:stream";
+import { MANAGED_LINUX_SHELL, managedLinuxLaunchScript, captureManagedProcessLines, waitForManagedProcessSpawn, stopManagedProcess, type ManagedGuestProcess } from "@fitz/inference-core";
+import { managedProcessOwnerId, recoverManagedRuntimes } from "@fitz/inference-core";
 import { isAbsolute, join } from "node:path";
 import type {
   EngineInstanceHandle,
@@ -50,13 +49,14 @@ export interface ComfyUIHandle extends EngineInstanceHandle {
   readinessTimeoutMs: number;
   /** Managed-mode child process; external-mode handles omit it. */
   process?: ChildProcessWithoutNullStreams;
-  guestProcess?: { pid?: number; distribution: string };
+  guestProcess?: ManagedGuestProcess;
   logs?: string[];
   /** WebSocket progress listeners keyed by ComfyUI prompt id. */
   progressListeners?: Map<string, ComfyUIProgressListener>;
 }
 
 export interface ComfyUIAdapterOptions {
+  processOwnerId?: string;
   fetch?: typeof globalThis.fetch;
   /** WebSocket factory for streaming progress; defaults to the runtime's
    *  global `WebSocket` (Node ≥ 22). Tests inject a fake. */
@@ -71,7 +71,6 @@ export interface ComfyUIAdapterOptions {
   linuxRuntimes?: ReadonlyMap<string, { distribution: string }>;
 }
 
-const execFileAsync = promisify(execFile);
 
 /** First real local media engine (§5.4, KD-1): drives a ComfyUI server — spawned
  *  and owned in managed mode, or an external endpoint in connection mode — via
@@ -90,8 +89,10 @@ export class ComfyUIEngineAdapter implements MediaEngineAdapter<ComfyUIHandle> {
   readonly #readinessTimeoutMs: number;
   readonly #stopTimeoutMs: number;
   readonly #linuxRuntimes: ReadonlyMap<string, { distribution: string }>;
+  readonly #processOwnerId: string;
 
   constructor(options: ComfyUIAdapterOptions = {}) {
+    this.#processOwnerId = options.processOwnerId ?? managedProcessOwnerId();
     this.#fetch = options.fetch ?? globalThis.fetch;
     this.#createWebSocket = options.createWebSocket;
     this.#validatePaths = options.validatePaths ?? true;
@@ -104,6 +105,10 @@ export class ComfyUIEngineAdapter implements MediaEngineAdapter<ComfyUIHandle> {
 
   resolveParams(recipe: Recipe, params: MediaGenerationParams): MediaGenerationParams {
     return applyGenerationDefaults(params, readComfyUIConfiguration(recipe).defaults);
+  }
+
+  recoverLocalResources(): Promise<StopReport> {
+    return recoverManagedRuntimes(this.#linuxRuntimes.values(), this.#processOwnerId);
   }
 
   executionLocation(recipe: Recipe): "local" | "remote" {
@@ -167,7 +172,7 @@ export class ComfyUIEngineAdapter implements MediaEngineAdapter<ComfyUIHandle> {
       if (!target) throw new Error(`Managed Linux runtime is unavailable: ${config.runtimeId}`);
       return {
         executable: "wsl.exe",
-        args: ["-d", target.distribution, "-u", "root", "--", "sh", "-s", "--", config.cwd!, config.executable!, ...args],
+        args: ["-d", target.distribution, "-u", "root", "--", ...MANAGED_LINUX_SHELL, config.cwd!, config.executable!, ...args],
         env: {}, internalHost: allocation.host, internalPort: allocation.port,
       };
     }
@@ -198,16 +203,13 @@ export class ComfyUIEngineAdapter implements MediaEngineAdapter<ComfyUIHandle> {
       stdio: "pipe",
     });
     const logs: string[] = [];
-    const guestProcess = config.runtime === "linux-managed"
-      ? { distribution: this.#linuxRuntimes.get(config.runtimeId!)!.distribution } as { pid?: number; distribution: string }
+    const guestProcess: ManagedGuestProcess | undefined = config.runtime === "linux-managed"
+      ? { distribution: this.#linuxRuntimes.get(config.runtimeId!)!.distribution }
       : undefined;
-    captureLines(child.stdout, logs, "stdout");
-    captureLines(child.stderr, logs, "stderr", (line) => {
-      const match = /^__FITZ_GUEST_PID=(\d+)$/.exec(line);
-      if (match && guestProcess) guestProcess.pid = Number.parseInt(match[1]!, 10);
-    });
-    if (guestProcess) child.stdin.end('cd "$1"\nprintf "__FITZ_GUEST_PID=%s\\n" "$$" >&2\nshift\nexec "$@"\n');
-    await waitForSpawn(child, signal);
+    captureManagedProcessLines(child.stdout, logs, "stdout");
+    captureManagedProcessLines(child.stderr, logs, "stderr", guestProcess);
+    if (guestProcess) child.stdin.end(managedLinuxLaunchScript(true, this.#processOwnerId));
+    await waitForManagedProcessSpawn(child);
     return {
       id: randomUUID(),
       recipeId: recipe.id,
@@ -365,17 +367,14 @@ export class ComfyUIEngineAdapter implements MediaEngineAdapter<ComfyUIHandle> {
   async stop(instance: ComfyUIHandle, mode: StopMode): Promise<StopReport> {
     for (const listener of instance.progressListeners?.values() ?? []) listener.close();
     instance.progressListeners?.clear();
-    if (!instance.process) return { stopped: true, detail: "External endpoint left running" };
-    if (hasExited(instance.process)) return { stopped: true };
-    if (instance.guestProcess?.pid) await signalGuest({ pid: instance.guestProcess.pid, distribution: instance.guestProcess.distribution }, mode === "force" ? "KILL" : "TERM");
-    else instance.process.kill(mode === "force" ? "SIGKILL" : "SIGTERM");
-    const exited = await waitForExit(instance.process, this.#stopTimeoutMs);
-    if (!exited && mode !== "force") {
-      if (instance.guestProcess?.pid) await signalGuest({ pid: instance.guestProcess.pid, distribution: instance.guestProcess.distribution }, "KILL");
-      instance.process.kill("SIGKILL");
-      await waitForExit(instance.process, Math.min(this.#stopTimeoutMs, 2_000));
+    if (!instance.process) {
+      const hostname = new URL(instance.baseUrl).hostname;
+      const local = ["localhost", "127.0.0.1", "::1", "[::1]"].includes(hostname);
+      return local
+        ? { stopped: false, detail: "Cannot verify eviction of an externally managed local ComfyUI endpoint; configure a managed runtime for automatic model switching" }
+        : { stopped: true, detail: "Remote endpoint has no owned local resources" };
     }
-    return { stopped: hasExited(instance.process) };
+    return stopManagedProcess({ process: instance.process, ...(instance.guestProcess ? { guestProcess: instance.guestProcess } : {}) }, mode, this.#stopTimeoutMs);
   }
 
   async inspect(instance: ComfyUIHandle): Promise<InstanceInspection> {
@@ -528,44 +527,6 @@ function comfyUIExecutionError(entry: ComfyUIHistoryEntry): string {
 
 function resolvePath(path: string, cwd: string | undefined): string {
   return isAbsolute(path) ? path : join(cwd ?? process.cwd(), path);
-}
-
-function captureLines(stream: Readable, logs: string[], source: string, onLine?: (line: string) => void): void {
-  stream.setEncoding("utf8");
-  stream.on("data", (chunk: string) => {
-    for (const line of chunk.split(/\r?\n/).filter(Boolean)) {
-      onLine?.(line);
-      logs.push(`${source}: ${line}`);
-      if (logs.length > 500) logs.shift();
-    }
-  });
-}
-
-async function signalGuest(process: { pid: number; distribution: string }, signal: "TERM" | "KILL"): Promise<void> {
-  try { await execFileAsync("wsl.exe", ["-d", process.distribution, "-u", "root", "--", "kill", `-${signal}`, String(process.pid)], { timeout: 10_000, windowsHide: true }); }
-  catch { /* A guest that exited between inspection and signaling is already stopped. */ }
-}
-
-async function waitForSpawn(child: ChildProcessWithoutNullStreams, signal: AbortSignal): Promise<void> {
-  await new Promise<void>((resolve, reject) => {
-    const spawned = () => finish(resolve);
-    const failed = (error: Error) => finish(() => reject(error));
-    const aborted = () => { child.kill("SIGKILL"); finish(() => reject(abortError())); };
-    const finish = (action: () => void) => {
-      child.off("spawn", spawned); child.off("error", failed); signal.removeEventListener("abort", aborted); action();
-    };
-    child.once("spawn", spawned); child.once("error", failed); signal.addEventListener("abort", aborted, { once: true });
-  });
-}
-
-async function waitForExit(child: ChildProcessWithoutNullStreams, timeoutMs: number): Promise<boolean> {
-  if (hasExited(child)) return true;
-  return new Promise((resolve) => {
-    const timeout = setTimeout(() => finish(false), timeoutMs);
-    const exited = () => finish(true);
-    const finish = (value: boolean) => { clearTimeout(timeout); child.off("exit", exited); resolve(value); };
-    child.once("exit", exited);
-  });
 }
 
 async function delay(milliseconds: number, signal: AbortSignal): Promise<void> {

@@ -1,6 +1,6 @@
 import { mediaJobIdFromToolResult } from "./media-job-tracker.js";
 import { scrollToLatestIfFollowing } from "./conversation-scroll.js";
-import { advanceConversationRunState, initialConversationRunState, type AgentEventType, type ConversationRunState, type EngineStartupProgress, type RequestUsageRecord } from "@fitz/protocol";
+import { advanceConversationRunState, initialConversationRunState, progressUpdateText, type AgentProgressUpdate, type AgentEventType, type ConversationRunState, type EngineStartupProgress, type RequestUsageRecord } from "@fitz/protocol";
 import type { StartupUpdate } from "./startup-timeline.js";
 
 export type Json = Record<string, any>;
@@ -125,6 +125,16 @@ export class AgentEventProjector {
     if (event.type === "run.queue.updated") this.#queueUpdated(data);
     if (event.type === "run.retry") this.#options.appendSystem(`Retry ${Number(data?.attempt ?? 2)}: ${String(data?.reason ?? "The request is being submitted again.")}`);
     if (event.type === "run.started") this.#runStarted();
+    if (event.type === "run.progress") {
+      this.#completeReasoning();
+      const update = data as AgentProgressUpdate;
+      this.#options.setStatus(update.verdict === "checking" ? "Checking progress" : update.verdict === "wrap_up" ? "Wrapping up" : "Working", "active");
+      if (update.verdict !== "checking") {
+        const row = this.#options.activity.appendReasoning(false, event.timestamp);
+        this.#options.activity.appendReasoningDelta(row, progressUpdateText(update));
+        this.#options.activity.completeReasoning(row);
+      }
+    }
     if (event.type === "assistant.delta") this.#assistantDelta(event);
     if (event.type === "reasoning.delta") await this.#reasoningDelta(event);
     if (event.type === "reasoning.completed") this.#completeReasoning();

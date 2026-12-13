@@ -20,6 +20,8 @@ export interface BoundedWorkLaneOptions<T extends LaneWorkItem> {
   onStateChange(item: T, status: WorkLaneStatus, position: number, depth: number): void;
   ownerOf?(item: T): string;
   priorityOf?(item: T): number;
+  /** Additional admission constraint, checked before leaving the fair queue. */
+  canStart?(item: T, active: readonly T[]): boolean;
 }
 
 export type WorkLaneEnqueueResult = "accepted" | "full" | "closed";
@@ -50,7 +52,7 @@ export class BoundedWorkLane<T extends LaneWorkItem> {
 
   enqueue(item: T): WorkLaneEnqueueResult {
     if (!this.#accepting) return "closed";
-    if (this.#queued.length >= this.#options.maxQueued && this.#active.size >= this.#options.concurrency) return "full";
+    if (this.#queued.length >= this.#options.maxQueued) return "full";
     this.#queued.enqueue(item);
     this.#publishQueuedPositions();
     this.#pump();
@@ -90,6 +92,9 @@ export class BoundedWorkLane<T extends LaneWorkItem> {
 
   #pump(): void {
     while (this.#active.size < this.#options.concurrency) {
+      const next = this.#queued.values()[0];
+      // Do not skip a pending switch to admit more work on the old model.
+      if (next && this.#options.canStart && !this.#options.canStart(next, [...this.#active])) break;
       const item = this.#queued.dequeue();
       if (!item) break;
       if (item.controller.signal.aborted) continue;

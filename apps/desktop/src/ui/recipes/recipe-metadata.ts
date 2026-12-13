@@ -65,6 +65,7 @@ export function engineDisplayName(value: string): string {
   const known: Record<string, string> = {
     ninfer: "NInfer",
     vllm: "vLLM",
+    crit: "crit",
     comfyui: "ComfyUI",
     "llama.cpp": "llama.cpp",
     "openai-compatible": "OpenAI-compatible",

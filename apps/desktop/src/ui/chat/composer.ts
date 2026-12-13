@@ -6,6 +6,8 @@ import type { DesktopBridge } from "../../preload.js";
 import type { MediaModality } from "@fitz/protocol";
 import { ComposerReferenceRegistry, type ComposerReference, type ComposerReferenceProvider } from "./composer-references.js";
 import { attachmentKind, attachmentLimit, formatAttachmentLimit, type AttachmentKind } from "./attachment-policy.js";
+import { normalizeMediaSubmission } from "./media-command.js";
+import { artifactFileMetadata } from "../../artifact-upload.js";
 
 export type { AttachmentKind } from "./attachment-policy.js";
 export type PastedAttachment = {
@@ -253,11 +255,7 @@ export class Composer {
     const value = this.prompt.value;
     const withReferences = this.references.length ? { references: [...this.references] } : {};
     if (this.mediaCommand) return { content: value, mediaCommand: this.mediaCommand, ...withReferences };
-    // A bare slash command with no trailing space never shows the tag bubble, but
-    // submitting it still routes to the media flow (e.g. `/video` + Enter).
-    const bare = /^\/(video|audio|image)$/i.exec(value);
-    if (bare) return { content: "", mediaCommand: bare[1]!.toLowerCase() as MediaModality };
-    return { content: value, ...withReferences };
+    return normalizeMediaSubmission({ content: value, ...withReferences });
   }
 
   async selectDraft(scope: string, transfer = false): Promise<void> {
@@ -683,7 +681,7 @@ export class Composer {
 
   private captureMediaCommand(): void {
     if (this.mediaCommand) return;
-    const match = /^\/(video|audio|image)(?=\s)/i.exec(this.prompt.value);
+    const match = /^\s*\/(video|audio|image)(?=\s)/i.exec(this.prompt.value);
     if (!match) return;
     this.setMediaCommand(match[1]!.toLowerCase() as MediaModality);
     this.prompt.value = this.prompt.value.slice(match[0].length).replace(/^\s/, "");
@@ -712,34 +710,34 @@ export class Composer {
   }
 
   private handlePaste(event: ClipboardEvent): void {
-    const items = event.clipboardData?.items;
-    if (!items) return;
-    for (const item of items) {
-      const kind = item.type.startsWith("image/") ? "image" : item.type === "application/pdf" ? "pdf" : undefined;
-      if (!kind) continue;
-      event.preventDefault();
-      // Steering is text-only for now; pasted files wait for the next regular message.
-      if (this.options.isRunning()) return;
+    const transfer = event.clipboardData;
+    if (!transfer) return;
+    // Prefer files to avoid attaching the same payload twice via items. Some
+    // clipboard providers expose only items, so keep that fallback too.
+    const files = Array.from(transfer.files ?? []);
+    if (!files.length) for (const item of Array.from(transfer.items ?? [])) {
+      if (item.kind !== "file") continue;
       const file = item.getAsFile();
-      if (!file) continue;
-      // Clipboard Files do not reliably expose a local filesystem path, so
-      // pasted payloads retain the bounded JSON upload path.
-      const limit = 5_000_000;
-      if (file.size > limit) { this.options.onError(`Pasted ${kind} is too large (max ${formatAttachmentLimit(limit)})`); return; }
-      this.readPastedFile(file, kind);
-      break;
+      if (file) files.push(file);
+    }
+    if (!files.length) return; // normal text paste remains untouched
+    event.preventDefault();
+    // Steering is text-only; pasted files wait for the next regular message.
+    if (this.options.isRunning()) return;
+    for (const file of files) {
+      const kind = attachmentKind(file.type, file.name);
+      const limit = attachmentLimit(kind);
+      if (file.size > limit) { this.options.onError(`Pasted ${kind} is too large (max ${formatAttachmentLimit(limit)})`); continue; }
+      this.stageSelectedFile(file, kind);
     }
   }
 
-  private readPastedFile(file: File, kind: "image" | "pdf"): void {
-    this.stageSelectedFile(file, kind);
-  }
-
   private stageSelectedFile(file: File, kind: AttachmentKind): void {
+    const { name, mimeType } = artifactFileMetadata(file);
     const previewUrl = kind === "file" ? undefined : URL.createObjectURL(file);
-    const chip = this.createPastedFileChip(previewUrl, file.type || "application/octet-stream", file.name || `file-${Date.now()}`, kind, () => this.removePastedFile(chip));
+    const chip = this.createPastedFileChip(previewUrl, mimeType, name, kind, () => this.removePastedFile(chip));
     this.composerAttachments.append(chip);
-    this.pastedFiles.push({ file, ...(previewUrl ? { previewUrl } : {}), mimeType: file.type || "application/octet-stream", name: file.name || `file-${Date.now()}`, kind, chip });
+    this.pastedFiles.push({ file, ...(previewUrl ? { previewUrl } : {}), mimeType, name, kind, chip });
     this.refreshAttachments();
   }
 

@@ -27,7 +27,8 @@ export function mediaCardPresentation(job: MediaCardJob, failure?: string, artif
     label,
     title,
     operation,
-    detail: failure ?? artifactName ?? (completed ? "Generated artifact" : "Fitz is following this job in the background."),
+    detail: failure ?? (job.modality === "image" ? undefined : artifactName)
+      ?? (completed ? job.modality === "image" ? "" : "Generated artifact" : "Fitz is following this job in the background."),
   };
 }
 

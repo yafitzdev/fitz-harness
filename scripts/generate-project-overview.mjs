@@ -150,7 +150,7 @@ for (const f of playbookFiles) {
   const src = readFileSync(join(root, f), "utf8");
   for (const m of src.matchAll(/(?:id|routeId):\s*"([\w-]+)"/g)) playbookIds.add(m[1]);
 }
-const routeIds = [...playbookIds].filter((id) => !["ninfer", "default-agent"].includes(id));
+const routeIds = [...playbookIds].filter((id) => !["default-agent"].includes(id));
 
 /* ---------------- 7. model families on disk ---------------- */
 
@@ -189,8 +189,6 @@ if (existsSync(statusPath)) {
 const ROLES = {
   "@fitz/protocol": "Versioned DTOs, events, and API contracts shared by every layer",
   "@fitz/inference-core": "Adapter contract, lifecycle state machine, FIFO scheduler, route resolver, resource governor",
-  "@fitz/adapter-ninfer": "NInfer (WSL) adapter — validated launch specs, generated credentials, auth streaming",
-  "@fitz/adapter-llama-cpp": "Managed llama.cpp adapter over the shared OpenAI-compatible transport",
   "@fitz/adapter-openai-compatible": "Generic external OpenAI-compatible engine adapter",
   "@fitz/agent-core": "Fitz-owned agent runtime boundary: runs, approvals, event translation",
   "@fitz/agent-pi": "Opt-in Pi SDK 0.83.0 adapter behind the agent boundary",
@@ -409,7 +407,7 @@ ${svg}
     </div>
     <div class="grid" style="margin-top:1.2rem">
       <div class="card"><span class="mono">01</span><h5>Desktop shell ≠ service</h5><p>The Electron window is a client. Closing it never stops the host — runs, queueing, and engines keep working headlessly.</p></div>
-      <div class="card"><span class="mono">02</span><h5>Engine adapters</h5><p>NInfer, llama.cpp, OpenAI-compatible, and a deterministic fake all sit behind one adapter contract with a shared lifecycle.</p></div>
+      <div class="card"><span class="mono">02</span><h5>Engine adapters</h5><p>crit, ComfyUI, OpenAI-compatible, and a deterministic fake all sit behind one adapter contract with a shared lifecycle.</p></div>
       <div class="card"><span class="mono">03</span><h5>Fitz-owned boundaries</h5><p>The Pi SDK lives behind <span class="chip">agent-core</span>; SQLite behind <span class="chip">storage</span>; auth behind <span class="chip">security</span>. Nothing leaks across layers.</p></div>
     </div>
   </section>

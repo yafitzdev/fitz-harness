@@ -35,6 +35,7 @@ export class PiTurnOutputState {
   readonly #readyCandidates = new Map<string, AgentRuntimeEvent[]>();
   #pendingInternalPrompt: PiInternalPromptPurpose | undefined;
   #workerReportCandidate = false;
+  #limited = false;
 
   constructor(options: PiTurnOutputStateOptions) {
     this.#options = options;
@@ -46,10 +47,22 @@ export class PiTurnOutputState {
   get hasWorkerReportCandidate(): boolean { return this.#workerReportCandidate; }
   get shouldIgnorePromptError(): boolean { return this.#phase === "finalized"; }
 
+  /** A runtime stop must not require unfinished plan items to be marked complete. */
+  beginLimitedAnswer(): void {
+    this.#discardBufferedAssistant();
+    this.#readyCandidates.clear();
+    this.#limited = true;
+    this.#sawFinalAssistant = false;
+  }
+
+  discardLimitedAnswer(): void {
+    if (this.#limited && this.#phase === "working") this.#discardBufferedAssistant();
+  }
+
   /** Emits ordinary output immediately and buffers plan-gated assistant text. */
   accept(event: AgentRuntimeEvent): void {
     if (this.#phase !== "working") return;
-    if (this.#options.plan && event.type === "assistant.delta") {
+    if ((this.#options.plan || this.#limited) && event.type === "assistant.delta") {
       this.#bufferedAssistant.push(event);
       return;
     }
@@ -98,7 +111,9 @@ export class PiTurnOutputState {
   /** Reconciles one completed model prompt with the host-owned plan phase. */
   settleAfterPrompt(): void {
     const plan = this.#options.plan;
-    if (!plan || this.#phase !== "working") return;
+    if (this.#phase !== "working") return;
+    if (this.#limited) { this.#emitBufferedFinal(); return; }
+    if (!plan) return;
     const phase = plan.phase();
     if ((plan.required?.() ?? true) === false && phase === "missing") {
       this.#emitBufferedFinal();

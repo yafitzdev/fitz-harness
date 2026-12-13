@@ -1,7 +1,7 @@
 import { estimateTranscriptContext } from "../../context-estimate.js";
 import { TranscriptWindow } from "./transcript-window.js";
 import type { MessageAttachment, TranscriptMessageMetadata } from "./conversation-message-feed.js";
-import { chatContentDocument, conversationRunState, type ConversationRunState } from "@fitz/protocol";
+import { chatContentDocument, conversationRunState, progressUpdateText, type AgentProgressUpdate, type ConversationRunState } from "@fitz/protocol";
 import type { StartupUpdate } from "./startup-timeline.js";
 
 type Json = Record<string, any>;
@@ -269,6 +269,12 @@ export class ConversationTranscript {
       return;
     }
     if (entry.kind === "run-notice") {
+      if (entry.content?.type === "progress") {
+        const row = this.#options.activity.appendReasoning(false, entry.createdAt);
+        this.#options.activity.appendReasoningDelta(row, progressUpdateText(entry.content as AgentProgressUpdate));
+        this.#options.activity.completeReasoning(row);
+        return;
+      }
       const message = entry.content?.type === "retry"
         ? `Retry ${Number(entry.content?.attempt ?? 2)}: ${String(entry.content?.reason ?? "The request was submitted again.")}`
         : String(entry.content?.error ?? "The task failed.");

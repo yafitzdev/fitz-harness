@@ -15,7 +15,7 @@ import type {
   ResourcePressure,
 } from "@fitz/protocol";
 import { classifyResidencyPressure, resolveLocalAgentTopology, DEFAULT_EXECUTION_RESIDENCY_POLICY, resolveExecutionResidencyPolicy } from "@fitz/protocol";
-import type { EngineAdapter, EngineInstanceHandle, MediaEngineAdapter, MediaJobHandle } from "./adapter.js";
+import type { EngineAdapter, EngineInstanceHandle, MediaEngineAdapter, MediaJobHandle, StopReport } from "./adapter.js";
 import { EngineAdapterRegistry, InferenceRequestRejectedError, isMediaEngineAdapter } from "./adapter.js";
 import type { Clock, ScheduledTask } from "./clock.js";
 import { SystemClock } from "./clock.js";
@@ -35,6 +35,8 @@ export interface LifecycleManagerOptions {
   allocatePort?: () => number | Promise<number>;
   resources?: ResourceGovernor;
   thermalGuard?: GpuThermalGuard;
+  /** Bound error delivery without abandoning ownership of a stalled stop. */
+  stopTimeoutMs?: number;
   /** Central semantic residency rules shared by host, scheduler, and lifecycle. */
   residencyPolicy?: ExecutionResidencyPolicyOverrides;
   /** Called after a media runtime is evicted by its residency timer. The host
@@ -76,6 +78,8 @@ export class LifecycleManager {
   readonly #allocatePort: () => number | Promise<number>;
   readonly #residencyPolicy: ExecutionResidencyPolicy;
   readonly #onResidencyExpired: LifecycleManagerOptions["onResidencyExpired"];
+  readonly #stopTimeoutMs: number;
+  #ownedStop: { handle: EngineInstanceHandle; promise: Promise<StopReport> } | undefined;
   #state: InstanceState = "UNLOADED";
   #instanceId: string | undefined;
   #recipe: Recipe | undefined;
@@ -89,6 +93,8 @@ export class LifecycleManager {
   #pinnedRecipe: Recipe | undefined;
   #evictionTask: ScheduledTask | undefined;
   #postGenerationResidencyUntil = 0;
+  #resourcesReleasedAt: number | undefined;
+  #recoveredPreviousHost = false;
   #admissionTail: Promise<void> = Promise.resolve();
   readonly #leaseWaiters = new Set<() => void>();
   readonly #preparationTasks = new Map<string, { promise: Promise<void>; controller: AbortController }>();
@@ -101,6 +107,7 @@ export class LifecycleManager {
     this.#allocatePort = options.allocatePort ?? createAvailablePortAllocator();
     this.#residencyPolicy = resolveExecutionResidencyPolicy(options.residencyPolicy);
     this.#onResidencyExpired = options.onResidencyExpired;
+    this.#stopTimeoutMs = options.stopTimeoutMs ?? 30_000;
     this.resources = options.resources ?? new ResourceGovernor(new SystemResourceMonitor());
     this.thermalGuard = options.thermalGuard ?? new GpuThermalGuard(this.resources.monitor);
   }
@@ -217,7 +224,7 @@ export class LifecycleManager {
     if (hooks.reservationId) await this.adoptReservation(hooks.reservationId, recipe);
     const { adapter, handle } = await this.#acquireLease(recipe, signal);
     if (isMediaEngineAdapter(adapter)) {
-      await this.#releaseLease(false, signal.aborted ? "generation-cancelled" : "generation-rejected");
+      await this.#releaseLease(handle, false, signal.aborted ? "generation-cancelled" : "generation-rejected");
       throw new Error(`Recipe ${recipe.id} uses a media engine adapter; runMedia is required`);
     }
     hooks.onInferenceStarted?.();
@@ -225,16 +232,16 @@ export class LifecycleManager {
     let generationFailed = false;
     try {
       for await (const delta of adapter.streamChat(handle, request, signal)) {
-        this.#lastActivityAt = this.#clock.now();
+        if (this.#handle === handle) this.#lastActivityAt = this.#clock.now();
         yield delta;
       }
     } catch (error) {
       requestRejected = error instanceof InferenceRequestRejectedError;
       generationFailed = !isAbortError(error) && !requestRejected;
-      if (generationFailed) this.#failureReason = errorMessage(error);
+      if (generationFailed && this.#handle === handle) this.#failureReason = errorMessage(error);
       throw error;
     } finally {
-      await this.#releaseLease(generationFailed, signal.aborted
+      await this.#releaseLease(handle, generationFailed, signal.aborted
         ? "generation-cancelled"
         : requestRejected ? "generation-rejected" : generationFailed ? "generation-failed" : "generation-completed");
     }
@@ -286,13 +293,13 @@ export class LifecycleManager {
       }
       if (!isAbortError(error)) {
         generationFailed = true;
-        this.#failureReason = errorMessage(error);
+        if (this.#handle === handle) this.#failureReason = errorMessage(error);
         if (thermalFailure) await this.#unloadAfterThermalFailure(adapter, handle);
       }
       throw error;
     } finally {
       await thermal.close();
-      await this.#releaseLease(generationFailed, signal.aborted
+      await this.#releaseLease(handle, generationFailed, signal.aborted
         ? "generation-cancelled"
         : generationFailed ? "media-generation-failed" : "generation-completed");
     }
@@ -347,6 +354,12 @@ export class LifecycleManager {
     ) this.#cancelEviction();
   }
 
+  releaseMediaResidency(recipe: Recipe): void {
+    if (!sameRuntimeRecipe(this.#recipe, recipe)) return;
+    this.#postGenerationResidencyUntil = 0;
+    this.#scheduleEviction();
+  }
+
   /** Load a recipe and hold it past its ordinary eviction policy until the
    * returned reservation is adopted, released, or expires. */
   async reserve(
@@ -354,8 +367,7 @@ export class LifecycleManager {
     signal: AbortSignal = new AbortController().signal,
     options: { ttlMs?: number } = {},
   ): Promise<LifecycleReservation> {
-    await this.#ensureReady(recipe, signal);
-    return this.#withAdmissionLock(() => {
+    return this.#withReadyInstance(recipe, signal, () => {
       if (signal.aborted) throw abortError();
       if (!this.#recipe || !sameRuntimeRecipe(this.#recipe, recipe) || (this.#state !== "READY" && this.#state !== "BUSY")) {
         throw new Error(`Engine instance is not ready for reservation: ${recipe.id}`);
@@ -436,6 +448,7 @@ export class LifecycleManager {
         if (!this.#adapter || !this.#handle || (this.#state !== "READY" && this.#state !== "BUSY")) {
           throw new Error("Engine instance is not ready");
         }
+        if (signal.aborted) throw abortError();
         const firstLease = this.#activeLeases === 0;
         this.#activeLeases += 1;
         if (firstLease) this.#transition("BUSY", isMediaEngineAdapter(this.#adapter) ? "media-generation-started" : "generation-started");
@@ -446,8 +459,11 @@ export class LifecycleManager {
     }
   }
 
-  async #releaseLease(failed: boolean, reason: string): Promise<void> {
+  async #releaseLease(handle: EngineInstanceHandle, failed: boolean, reason: string): Promise<void> {
     await this.#withAdmissionLock(async () => {
+      // A force-stop may have replaced this instance while an old generator
+      // was unwinding. Its release must never touch the new owner's leases.
+      if (this.#handle !== handle) return;
       this.#activeLeases = Math.max(0, this.#activeLeases - 1);
       this.#lastActivityAt = this.#clock.now();
       if (this.#activeLeases === 0) {
@@ -517,6 +533,7 @@ export class LifecycleManager {
   async #stopUnlocked(reason: string, mode: "graceful" | "force"): Promise<void> {
     this.#cancelEviction();
     this.#clearReservations();
+    await this.#recoverPreviousHost();
     if (this.#state === "UNLOADED") return;
     if (this.#state === "BUSY" && mode !== "force") {
       throw new Error("Cannot stop a busy instance without force mode");
@@ -533,8 +550,9 @@ export class LifecycleManager {
 
     if (this.#adapter && this.#handle) {
       try {
-        const report = await this.#adapter.stop(this.#handle, mode);
-        if (!report.stopped) throw new Error("Engine process did not stop; cannot release its resources");
+        const report = await this.#stopOwnedHandle(this.#adapter, this.#handle, mode);
+        if (!report.stopped) throw new Error(`Engine process did not stop; cannot release its resources${report.detail ? `: ${report.detail}` : ""}`);
+        this.#resourcesReleasedAt = Date.now();
       } catch (error) {
         this.#failureReason = errorMessage(error);
         this.#transition("FAILED", "stop-failed");
@@ -555,20 +573,31 @@ export class LifecycleManager {
   }
 
   async #ensureReady(recipe: Recipe, signal: AbortSignal): Promise<void> {
+    await this.#withReadyInstance(recipe, signal, () => undefined);
+  }
+
+  /** Readiness and ownership publication are one transaction. In particular,
+   * another switch cannot slip between loading and creating a reservation. */
+  async #withReadyInstance<T>(recipe: Recipe, signal: AbortSignal, action: () => T): Promise<T> {
     for (;;) {
       let wait: Promise<void> | undefined;
-      const ready = await this.#withAdmissionLock(async () => {
+      const result = await this.#withAdmissionLock(async () => {
+        if (signal.aborted) throw abortError();
         this.#cancelEviction();
         if (this.#state === "READY" && sameRuntimeRecipe(this.#recipe, recipe)) await this.#checkReadyInstance();
-        if ((this.#state === "READY" || this.#state === "BUSY") && sameRuntimeRecipe(this.#recipe, recipe)) return true;
+        if ((this.#state === "READY" || this.#state === "BUSY") && sameRuntimeRecipe(this.#recipe, recipe)) {
+          if (signal.aborted) throw abortError();
+          return { value: action() };
+        }
         if (this.#state === "BUSY") {
           wait = this.#waitForLeaseChange(signal);
-          return false;
+          return undefined;
         }
         await this.#loadRecipe(recipe, signal);
-        return true;
+        if (signal.aborted) throw abortError();
+        return { value: action() };
       });
-      if (ready) return;
+      if (result) return result.value;
       await wait;
     }
   }
@@ -597,6 +626,7 @@ export class LifecycleManager {
   }
 
   async #loadRecipe(recipe: Recipe, signal: AbortSignal): Promise<void> {
+    if (signal.aborted) throw abortError();
     this.#startupRecipeId = recipe.id;
     this.#startupSteps = [
       ["runtime", "Preparing runtime"], ["release", "Releasing previous model memory"],
@@ -606,25 +636,25 @@ export class LifecycleManager {
     ].map(([id, label]) => ({ id: id!, label: label!, status: "pending" }));
     this.#startupStep("runtime", "Preparing runtime");
     await this.#cancelPreparationsExcept(recipe);
-    try { await this.prepare(recipe); }
+    try { await this.prepare(recipe, signal); }
     catch {
+      if (signal.aborted) throw abortError();
       // Preparation is a latency optimization. A failed cache/runtime warm-up must
       // never prevent the adapter's normal cold activation path from running.
       const step = this.#startupSteps.find((step) => step.id === "runtime")!;
       step.status = "skipped";
       step.detail = "Optional preparation unavailable; continuing with cold startup";
     }
+    if (signal.aborted) throw abortError();
     if (this.#state !== "UNLOADED" && this.#state !== "FAILED") {
       this.#startupStep("release", "Releasing previous model memory");
       await this.#stopUnlocked("recipe-switch", "graceful");
     } else if (this.#state === "FAILED") {
-      if (this.#adapter && this.#handle) {
-        this.#startupStep("release", "Releasing previous model memory");
-        const report = await this.#adapter.stop(this.#handle, "force");
-        if (!report.stopped) throw new Error("Failed engine process did not stop before recipe switch");
-      }
-      this.#clearInstance();
+      this.#startupStep("release", "Releasing previous model memory");
+      await this.#stopUnlocked("failed-instance-cleanup", "force");
     }
+    if (signal.aborted) throw abortError();
+    if (this.#handle) throw new Error("Cannot load while another engine still owns resources");
     const releaseStep = this.#startupSteps.find((step) => step.id === "release")!;
     if (releaseStep.status === "pending") { releaseStep.status = "skipped"; releaseStep.detail = "No previous model to release"; }
 
@@ -634,13 +664,18 @@ export class LifecycleManager {
     this.#failureReason = undefined;
     this.#transition("PREPARING", "load-requested");
 
+    let cleanupAttempted = false;
     try {
+      await this.#recoverPreviousHost();
+      if (signal.aborted) throw abortError();
       this.#startupStep("validation", "Validating model configuration");
       const validation = await this.#adapter.validateRecipe(recipe);
       if (!validation.valid) throw new Error(validation.issues.map((issue) => issue.message).join("; "));
       this.#startupStep("resources", "Checking available RAM and GPU memory");
       const estimate = await this.#adapter.estimateResources(recipe);
-      await this.resources.assertCanLoad(recipe, estimate);
+      const settleMs = this.#resourcesReleasedAt === undefined ? 0 : Math.max(0, 10_000 - (Date.now() - this.#resourcesReleasedAt));
+      await this.resources.waitUntilCanLoad(recipe, estimate, signal, settleMs);
+      if (signal.aborted) throw abortError();
       const adapter = this.#adapter;
       this.#transition("LOADING", "launching-engine");
       for (let attempt = 0; attempt < 2; attempt += 1) {
@@ -648,22 +683,29 @@ export class LifecycleManager {
         const allocation = { host: "127.0.0.1", port: await this.#allocatePort() };
         const spec = await adapter.buildLaunchSpec(recipe, allocation);
         try {
+          if (signal.aborted) throw abortError();
           this.#startupStep(`process-${attempt}`, "Starting engine process");
           this.#handle = await adapter.start(recipe, spec, signal);
+          cleanupAttempted = false;
+          if (signal.aborted) throw abortError();
           this.#startupStep(`weights-${attempt}`, "Loading model weights and initializing the engine");
           await adapter.waitUntilReady(this.#handle, signal);
+          if (signal.aborted) throw abortError();
           break;
         } catch (error) {
           const failedStep = this.#startupSteps.findLast((step) => step.status === "running");
           if (failedStep) { failedStep.status = "failed"; failedStep.detail = errorMessage(error); }
           if (this.#handle) {
             this.#startupStep(`cleanup-${attempt}`, "Releasing failed engine memory");
-            const stopped = await adapter.stop(this.#handle, "force");
-            if (!stopped.stopped) throw new Error("Failed engine process did not stop before startup retry", { cause: error });
+            cleanupAttempted = true;
+            const stopped = await this.#stopOwnedHandle(adapter, this.#handle, "force");
+            if (!stopped.stopped) throw new Error(`Failed engine process did not stop before startup retry${stopped.detail ? `: ${stopped.detail}` : ""}`, { cause: error });
             this.#handle = undefined;
+            this.#resourcesReleasedAt = Date.now();
           }
           if (signal.aborted || attempt > 0 || !isGpuOutOfMemory(error)) throw error;
           await abortableDelay(500, signal);
+          await this.resources.waitUntilCanLoad(recipe, estimate, signal);
         }
       }
       if (!this.#handle) throw new Error("Engine startup completed without a process handle");
@@ -671,6 +713,7 @@ export class LifecycleManager {
       const reportedCapacity = isMediaEngineAdapter(adapter)
         ? undefined
         : await adapter.contextCapacity?.(this.#handle, recipe);
+      if (signal.aborted) throw abortError();
       this.#loadedSharedContextTokens = Number.isSafeInteger(reportedCapacity) && Number(reportedCapacity) > 0
         ? reportedCapacity
         : recipe.contextTokens;
@@ -683,10 +726,10 @@ export class LifecycleManager {
       const step = this.#startupSteps.findLast((step) => step.status === "running");
       if (step) { step.status = "failed"; step.detail = errorMessage(error); }
       this.#failureReason = errorMessage(error);
-      if (this.#handle) {
+      if (this.#handle && !cleanupAttempted) {
         try {
-          const stopped = await this.#adapter.stop(this.#handle, "force");
-          if (stopped.stopped) this.#handle = undefined;
+          const stopped = await this.#stopOwnedHandle(this.#adapter, this.#handle, "force");
+          if (stopped.stopped) { this.#handle = undefined; this.#resourcesReleasedAt = Date.now(); }
         } catch {
           // Preserve the original startup error and retain the handle for a later stop.
         }
@@ -705,6 +748,39 @@ export class LifecycleManager {
       const before = this.#startupSteps.findIndex((step) => step.id === "capacity");
       this.#startupSteps.splice(before < 0 ? this.#startupSteps.length : before, 0, { id, label, status: "running" });
     }
+  }
+
+  async #recoverPreviousHost(): Promise<void> {
+    if (this.#recoveredPreviousHost) return;
+    for (const adapter of this.adapters.list()) {
+      if (!adapter.recoverLocalResources) continue;
+      const report = await adapter.recoverLocalResources();
+      if (!report.stopped) {
+        this.#failureReason = report.detail ?? "Prior host resources could not be released";
+        throw new Error(this.#failureReason);
+      }
+      this.#resourcesReleasedAt = Date.now();
+    }
+    this.#recoveredPreviousHost = true;
+  }
+
+  async #stopOwnedHandle(adapter: EngineAdapter | MediaEngineAdapter, handle: EngineInstanceHandle, mode: "graceful" | "force"): Promise<StopReport> {
+    let task = this.#ownedStop;
+    if (!task || task.handle !== handle) {
+      task = { handle, promise: Promise.resolve().then(() => adapter.stop(handle, mode)) };
+      this.#ownedStop = task;
+      const current = task;
+      void task.promise.finally(() => { if (this.#ownedStop === current) this.#ownedStop = undefined; }).catch(() => undefined);
+    }
+    let timeout: ReturnType<typeof setTimeout> | undefined;
+    try {
+      return await Promise.race([
+        task.promise,
+        new Promise<never>((_, reject) => {
+          timeout = setTimeout(() => reject(new Error("Engine eviction timed out; ownership retained and replacement loads blocked")), this.#stopTimeoutMs);
+        }),
+      ]);
+    } finally { if (timeout) clearTimeout(timeout); }
   }
 
   async #prepareRecipe(recipe: Recipe, signal: AbortSignal): Promise<void> {
@@ -732,10 +808,12 @@ export class LifecycleManager {
     handle: EngineInstanceHandle,
   ): Promise<void> {
     await this.#withAdmissionLock(async () => {
+      if (this.#handle !== handle) return;
       if (this.#state === "BUSY") this.#transition("FAILED", "media-generation-failed");
       try {
-        const report = await adapter.stop(handle, "force");
+        const report = await this.#stopOwnedHandle(adapter, handle, "force");
         if (!report.stopped) return;
+        this.#resourcesReleasedAt = Date.now();
       } catch {
         return;
       }
@@ -764,11 +842,17 @@ export class LifecycleManager {
       Math.min(recipe.lifecycle.minimumResidencySeconds * 1_000, this.#residencyPolicy.lifecycle.maxModelIdleTtlMs) -
         (this.#clock.now() - (this.#startedAt ?? this.#clock.now())),
     );
+    const owner = this.#handle;
     this.#evictionTask = this.#clock.schedule(Math.max(idleDelay, residencyRemaining, postGenerationResidency), async () => {
       if (this.#activeLeases === 0 && this.#state === "READY") {
-        try { await this.#withAdmissionLock(() => this.#stopUnlocked("idle-ttl-expired", "graceful")); }
+        let stopped = false;
+        try { await this.#withAdmissionLock(async () => {
+          if (this.#handle !== owner || this.#activeLeases !== 0 || this.#state !== "READY" || this.#reservations.size > 0) return;
+          await this.#stopUnlocked("idle-ttl-expired", "graceful");
+          stopped = true;
+        }); }
         catch { return; /* The failed state retains the process handle for a later forced stop. */ }
-        if (media && this.#pinnedRecipe) {
+        if (stopped && media && this.#pinnedRecipe) {
           try { await this.#onResidencyExpired?.(recipe); }
           catch { /* recovery is best effort; the next request can warm Default */ }
         }

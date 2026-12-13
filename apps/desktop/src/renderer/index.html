@@ -5,6 +5,7 @@
     <meta name="viewport" content="width=device-width,initial-scale=1">
     <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https: http:; media-src data: blob: https: http:; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-src data: blob: https: http:">
     <title>Fitz Harness</title>
+    <script src="../ui/theme/design-bootstrap.js"></script>
     <link rel="stylesheet" href="styles.css">
   </head>
   <body>
@@ -116,6 +117,11 @@
 
         <div class="sidebar-footer">
           <div class="sidebar-content-divider" aria-hidden="true"></div>
+          <label class="sidebar-design" for="design-selector">
+            <span>Design</span>
+            <select id="design-selector" aria-label="Design" aria-describedby="design-status"></select>
+          </label>
+          <small id="design-status" class="sidebar-design-status" role="status" aria-live="polite"></small>
           <div id="hosting-enable-confirmation" class="sidebar-hosting-confirmation" role="dialog" aria-labelledby="hosting-enable-title" hidden>
             <strong id="hosting-enable-title">Enable public hosting?</strong>
             <p>Fitz will be published at your Tailscale Funnel URL. Anyone with a valid API key can connect.</p>

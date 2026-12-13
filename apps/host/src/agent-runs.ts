@@ -1,5 +1,5 @@
 import type { AgentEventEnvelope, AgentEventType, AgentQueueItem, AgentRunRecord, AgentRunRequest, ArtifactRecord, QueueUpdatedEvent, SubagentRoleDefinition } from "@fitz/protocol";
-import { AGENT_PROTOCOL_VERSION } from "@fitz/protocol";
+import { AGENT_PROTOCOL_VERSION, type AgentProgressUpdate } from "@fitz/protocol";
 import type { RequestStartupEvent } from "@fitz/protocol";
 import type { ExecutionIntentPriority } from "@fitz/protocol";
 import { OwnerFairQueue, type InferenceScheduler, type ScheduledStream } from "@fitz/inference-core";
@@ -291,9 +291,14 @@ export class AgentRunCoordinator {
     this.#emit(id, "run.started", {});
     let hasAssistantOutput = false;
     let assistantRequestId: string | undefined;
+    let progressStop: AgentProgressUpdate | undefined;
     const flushAssistant = () => { const emitted = hasAssistantOutput; hasAssistantOutput = false; assistantRequestId = undefined; return emitted; };
     try {
       for await (const delta of stream) {
+        if ("type" in delta && delta.type === "run.progress" && delta.update.verdict === "wrap_up") {
+          progressStop = delta.update;
+          this.#cancelSubagentsForParent(id);
+        }
         const normalized = normalizeRuntimeEvent(delta);
         const requestId = this.#latestModelRequest.get(id);
         if (requestId && (normalized.type === "assistant.delta" || normalized.type === "reasoning.delta" || normalized.type === "reasoning.completed" || normalized.type === "tool.started" || normalized.type === "tool.completed")) normalized.data.requestId = requestId;
@@ -308,14 +313,14 @@ export class AgentRunCoordinator {
       if (job.shutdownRequested) this.#emit(id, "run.interrupted", { error: "host_shutdown", resumable: true });
       else if (job.cancelRequested) this.#emit(id, "run.cancelled", {});
       else {
-        if (emittedFinal && this.store.getAgentRunPlan(id)?.status === "ready_for_answer") completePlanAfterAnswer(this.store, id);
+        if (!progressStop && emittedFinal && this.store.getAgentRunPlan(id)?.status === "ready_for_answer") completePlanAfterAnswer(this.store, id);
         const finalUsage = (() => {
           if (!emittedFinal || !finalRequestId) return undefined;
           try {
             return this.store.listRequestUsageForRun(id).find((usage) => usage.id === finalRequestId && usage.kind === "chat" && usage.status === "completed");
           } catch { return undefined; /* Optional telemetry must not fail the run. */ }
         })();
-        this.#emit(id, "run.completed", finalUsage ? { usage: finalUsage } : {});
+        this.#emit(id, "run.completed", { ...(finalUsage ? { usage: finalUsage } : {}), ...(progressStop ? { stopReason: progressStop.source === "judge" ? "progress_check" : "step_limit", progress: progressStop } : {}) });
       }
     } catch (error) {
       flushAssistant(); const cancelled = error instanceof Error && error.name === "AbortError"; const message = error instanceof Error ? error.message : String(error);
@@ -372,6 +377,7 @@ function abortError(): Error {
 }
 
 function normalizeRuntimeEvent(event: AgentRuntimeEvent | { text: string; finishReason?: string; promptTokens?: number; completionTokens?: number }): { type: AgentEventType; data: Record<string, unknown> } {
+  if ("type" in event && event.type === "run.progress") return { type: event.type, data: { ...event.update } };
   if ("type" in event) { if (event.type === "prompt.provenance") return { type: event.type, data: { promptId: event.id, promptVersion: event.version, sha256: event.sha256, sections: event.sections } }; if (event.type === "assistant.delta") return { type: event.type, data: { text: event.text } }; if (event.type === "reasoning.delta") return { type: event.type, data: { text: event.text } }; if (event.type === "reasoning.completed") return { type: event.type, data: {} }; if (event.type === "user.steer") return { type: event.type, data: { text: event.text } }; return { type: event.type, data: { toolCallId: event.toolCallId, toolName: event.toolName, ...((event.type === "tool.started" || event.type === "tool.approval.requested") && event.input !== undefined ? { input: event.input } : {}), ...((event.type === "tool.approval.requested" || event.type === "tool.approval.resolved") ? { approvalId: event.approvalId } : {}), ...(event.type === "tool.approval.resolved" ? { decision: event.decision } : {}), ...(event.type === "tool.completed" ? { result: event.result, ...(event.isError !== undefined ? { isError: event.isError } : {}) } : {}) } }; }
   return { type: "assistant.delta", data: { text: event.text, ...(event.finishReason ? { finishReason: event.finishReason } : {}), ...(event.promptTokens !== undefined ? { promptTokens: event.promptTokens } : {}), ...(event.completionTokens !== undefined ? { completionTokens: event.completionTokens } : {}) } };
 }

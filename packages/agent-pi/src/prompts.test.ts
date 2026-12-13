@@ -25,10 +25,10 @@ describe("Fitz prompt ownership", () => {
     expect(rendered.text).toContain("Inspect narrow ranges first.");
     expect(rendered.text).toContain("<run_instructions origin=\"fitz-runtime\">");
     expect(rendered.text).toContain("<instruction_file path=\"C:/workspace/AGENTS.md\">");
-    expect(rendered.provenance).toEqual(expect.objectContaining({ id: "fitz.root", version: 2, sha256: expect.stringMatching(/^[a-f0-9]{64}$/) }));
+    expect(rendered.provenance).toEqual(expect.objectContaining({ id: "fitz.root", version: 3, sha256: expect.stringMatching(/^[a-f0-9]{64}$/) }));
     expect(rendered.text).toContain("Do not narrate an intended tool call; make the call.");
     expect(rendered.text).toContain("Do not restate the plan in reasoning or commentary");
-    expect(rendered.provenance.sections).toEqual(expect.arrayContaining(["core", "tools", "run-instructions", "project-instructions"]));
+    expect(rendered.provenance.sections).toEqual(expect.arrayContaining(["core", "tools", "chat-graphics", "run-instructions", "project-instructions"]));
   });
 
   it("rejects whole-prompt rewrites and escapes append-only turn contributions", () => {

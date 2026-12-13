@@ -29,13 +29,21 @@ export function localComfyUIPaths(paths: FitzRuntimePaths): LocalComfyUIPaths {
     hostEngineDir: join(paths.engineRoot, "ComfyUI"),
     hostEnvironmentMarker: join(paths.engineRoot, "ComfyUI", ".venv", "pyvenv.cfg"),
     hostModelConfigPath: join(paths.llmRoot, "config", "comfyui-extra-model-paths.yaml"),
-    hostOutputDir: join(paths.llmRoot, "logs", "comfyui-output"),
+    hostOutputDir: paths.comfyuiOutputDir ?? join(paths.llmRoot, "logs", "comfyui-output"),
     baseDir: `${runtime.guestRoot}/config/comfyui`,
     engineDir: `${runtime.engineRoot}/ComfyUI`,
     executable: `${runtime.engineRoot}/ComfyUI/.venv/bin/python`,
     modelConfigPath: `${runtime.guestRoot}/config/comfyui-extra-model-paths.yaml`,
-    outputDir: `${runtime.logRoot}/comfyui-output`,
+    outputDir: paths.comfyuiOutputDir ? guestMountPath(paths.comfyuiOutputDir) : `${runtime.logRoot}/comfyui-output`,
   };
+}
+
+/** A Windows path as the inference distribution mounts it: C:\Users\x -> /mnt/c/Users/x. */
+export function guestMountPath(windowsPath: string): string {
+  const match = /^([A-Za-z]):[\\/]*(.*)$/.exec(windowsPath);
+  if (!match) throw new Error(`Not a Windows drive path: ${windowsPath}`);
+  const rest = match[2]!.replaceAll("\\", "/").replace(/\/+$/, "");
+  return `/mnt/${match[1]!.toLowerCase()}${rest ? `/${rest}` : ""}`;
 }
 
 export function localH3RuntimeInstalled(paths: FitzRuntimePaths, local = localComfyUIPaths(paths)): boolean {
@@ -137,6 +145,13 @@ export function reconcileLocalComfyUIConfiguration(store: SqliteStore, paths: Fi
   }
   if (existingEngine?.launchCommand?.includes("/environments/comfyui/")) {
     store.upsertEngine({ ...existingEngine, launchCommand: local.executable, updatedAt: now });
+  }
+  // Follow a moved output folder in an engine registered before the move.
+  const outputArgument = existingEngine?.launchArguments?.indexOf("--output-directory") ?? -1;
+  if (existingEngine && outputArgument >= 0 && existingEngine.launchArguments![outputArgument + 1] !== local.outputDir) {
+    const launchArguments = [...existingEngine.launchArguments!];
+    launchArguments[outputArgument + 1] = local.outputDir;
+    store.upsertEngine({ ...(store.getEngine(playbook.id) ?? existingEngine), launchArguments, updatedAt: now });
   }
   const existingRecipes = new Map(store.listRecipes().map((recipe) => [recipe.id, recipe]));
   for (const recipe of playbook.recipes) {

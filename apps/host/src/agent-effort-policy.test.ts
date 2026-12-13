@@ -1,11 +1,10 @@
 import { describe, expect, it } from "vitest";
-import { rootAgentToolCallBudget } from "./agent-effort-policy.js";
+import { localWorkerBudget } from "./agent-effort-policy.js";
 
 describe("root agent effort policy", () => {
-  it("bounds substantive tool loops without changing the context policy", () => {
-    expect(rootAgentToolCallBudget("light")).toBe(100);
-    expect(rootAgentToolCallBudget("normal")).toBe(100);
-    expect(rootAgentToolCallBudget(undefined)).toBe(100);
-    expect(rootAgentToolCallBudget("high")).toBe(100);
+  it("scales worker capacity without imposing task-type research budgets", () => {
+    expect(localWorkerBudget("light", 3)).toBe(0);
+    expect(localWorkerBudget("normal", 3)).toBe(1);
+    expect(localWorkerBudget("high", 3)).toBe(3);
   });
 });

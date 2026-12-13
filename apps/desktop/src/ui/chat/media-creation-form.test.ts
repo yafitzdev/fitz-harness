@@ -32,6 +32,40 @@ function submitForm(messages: HTMLElement): void {
 beforeEach(() => document.body.replaceChildren());
 
 describe("MediaCreationForm", () => {
+  it("admits only one request while Enter or submit is repeated", async () => {
+    const { form, messages } = setup();
+    let complete!: () => void;
+    const onCreate = vi.fn(() => new Promise<void>((resolve) => { complete = resolve; }));
+    show(form, { onCreate });
+    submitForm(messages);
+    submitForm(messages);
+    formOf(messages).querySelector("textarea")!.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    expect(onCreate).toHaveBeenCalledOnce();
+    expect(formOf(messages).querySelector("textarea")!.disabled).toBe(true);
+    complete();
+    await vi.waitFor(() => expect(messages.querySelector(".media-creation-card")).toBeNull());
+  });
+
+  it("does not dismiss a newer card when an older admission finishes", async () => {
+    const { form, messages } = setup();
+    let complete!: () => void;
+    show(form, { onCreate: () => new Promise<void>((resolve) => { complete = resolve; }) });
+    submitForm(messages);
+    show(form, { prompt: "a newer draft" });
+    complete();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(formOf(messages).querySelector("textarea")!.value).toBe("a newer draft");
+  });
+
+  it("releases an abandoned review when another request replaces it", () => {
+    const { form } = setup();
+    const onCancel = vi.fn();
+    show(form, { onCancel });
+    show(form, { prompt: "another draft" });
+    expect(onCancel).toHaveBeenCalledOnce();
+  });
+
   it("renders an inline card in the chat with the prompt pre-filled and the modality's fields", () => {
     const { form, messages } = setup();
     show(form, { modality: "video", prompt: "waves crashing" });

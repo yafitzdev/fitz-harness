@@ -966,7 +966,7 @@ describe("PiAgentRuntime", () => {
       expect(firstTools).toEqual(["read", "bash", "edit", "write", "grep", "find", "ls", "web_search", "tool_search"]);
       expect(firstTools).not.toContain("special_hidden");
       expect(secondTools).toEqual([...firstTools, "special_hidden"]);
-      expect(JSON.stringify(requests[1].messages)).toContain("special_hidden (activated)");
+      expect(requests[1].messages.find((message: any) => message.role === "tool")?.content).toContain("- special_hidden: Test-only tool");
       expect(events).toContainEqual(expect.objectContaining({ type: "assistant.delta", text: "Hidden tool is ready" }));
     } finally {
       await new Promise<void>((resolve) => server.close(() => resolve()));

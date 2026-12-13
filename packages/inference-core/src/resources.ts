@@ -2,6 +2,7 @@ import { execFile } from "node:child_process";
 import { freemem, totalmem } from "node:os";
 import { promisify } from "node:util";
 import type { Recipe, ResourceEstimate } from "@fitz/protocol";
+import { abortableDelay } from "./abortable-delay.js";
 
 const execFileAsync = promisify(execFile);
 
@@ -59,6 +60,20 @@ export class ResourceGovernor {
 
   snapshot(): Promise<ResourceSnapshot> {
     return this.monitor.snapshot();
+  }
+
+  /** Driver accounting can lag verified process exit. Keep the launch blocked
+   * while it settles; never relax the budget or start on stale telemetry. */
+  async waitUntilCanLoad(recipe: Recipe, estimate: ResourceEstimate, signal: AbortSignal, timeoutMs = 10_000): Promise<ResourceSnapshot> {
+    const deadline = Date.now() + timeoutMs;
+    for (;;) {
+      signal.throwIfAborted();
+      try { return await this.assertCanLoad(recipe, estimate); }
+      catch (error) {
+        if (!(error instanceof ResourceBudgetError) || Date.now() >= deadline) throw error;
+        await abortableDelay(Math.min(250, Math.max(1, deadline - Date.now())), signal);
+      }
+    }
   }
 
   async assertCanLoad(recipe: Recipe, estimate: ResourceEstimate): Promise<ResourceSnapshot> {

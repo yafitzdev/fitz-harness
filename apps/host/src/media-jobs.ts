@@ -90,6 +90,8 @@ export class MediaJobCoordinator {
   readonly #executionIntents: ExecutionIntentManager | undefined;
   readonly #active = new Map<string, ScheduledMediaJob>();
   readonly #consumers = new Map<string, Promise<void>>();
+  readonly #admissions = new Set<Promise<MediaJobRecord>>();
+  readonly #requests = new Map<string, { scope: string; promise: Promise<MediaJobRecord> }>();
   readonly #listeners = new Map<string, Set<(event: MediaJobEventEnvelope) => void>>();
   #accepting = true;
 
@@ -106,6 +108,34 @@ export class MediaJobCoordinator {
    *  The job's id is the scheduler's job id, so the durable record and the queue
    *  slot always agree. Returns the freshly created queued record. */
   async submit(input: MediaSubmitInput, principal?: AuthenticatedPrincipal): Promise<MediaJobRecord> {
+    const owner = principal?.user.id ?? input.userId;
+    const key = input.clientRequestId;
+    const scope = JSON.stringify([owner, input.sessionId, input.routeId, input.modality, input.sourceJobId]);
+    if (key) {
+      const existing = this.#store.mediaJobForClientRequest(key);
+      if (existing) {
+        if (JSON.stringify([existing.createdByUserId, existing.sessionId, existing.routeId, existing.modality, existing.sourceJobId]) !== scope) {
+          throw new SecurityPolicyError("Request identity is already in use");
+        }
+        return existing;
+      }
+      const pending = this.#requests.get(key);
+      if (pending) {
+        if (pending.scope !== scope) throw new SecurityPolicyError("Request identity is already in use");
+        return pending.promise;
+      }
+    }
+    const promise = this.#submit(input, principal);
+    this.#admissions.add(promise);
+    if (key) this.#requests.set(key, { scope, promise });
+    try { return await promise; }
+    finally {
+      this.#admissions.delete(promise);
+      if (key) this.#requests.delete(key);
+    }
+  }
+
+  async #submit(input: MediaSubmitInput, principal?: AuthenticatedPrincipal): Promise<MediaJobRecord> {
     if (!this.#accepting) throw new MediaCoordinatorClosedError();
     if (input.promptProvenance && input.promptProvenance.selectedPrompt.trim() !== input.params.prompt.trim()) {
       throw new TypeError("promptProvenance.selectedPrompt must match params.prompt");
@@ -149,12 +179,17 @@ export class MediaJobCoordinator {
       ...(effectiveSize !== undefined ? { effectiveSize } : {}),
     };
     const executionParams = await this.#materializeReferences(params);
+    if (!this.#accepting) throw new MediaCoordinatorClosedError();
     const reservationId = input.executionIntentId
       ? await this.#executionIntents?.adopt(input.executionIntentId, route.id, recipe.id, principal?.user.id)
       : undefined;
     const intentPriority = input.executionIntentId
       ? this.#executionIntents?.getPriority(input.executionIntentId)
       : undefined;
+    if (!this.#accepting) {
+      if (input.executionIntentId) await this.#executionIntents?.release(input.executionIntentId);
+      throw new MediaCoordinatorClosedError();
+    }
     const id = randomUUID();
     const now = new Date().toISOString();
     const record: MediaJobRecord = {
@@ -376,12 +411,13 @@ export class MediaJobCoordinator {
     return lineage;
   }
 
-  submitEdit(source: MediaJobRecord, prompt: string, principal?: AuthenticatedPrincipal, promptProvenance?: MediaPromptProvenance): Promise<MediaJobRecord> {
+  submitEdit(source: MediaJobRecord, prompt: string, principal?: AuthenticatedPrincipal, promptProvenance?: MediaPromptProvenance, clientRequestId?: string): Promise<MediaJobRecord> {
     if (source.modality !== "image" || source.status !== "completed" || !source.artifactId) {
       throw new TypeError("Only completed image jobs can be edited");
     }
     return this.submit({
       routeId: source.routeId,
+      ...(clientRequestId ? { clientRequestId } : {}),
       ...(source.execution?.recipeId ? { recipeId: source.execution.recipeId } : {}),
       sourceJobId: source.id,
       modality: "image",
@@ -393,12 +429,13 @@ export class MediaJobCoordinator {
     }, principal);
   }
 
-  submitAnimation(source: MediaJobRecord, prompt: string, principal?: AuthenticatedPrincipal, promptProvenance?: MediaPromptProvenance): Promise<MediaJobRecord> {
+  submitAnimation(source: MediaJobRecord, prompt: string, principal?: AuthenticatedPrincipal, promptProvenance?: MediaPromptProvenance, clientRequestId?: string): Promise<MediaJobRecord> {
     if (source.modality !== "image" || source.status !== "completed" || !source.artifactId) {
       throw new TypeError("Only completed image jobs can be animated");
     }
     return this.submit({
       routeId: "video",
+      ...(clientRequestId ? { clientRequestId } : {}),
       sourceJobId: source.id,
       modality: "video",
       params: { operation: "animate", prompt, refs: [{ artifactId: source.artifactId, modality: "image", role: "source" }] },
@@ -409,9 +446,10 @@ export class MediaJobCoordinator {
     }, principal);
   }
 
-  retry(original: MediaJobRecord, principal?: AuthenticatedPrincipal): Promise<MediaJobRecord> {
+  retry(original: MediaJobRecord, principal?: AuthenticatedPrincipal, clientRequestId?: string): Promise<MediaJobRecord> {
     return this.submit({
       routeId: original.routeId,
+      ...(clientRequestId ? { clientRequestId } : {}),
       ...(original.execution?.recipeId ? { recipeId: original.execution.recipeId } : {}),
       ...(original.sourceJobId ? { sourceJobId: original.sourceJobId } : {}),
       modality: original.modality,
@@ -450,10 +488,12 @@ export class MediaJobCoordinator {
    * artifact finalizer before the database or blob repository may close. */
   async shutdown(): Promise<void> {
     if (!this.#accepting) {
+      await Promise.allSettled([...this.#admissions]);
       await Promise.allSettled([...this.#consumers.values()]);
       return;
     }
     this.#accepting = false;
+    await Promise.allSettled([...this.#admissions]);
     for (const scheduled of this.#active.values()) scheduled.cancel();
     await Promise.allSettled([...this.#consumers.values()]);
   }

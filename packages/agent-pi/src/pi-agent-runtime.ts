@@ -20,12 +20,14 @@ import {
   type PromptProvenance,
 } from "./prompts.js";
 import {
-  createToolSearchTool,
+  DEFAULT_PINNED_TOOLS,
+  deferToolDefinitions,
   DEFAULT_TOOL_SEARCH_THRESHOLD,
   selectInitialTools,
   TOOL_SEARCH_TOOL,
 } from "./tool-search.js";
 import { bundledWebAccessExtensionDir, isBundledCorePiPackage } from "./core-tools.js";
+import { createProgressJudge, RunProgressMonitor, wrapUpInstruction, WRAP_UP_MAX_TOKENS, WRAP_UP_TIMEOUT_MS, type ProgressJudge } from "./progress-check.js";
 
 type PiEvent =
   | { type: "message_start"; message: { role?: string; content?: unknown } }
@@ -75,6 +77,7 @@ export type SubagentRoute = "default" | "fast" | "smart";
 export type SubagentRouteBudget = Readonly<Record<SubagentRoute, number>>;
 export interface PiRunPlanPolicy {
   initialInstruction: string;
+  snapshot?(): unknown;
   /** False while a run can still answer directly without tool work. */
   required?(): boolean;
   admissionReason(toolCall: PiToolCall): string | undefined;
@@ -131,9 +134,12 @@ export type PiSessionFactory = (options: {
   history?: ChatMessage[];
   requestInstructions?: string[];
   runInstructions?: string[];
-  /** Registry-size cutoff after which runtime-owned tool discovery replaces
+  /** Registry-size cutoff after which Pi's official tool discovery replaces
    * non-essential tool schemas. Explicit activeTools allowlists bypass it. */
   toolSearchThreshold?: number;
+  /** Awaited before every model round; outside fallible extension hooks. */
+  beforeModelRound?: (signal: AbortSignal) => Promise<string | undefined>;
+  isWrappingUp?: () => boolean;
 }) => Promise<PiSession>;
 export interface PiAgentRuntimeOptions {
   cwd?: string | ((request: AgentRunRequest) => string);
@@ -177,6 +183,9 @@ export interface PiAgentRuntimeOptions {
   forwardWorkContext?: boolean;
   /** Auto-enable tool_search once the full registry grows beyond this size. */
   toolSearchThreshold?: number;
+  /** Dependency injection for offline evaluation. Production uses the current route. */
+  progressJudge?: ProgressJudge;
+  progressLimits?: { checkpoints?: readonly number[]; maxSteps?: number; timeoutMs?: number; wrapUpTimeoutMs?: number };
 }
 
 export interface ToolResultSpillRequest {
@@ -236,6 +245,8 @@ export class PiAgentRuntime implements AgentRuntime {
   readonly #runPlan: ((request: AgentRunRequest, context?: AgentRuntimeRunOptions) => PiRunPlanPolicy | undefined) | undefined;
   readonly #forwardWorkContext: boolean;
   readonly #toolSearchThreshold: number;
+  readonly #progressJudge: ProgressJudge | undefined;
+  readonly #progressLimits: PiAgentRuntimeOptions["progressLimits"];
   constructor(options: PiAgentRuntimeOptions = {}) {
     this.#cwd = options.cwd ?? process.cwd();
     this.#tools = options.tools ?? CODING_TOOLS;
@@ -260,6 +271,8 @@ export class PiAgentRuntime implements AgentRuntime {
     this.#runPlan = options.runPlan;
     this.#forwardWorkContext = options.forwardWorkContext ?? false;
     this.#toolSearchThreshold = options.toolSearchThreshold ?? DEFAULT_TOOL_SEARCH_THRESHOLD;
+    this.#progressJudge = options.progressJudge;
+    this.#progressLimits = options.progressLimits;
   }
   run(request: AgentRunRequest, signal?: AbortSignal, options?: AgentRuntimeRunOptions): AgentRuntimeRun {
     const channel = new EventChannel(); let session: PiSession | undefined; const controller = new AbortController();
@@ -292,6 +305,19 @@ export class PiAgentRuntime implements AgentRuntime {
     const customTools = this.#customTools?.({ cwd, ...(options?.runId ? { runId: options.runId } : {}), request }) ?? [];
     const hasSubagentTool = customTools.some((tool) => tool.name === "subagent");
     const promptInput = preparePromptInput(request.messages);
+    let wrapUpTimer: ReturnType<typeof setTimeout> | undefined;
+    let wrapUpFailure = false;
+    const { intentReservationId: _reservation, ...checkContext } = options ?? {};
+    const progress = new RunProgressMonitor({
+      query: promptInput.text,
+      judge: this.#progressJudge ?? createProgressJudge({ baseUrl: this.#baseUrl, apiKey: this.#apiKey, routeId: request.model,
+        ...(this.#forwardWorkContext && options ? { headers: workContextHeaders(checkContext) } : {}),
+        ...(reasoningControls?.enabled ? { chatTemplateKwargs: { [reasoningControls.enabled]: false } } : {}),
+      }),
+      emit: (update) => channel.push({ type: "run.progress", update }),
+      plan: () => runPlan?.snapshot?.() ?? { phase: runPlan?.phase() ?? "missing" },
+      ...this.#progressLimits,
+    });
     const initialInstructions = [runPlan?.initialInstruction, delegation.initialPromptInstruction(), workTools.initialInstruction()].filter((value): value is string => Boolean(value));
     const sessionTask = (async () => {
       if (delegation.requiresInitialFanout && !hasSubagentTool) {
@@ -316,6 +342,7 @@ export class PiAgentRuntime implements AgentRuntime {
         ...(this.#spillToolResult ? { spillResult: (spill) => this.#spillToolResult!({ ...spill, ...(options?.runId ? { runId: options.runId } : {}), ...(request.sessionId ? { sessionId: request.sessionId } : {}) }) } : {}),
         ...(compaction ? { compaction } : {}),
         approveTool: (toolCall) => {
+          if (progress.stop) return Promise.resolve({ allowed: false, reason: "The runtime has closed all tools for the final response." });
           const admissionReason = runPlan?.admissionReason(toolCall) ?? delegation.admissionReason(toolCall) ?? workTools.admissionReason(toolCall);
           if (admissionReason) return Promise.resolve({ allowed: false, reason: admissionReason });
           return this.#approveTool(request.accessMode ?? "full", toolCall, controller.signal, channel).then((decision) => {
@@ -325,6 +352,7 @@ export class PiAgentRuntime implements AgentRuntime {
         },
         ...(this.#toolPolicy || this.#requestToolApproval
           ? { evaluateTool: async (toolCall) => {
+              if (progress.stop) return { action: "block" as const, reason: "The runtime has closed all tools for the final response." };
               const admissionReason = runPlan?.admissionReason(toolCall) ?? delegation.admissionReason(toolCall) ?? workTools.admissionReason(toolCall);
               if (admissionReason) return { action: "block" as const, reason: admissionReason };
               const outcome = await this.#evaluateTool(cwd, request.accessMode ?? "full", request.sessionId, options?.runId, toolCall, controller.signal, channel);
@@ -342,6 +370,14 @@ export class PiAgentRuntime implements AgentRuntime {
         ...(promptInput.requestInstructions.length ? { requestInstructions: promptInput.requestInstructions } : {}),
         ...(initialInstructions.length ? { runInstructions: initialInstructions } : {}),
         toolSearchThreshold: this.#toolSearchThreshold,
+        isWrappingUp: () => Boolean(progress.stop),
+        beforeModelRound: async (signal) => {
+          const mode = await progress.beforeRound(AbortSignal.any([signal, controller.signal]));
+          if (mode !== "wrap_up") return undefined;
+          outputState?.beginLimitedAnswer();
+          wrapUpTimer = setTimeout(() => { wrapUpFailure = true; void session?.abort(); }, this.#progressLimits?.wrapUpTimeoutMs ?? WRAP_UP_TIMEOUT_MS);
+          return wrapUpInstruction(progress.stop!);
+        },
       }); session = created; if (controller.signal.aborted) { await created.abort(); throw abortError(); }
       return created;
     })();
@@ -369,6 +405,11 @@ export class PiAgentRuntime implements AgentRuntime {
       let completedToolCalls = 0;
       const unsubscribe = activeSession.subscribe((event) => {
         const failure = piFailure(event);
+        if (failure && progress.stop && !controller.signal.aborted) {
+          wrapUpFailure = true;
+          queueMicrotask(() => void activeSession.abort().catch(() => undefined));
+          return;
+        }
         if (failure) { failActiveSession(failure); return; }
         if (event.type === "message_start" && event.message?.role === "user") {
           if (!sawInitialUserMessage) { sawInitialUserMessage = true; return; }
@@ -380,6 +421,12 @@ export class PiAgentRuntime implements AgentRuntime {
         if (event.type === "tool_execution_start") output.beforeToolStart(event.toolCallId, isPlanReadyCall(event));
         const translated = translateEvent(event);
         if (translated) {
+          let observed = translated;
+          if (translated.type === "tool.completed" && this.#redactToolResult && translated.result && typeof translated.result === "object" && "content" in translated.result && Array.isArray(translated.result.content)) {
+            const content = this.#redactToolResult({ toolName: translated.toolName, content: translated.result.content });
+            if (content) observed = { ...translated, result: { ...translated.result, content } };
+          }
+          progress.observe(observed);
           const delegationOutput = translated.type === "assistant.delta" || translated.type === "reasoning.delta" || translated.type === "reasoning.completed";
           if (!(delegation.shouldSuppressModelOutput && delegationOutput)) {
             output.accept(translated);
@@ -403,7 +450,8 @@ export class PiAgentRuntime implements AgentRuntime {
       }); try {
         const prompt = async (text: string, images?: PiImageContent[]) => {
           try { await activeSession.prompt(text, images); }
-          catch (error) { if (!output.shouldIgnorePromptError) throw error; }
+          catch (error) { if (!output.shouldIgnorePromptError && !progress.stop) throw error; if (progress.stop) wrapUpFailure = true; }
+          if (wrapUpFailure) output.discardLimitedAnswer();
           output.settleAfterPrompt();
         };
         const internalPrompt = async (purpose: PiInternalPromptPurpose, text: string) => {
@@ -411,7 +459,8 @@ export class PiAgentRuntime implements AgentRuntime {
           try {
             if (activeSession.promptControl) {
               try { await activeSession.promptControl(purpose, text); }
-              catch (error) { if (!output.shouldIgnorePromptError) throw error; }
+              catch (error) { if (!output.shouldIgnorePromptError && !progress.stop) throw error; if (progress.stop) wrapUpFailure = true; }
+              if (wrapUpFailure) output.discardLimitedAnswer();
               output.settleAfterPrompt();
             } else {
               await prompt(runtimeControlPrompt(purpose, text));
@@ -422,8 +471,21 @@ export class PiAgentRuntime implements AgentRuntime {
         await prompt(promptInput.text, promptInput.images);
         if (output.phase === "media-handoff") { channel.close(); return; }
         if (controller.signal.aborted) throw abortError();
+        const finishLimited = () => {
+          if (controller.signal.aborted) throw abortError();
+          if (!progress.stop) return false;
+          if (wrapUpTimer) clearTimeout(wrapUpTimer);
+          output.settleAfterPrompt();
+          if (!output.sawFinalAssistant) {
+            channel.push({ type: "assistant.delta", text: `Stopped after ${progress.stop.step} steps. ${wrapUpFailure ? "The final summary could not be generated. " : ""}The recorded findings and tool results are preserved above; unfinished work has not been marked complete.` });
+          }
+          channel.close();
+          return true;
+        };
+        if (finishLimited()) return;
         if (delegation.requiresInitialFanout && !delegation.initialFanoutComplete) {
           await internalPrompt("delegation", delegation.retryPrompt());
+          if (finishLimited()) return;
         }
         if (delegation.requiresInitialFanout && !delegation.initialFanoutComplete) throw delegation.missingFanoutError();
         if (request.delegation && !output.hasWorkerReportCandidate) {
@@ -431,6 +493,7 @@ export class PiAgentRuntime implements AgentRuntime {
           for (let attempt = 0; attempt < 2 && !output.hasWorkerReportCandidate; attempt += 1) {
             await internalPrompt("worker-report", reportPrompt);
             if (controller.signal.aborted) throw abortError();
+            if (finishLimited()) return;
           }
         }
         let planRetries = 0;
@@ -441,6 +504,7 @@ export class PiAgentRuntime implements AgentRuntime {
           const completedToolsBefore = completedToolCalls;
           await internalPrompt("plan", issue);
           if (controller.signal.aborted) throw abortError();
+          if (finishLimited()) return;
           const nextIssue = runPlan?.completionIssue();
           stalledPlanContinuations = nextIssue === issue && completedToolCalls === completedToolsBefore
             ? stalledPlanContinuations + 1
@@ -453,14 +517,17 @@ export class PiAgentRuntime implements AgentRuntime {
         for (let attempt = 0; runPlan?.phase() === "ready_for_answer" && !output.sawFinalAssistant && attempt < 3; attempt += 1) {
           await internalPrompt("plan", "Prerequisite work is complete. Provide exactly one complete, standalone final answer now. Do not call tools and do not refer to any earlier draft.");
           if (controller.signal.aborted) throw abortError();
+          if (finishLimited()) return;
         }
         const completionError = output.finish();
         if (completionError) throw completionError;
         channel.close();
-      } finally { unsubscribe(); activeSession.dispose(); }
+      } finally { if (wrapUpTimer) clearTimeout(wrapUpTimer); unsubscribe(); activeSession.dispose(); }
     } catch (error) { if (outputState?.phase === "media-handoff") channel.close(); else channel.fail(error); } })();
     const steer = async (text: string): Promise<void> => {
       if (controller.signal.aborted) throw abortError();
+      if (progress.stop) throw new Error("This run is wrapping up. Send further instructions as a new message.");
+      progress.observe({ type: "user.steer", text });
       const activeSession = await sessionTask;
       await activeSession.steer(text);
     };
@@ -643,6 +710,10 @@ async function createSdkSession(options: Parameters<PiSessionFactory>[0]): Promi
     // all active tools, skills, and project instructions are known.
     systemPrompt: FITZ_SYSTEM_PROMPT_SEED,
     extensionFactories: [{
+      name: "fitz-tool-search",
+      hidden: true,
+      factory: sdk.createToolSearchExtension(),
+    }, {
       name: "fitz-tool-approval",
       hidden: true,
       factory: (pi) => {
@@ -657,6 +728,17 @@ async function createSdkSession(options: Parameters<PiSessionFactory>[0]): Promi
               ? `${constrained}\n\n${runtimeControlPrompt(pendingRuntimeControl.purpose, pendingRuntimeControl.instruction)}`
               : constrained,
           };
+        });
+        pi.on("before_provider_request", (event) => {
+          if (!options.isWrappingUp?.() || !event.payload || typeof event.payload !== "object") return;
+          const payload = { ...event.payload } as Record<string, unknown>;
+          delete payload.tools;
+          payload.tool_choice = "none";
+          payload.max_tokens = Math.min(options.maxTokens, WRAP_UP_MAX_TOKENS);
+          if (options.reasoningControls?.enabled) {
+            payload.chat_template_kwargs = { [options.reasoningControls.enabled]: false };
+          }
+          return payload;
         });
         const acquireLease = async (event: PiToolCall): Promise<undefined> => {
           if (!options.acquireToolLease) return undefined;
@@ -696,7 +778,10 @@ async function createSdkSession(options: Parameters<PiSessionFactory>[0]): Promi
     }],
   });
   await resourceLoader.reload();
-  const extensionTools = resourceLoader.getExtensions().extensions.flatMap((extension) => [...extension.tools.keys()]);
+  const extensions = resourceLoader.getExtensions().extensions;
+  const extensionTools = extensions
+    .filter((extension) => extension.path !== "<inline:fitz-tool-search>")
+    .flatMap((extension) => [...extension.tools.keys()]);
   // The SDK treats `tools` as a strict allowlist that also filters custom tools. Every
   // custom tool and native-tool override we register must be named
   // here or it is silently dropped from the session's tool registry.
@@ -705,24 +790,26 @@ async function createSdkSession(options: Parameters<PiSessionFactory>[0]): Promi
     ? [...new Set(options.activeTools)]
     : [...new Set([...(options.tools ?? CODING_TOOLS), ...extensionTools, ...customToolNames])];
   if (availableTools.includes(TOOL_SEARCH_TOOL)) {
-    throw new Error(`${TOOL_SEARCH_TOOL} is reserved for Fitz runtime tool discovery`);
+    throw new Error(`${TOOL_SEARCH_TOOL} is reserved for Pi's official tool discovery`);
   }
+  // Model-only tools must stay direct: making them deferred would also make
+  // approval/orchestration controls callable by other tools.
+  const modelOnlyTools = [
+    ...extensions.flatMap((extension) => [...extension.tools.values()].map((tool) => tool.definition)),
+    ...(options.customTools ?? []),
+  ].filter((tool) => tool.exposure === "model-only").map((tool) => tool.name);
   const selection = options.activeTools
     ? { enabled: false, active: availableTools, hidden: [] }
-    : selectInitialTools(availableTools, options.toolSearchThreshold);
-  let activeToolNames = [...selection.active];
-  let allToolDefinitions: ToolDefinition[] = [];
-  let activateTools: ((names: readonly string[]) => void) | undefined;
-  const toolSearch = selection.enabled ? createToolSearchTool({
-    tools: () => allToolDefinitions,
-    activeToolNames: () => activeToolNames,
-    activateToolNames: (names) => {
-      if (!activateTools) throw new Error("Tool discovery is not ready");
-      activateTools(names);
-    },
-  }) : undefined;
+    : selectInitialTools(availableTools, options.toolSearchThreshold, [...DEFAULT_PINNED_TOOLS, ...modelOnlyTools]);
+  for (const extension of extensions) {
+    const registered = [...extension.tools.values()];
+    const definitions = deferToolDefinitions(registered.map((tool) => tool.definition), selection.hidden);
+    serializeWorkspaceMutationTools(definitions);
+    registered.forEach((tool, index) => { tool.definition = definitions[index]!; });
+  }
+  const registeredCustomTools = deferToolDefinitions(options.customTools ?? [], selection.hidden);
+  serializeWorkspaceMutationTools(registeredCustomTools);
   const registeredTools = selection.enabled ? [...availableTools, TOOL_SEARCH_TOOL] : availableTools;
-  const registeredCustomTools = toolSearch ? [...(options.customTools ?? []), toolSearch] : options.customTools;
   const result = await sdk.createAgentSession({
     cwd: options.cwd,
     tools: registeredTools,
@@ -735,22 +822,16 @@ async function createSdkSession(options: Parameters<PiSessionFactory>[0]): Promi
     sessionManager: sdk.SessionManager.inMemory(options.cwd),
   });
   const session = result.session;
-  allToolDefinitions = availableTools.flatMap((name) => {
+  // The SDK's allowlist admits the entire registry. Configure execution modes
+  // before narrowing its active set so official discovery can safely activate
+  // any optional tool later, including native-tool overrides.
+  serializeWorkspaceMutationTools(registeredTools.flatMap((name) => {
     const definition = session.getToolDefinition(name);
     return definition ? [definition] : [];
-  });
-  if (selection.enabled) {
-    activateTools = (names) => {
-      const requested = new Set(names);
-      activeToolNames = [...new Set([
-        ...activeToolNames,
-        ...availableTools.filter((name) => requested.has(name)),
-      ])];
-      session.setActiveToolsByName(activeToolNames);
-      serializeWorkspaceMutationTools(session.agent.state.tools);
-    };
-    session.setActiveToolsByName(activeToolNames);
-  }
+  }));
+  serializeWorkspaceMutationTools(session.agent.state.tools);
+  session.setActiveToolsByName(selection.active);
+  const activeToolNames = session.getActiveToolNames();
   piBaseSystemPrompt = session.systemPrompt;
   const toolDefinitions = new Map<string, ToolDefinition>();
   for (const name of activeToolNames) {
@@ -778,16 +859,27 @@ async function createSdkSession(options: Parameters<PiSessionFactory>[0]): Promi
   fitzSystemPrompt = renderedPrompt.text;
   const seededHistory = chatMessagesToPi(options.history ?? [], options.routeId);
   if (seededHistory.length) {
-    session.agent.state.messages = seededHistory;
     for (const message of seededHistory) session.sessionManager.appendMessage(message);
+    session.refreshContext();
   }
   const withheldAnswerToolCalls = new Set<string>();
   const previousTransformContext = session.agent.transformContext;
   session.agent.transformContext = async (messages, signal) => {
     const transformed = previousTransformContext ? await previousTransformContext(messages, signal) : messages;
+    const instruction = await options.beforeModelRound?.(signal ?? new AbortController().signal);
+    if (instruction) {
+      // This is outside extension dispatch (which catches and ignores errors).
+      // The finalization gate cannot be bypassed by extension error handling or
+      // repeated tool requests. Both the transcript schemas and execution registry close.
+      session.setActiveToolsByName([]);
+      settingsManager.applyOverrides({ retry: { enabled: false } });
+      const basePrompt = transformed.filter((message) => message.role === "system")
+        .map((message) => extractTextFromMessageContent(message.content)).join("\n\n");
+      return [{ role: "system" as const, content: `${basePrompt}\n\n${runtimeControlPrompt("progress-wrap-up", instruction)}`, toolsAdded: [], timestamp: Date.now() },
+        ...withoutAssistantTextForTools(transformed, withheldAnswerToolCalls).filter((message) => message.role !== "system")];
+    }
     return withoutAssistantTextForTools(transformed, withheldAnswerToolCalls);
   };
-  serializeWorkspaceMutationTools(session.agent.state.tools);
   return {
     subscribe: (listener) => session.subscribe((event) => listener(event as PiEvent)),
     prompt: (text, images) => session.prompt(text, images?.length ? { images } : undefined),
@@ -796,7 +888,7 @@ async function createSdkSession(options: Parameters<PiSessionFactory>[0]): Promi
       try { await session.prompt(FITZ_RUNTIME_CONTROL_ACTIVATION); }
       finally { pendingRuntimeControl = undefined; }
     },
-    steer: (text) => session.steer(text),
+    steer: async (text) => { await session.steer(text); },
     promptProvenance: renderedPrompt.provenance,
     discardLastAssistantDraft: () => {
       const messages = session.agent.state.messages;
@@ -808,18 +900,12 @@ async function createSdkSession(options: Parameters<PiSessionFactory>[0]): Promi
       const discardControlActivation = isRuntimeControlActivationMessage(messages.at(-2))
         && parent?.type === "message"
         && isRuntimeControlActivationMessage(parent.message);
-      const branchFromId = discardControlActivation ? parent.parentId : leaf.parentId;
-
-      // Agent.state is the live completion context. SessionManager owns the
-      // parallel append-only tree used by AgentSession. Repointing its leaf
-      // preserves discarded nodes for diagnostics while excluding them from
-      // the branch used by every subsequent completion. A no-tool internal
-      // continuation is one atomic control turn, so discard its opaque user
-      // activation with the rejected assistant draft instead of accumulating
-      // synthetic user messages across retries.
-      session.agent.state.messages = messages.slice(0, discardControlActivation ? -2 : -1);
-      if (branchFromId === null) session.sessionManager.resetLeaf();
-      else session.sessionManager.branch(branchFromId);
+      // Pi 1.0's session manager owns provider context. Its append-only context
+      // edits preserve raw diagnostic history while omitting rejected drafts
+      // and their internal control activations from subsequent requests.
+      session.sessionManager.appendContextEdit(leaf.id, null);
+      if (discardControlActivation) session.sessionManager.appendContextEdit(parent.id, null);
+      session.refreshContext();
       return true;
     },
     withholdLastAssistantText: (toolCallId) => {
@@ -831,17 +917,11 @@ async function createSdkSession(options: Parameters<PiSessionFactory>[0]): Promi
       withheldAnswerToolCalls.add(toolCallId);
       const content = lastMessage.content.filter((part) => part.type !== "text");
       if (content.length === lastMessage.content.length) return true;
-      const withheld = { ...lastMessage, content };
-
-      // The SDK session is append-only. Preserve the original node as forensic
-      // history, repoint the active branch to its parent, and append a sanitized
-      // assistant message containing the exact same reasoning/tool calls but no
-      // provisional answer. The imminent tool result is then attached to this
-      // sanitized branch and every retry sees only valid history.
-      session.agent.state.messages = [...messages.slice(0, -1), withheld];
-      if (leaf.parentId === null) session.sessionManager.resetLeaf();
-      else session.sessionManager.branch(leaf.parentId);
-      session.sessionManager.appendMessage(withheld);
+      // Keep reasoning and tool calls in canonical context without provisional
+      // answer text. The transform above also sanitizes the in-flight core loop
+      // snapshot, which was taken before this append-only context edit.
+      session.sessionManager.appendContextEdit(leaf.id, { content });
+      session.refreshContext();
       return true;
     },
     abort: () => session.abort(),

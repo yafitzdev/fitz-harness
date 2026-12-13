@@ -2,6 +2,30 @@ import { describe, expect, it } from "vitest";
 import { ExecutionIntentClient } from "./execution-intent-client.js";
 
 describe("ExecutionIntentClient", () => {
+  it("gives a newer draft a separate intent while the review card retains its declaration", async () => {
+    let finish!: () => void;
+    const pending = new Promise<void>((resolve) => { finish = resolve; });
+    const calls: string[] = [];
+    const client = new ExecutionIntentClient({
+      sessionId: () => "session",
+      api: async (path, method = "GET") => { calls.push(`${method} ${path}`); if (calls.length === 1) await pending; return {}; },
+    });
+    const spec = { type: "media.generate", payload: { modality: "image", routeId: "image" } };
+    const first = client.setForeground(spec);
+    client.detach(first);
+    const second = client.setForeground(spec);
+    expect(second).not.toBe(first);
+    let declared = false;
+    const declaration = client.waitForDeclaration(first).then(() => { declared = true; });
+    await Promise.resolve();
+    expect(declared).toBe(false);
+    finish();
+    await declaration;
+    await client.release(first);
+    expect(client.activeId).toBe(second);
+    expect(calls).not.toContain(`DELETE /api/v1/intents/${second}`);
+  });
+
   it("declares a semantic foreground intent idempotently and releases it", async () => {
     const calls: Array<{ path: string; method: string; body?: unknown }> = [];
     const client = new ExecutionIntentClient({

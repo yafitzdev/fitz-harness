@@ -6,6 +6,15 @@ import { ConversationTranscript } from "./conversation-transcript.js";
 beforeEach(() => document.body.replaceChildren());
 
 describe("ConversationTranscript", () => {
+  it("restores progress notices in the work stream, not as task failures", () => {
+    const activity = emptyActivity();
+    activity.appendReasoning = vi.fn(() => document.createElement("div"));
+    const appendMessage = vi.fn();
+    const view = new ConversationTranscript({ messages: documentNode(), activity, appendMessage, appendCommentary: vi.fn(), rebuildHistory: vi.fn() });
+    view.restore([{ kind: "run-notice", content: { type: "progress", runId: "run", step: 150, source: "step_limit", verdict: "wrap_up", reason: "Reached limit.", evidenceSteps: [] } }]);
+    expect(activity.appendReasoningDelta).toHaveBeenCalledWith(expect.anything(), "Execution limit reached: wrapping up · step 150. Reached limit.");
+    expect(appendMessage).not.toHaveBeenCalled();
+  });
   it.each([false, true])("restores real load history without creating warm-load cards (cold=%s)", (cold) => {
     const messages = document.createElement("main");
     const activity = new ActivityTimeline({ messages, inspectResource: vi.fn(), decideApproval: vi.fn(async () => "approved" as const), showStatus: vi.fn() });

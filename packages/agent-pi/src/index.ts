@@ -6,4 +6,5 @@ export * from "./workspace-mutation-leases.js";
 export * from "./prompts.js";
 export * from "./tool-search.js";
 export * from "./core-tools.js";
-export const PI_SDK_VERSION = "0.83.0" as const;
+export * from "./progress-check.js";
+export const PI_SDK_VERSION = "1.0.0" as const;

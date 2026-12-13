@@ -211,7 +211,7 @@ describe("InferenceScheduler media jobs", () => {
     const chatAdapter = new FakeEngineAdapter();
     const mediaAdapter = new MediaFakeEngineAdapter();
     const defaultRecipe = recipe("local-default", 1);
-    const lifecycle = new LifecycleManager({
+    const lifecycle = newTestLifecycle({
       adapters: new EngineAdapterRegistry([chatAdapter, mediaAdapter]),
       thermalGuard: safeThermalGuard(),
     });
@@ -246,7 +246,7 @@ describe("InferenceScheduler media jobs", () => {
 
   it("uses an explicitly pinned media recipe instead of a reassigned route recipe", async () => {
     const mediaAdapter = new MediaFakeEngineAdapter();
-    const lifecycle = new LifecycleManager({ adapters: new EngineAdapterRegistry([mediaAdapter]) });
+    const lifecycle = newTestLifecycle({ adapters: new EngineAdapterRegistry([mediaAdapter]) });
     const scheduler = new InferenceScheduler(
       new RouteResolver(
         [route("image", "replacement", "image")],
@@ -275,7 +275,7 @@ describe("InferenceScheduler media jobs", () => {
     expect(routes.listRoutes(true).map((entry) => entry.id)).toEqual(["video", "off"]);
 
     const mediaAdapter = new MediaFakeEngineAdapter();
-    const lifecycle = new LifecycleManager({ adapters: new EngineAdapterRegistry([mediaAdapter]) });
+    const lifecycle = newTestLifecycle({ adapters: new EngineAdapterRegistry([mediaAdapter]) });
     const scheduler = new InferenceScheduler(routes, lifecycle);
 
     await expect(
@@ -289,7 +289,7 @@ describe("InferenceScheduler media jobs", () => {
     const chatAdapter = new FakeEngineAdapter();
     const mediaAdapter = new MediaFakeEngineAdapter();
     const events = new LifecycleEventBus();
-    const lifecycle = new LifecycleManager({
+    const lifecycle = newTestLifecycle({
       adapters: new EngineAdapterRegistry([chatAdapter, mediaAdapter]),
       events,
       thermalGuard: safeThermalGuard(),
@@ -304,7 +304,7 @@ describe("InferenceScheduler media jobs", () => {
     );
 
     const chat1 = scheduler.enqueue("chat", { messages: [{ role: "user", content: "one" }] });
-    const warm = scheduler.enqueueWarm("chat");
+    const warm = scheduler.enqueueWarm("chat", undefined, { priority: "foreground" });
     const media = scheduler.enqueueMedia("video", mediaInput("video", "a cat"), undefined, mediaOptions());
     const chat2 = scheduler.enqueue("chat", { messages: [{ role: "user", content: "two" }] });
 
@@ -356,7 +356,7 @@ describe("InferenceScheduler media jobs", () => {
     const chatAdapter = new FakeEngineAdapter({ tokenDelayMs: 40 });
     const mediaAdapter = new MediaFakeEngineAdapter({ remote: true, progressPerPoll: 0.1 });
     const events = new LifecycleEventBus();
-    const lifecycle = new LifecycleManager({ adapters: new EngineAdapterRegistry([chatAdapter, mediaAdapter]), events });
+    const lifecycle = newTestLifecycle({ adapters: new EngineAdapterRegistry([chatAdapter, mediaAdapter]), events });
     const scheduler = new InferenceScheduler(
       new RouteResolver(
         [route("chat", "chat-recipe"), route("video", "media-recipe", "video")],
@@ -385,7 +385,7 @@ describe("InferenceScheduler media jobs", () => {
       failWhenPromptIncludes: "explode",
     });
     const events = new LifecycleEventBus();
-    const lifecycle = new LifecycleManager({
+    const lifecycle = newTestLifecycle({
       adapters: new EngineAdapterRegistry([mediaAdapter]),
       events,
     });
@@ -421,7 +421,7 @@ describe("InferenceScheduler media jobs", () => {
     const chatAdapter = new FakeEngineAdapter({ tokenDelayMs: 40 });
     const mediaAdapter = new MediaFakeEngineAdapter();
     const events = new LifecycleEventBus();
-    const lifecycle = new LifecycleManager({
+    const lifecycle = newTestLifecycle({
       adapters: new EngineAdapterRegistry([chatAdapter, mediaAdapter]),
       events,
       thermalGuard: safeThermalGuard(),
@@ -458,7 +458,7 @@ describe("InferenceScheduler media jobs", () => {
   it("cancels an in-flight media job with a best-effort provider cancel", async () => {
     const mediaAdapter = new MediaFakeEngineAdapter({ progressPerPoll: 0.02 });
     const events = new LifecycleEventBus();
-    const lifecycle = new LifecycleManager({
+    const lifecycle = newTestLifecycle({
       adapters: new EngineAdapterRegistry([mediaAdapter]),
       events,
       thermalGuard: safeThermalGuard(),
@@ -484,7 +484,7 @@ describe("InferenceScheduler media jobs", () => {
   it("marks the lifecycle FAILED on media failure and recovers on the next job", async () => {
     const mediaAdapter = new MediaFakeEngineAdapter({ failWhenPromptIncludes: "explode" });
     const events = new LifecycleEventBus();
-    const lifecycle = new LifecycleManager({
+    const lifecycle = newTestLifecycle({
       adapters: new EngineAdapterRegistry([mediaAdapter]),
       events,
       thermalGuard: safeThermalGuard(),
@@ -535,7 +535,7 @@ describe("InferenceScheduler media jobs", () => {
         }),
       },
     );
-    const lifecycle = new LifecycleManager({
+    const lifecycle = newTestLifecycle({
       adapters: new EngineAdapterRegistry([mediaAdapter]),
       thermalGuard,
     });
@@ -557,7 +557,7 @@ describe("InferenceScheduler media jobs", () => {
     const clock = new ManualClock(Date.UTC(2026, 6, 31));
     const mediaAdapter = new MediaFakeEngineAdapter();
     const thermalGuard = safeThermalGuard();
-    const lifecycle = new LifecycleManager({
+    const lifecycle = newTestLifecycle({
       adapters: new EngineAdapterRegistry([mediaAdapter]),
       clock,
       resources: new ResourceGovernor(thermalGuard.monitor),
@@ -590,7 +590,7 @@ describe("InferenceScheduler media jobs", () => {
     const mediaAdapter = new MediaFakeEngineAdapter();
     let lifecycle!: LifecycleManager;
     const defaultRecipe = recipe("local-default", 1);
-    lifecycle = new LifecycleManager({
+    lifecycle = newTestLifecycle({
       resources: new ResourceGovernor(safeThermalGuard().monitor),
       adapters: new EngineAdapterRegistry([chatAdapter, mediaAdapter]),
       clock,
@@ -613,6 +613,56 @@ describe("InferenceScheduler media jobs", () => {
     expect(lifecycle.snapshot()).toMatchObject({ state: "READY", recipeId: defaultRecipe.id });
   });
 });
+
+describe("media terminal recovery admission", () => {
+  it("delivers a media startup failure before Default recovery completes", async () => {
+    let allowRestore!: () => void;
+    const restored = new Promise<void>((resolve) => { allowRestore = resolve; });
+    class SlowDefault extends FakeEngineAdapter {
+      override async waitUntilReady(handle: FakeInstanceHandle, signal: AbortSignal) {
+        await restored;
+        return super.waitUntilReady(handle, signal);
+      }
+    }
+    const chat = new SlowDefault();
+    const media = new MediaFakeEngineAdapter({ failStart: true });
+    const lifecycle = newTestLifecycle({ adapters: new EngineAdapterRegistry([chat, media]), resources: new ResourceGovernor(safeThermalGuard().monitor) });
+    const selected = recipe("default", 60);
+    lifecycle.pin(selected);
+    const scheduler = new InferenceScheduler(new RouteResolver([route("default", "default"), route("image", "image", "image")], [selected, mediaRecipe("image", 60)]), lifecycle, undefined, { gpuConcurrency: 3 });
+    try {
+      await expect(collectMedia(scheduler.enqueueMedia("image", mediaInput("image", "fail"), undefined, mediaOptions()).events)).rejects.toThrow();
+      await waitFor(() => chat.starts.length === 1);
+      expect(lifecycle.snapshot().state).toBe("LOADING");
+    } finally { allowRestore(); await scheduler.shutdown(); }
+  });
+
+  it("lets queued committed media run before recovery and keeps its successful model resident", async () => {
+    class SelectiveFailure extends MediaFakeEngineAdapter {
+      override async start(r: Recipe, spec: LaunchSpec, signal: AbortSignal) {
+        if (r.id === "bad") throw new Error("admission failed");
+        return super.start(r, spec, signal);
+      }
+    }
+    const chat = new FakeEngineAdapter();
+    const media = new SelectiveFailure();
+    const lifecycle = newTestLifecycle({ adapters: new EngineAdapterRegistry([chat, media]), resources: new ResourceGovernor(safeThermalGuard().monitor), thermalGuard: safeThermalGuard() });
+    const selected = recipe("default", 60);
+    lifecycle.pin(selected);
+    const scheduler = new InferenceScheduler(new RouteResolver([route("default", "default"), route("image", "bad", "image"), route("image2", "good", "image")], [selected, mediaRecipe("bad", 60), mediaRecipe("good", 60)]), lifecycle, undefined, { gpuConcurrency: 3 });
+    const failed = collectMedia(scheduler.enqueueMedia("image", mediaInput("image", "fail"), undefined, mediaOptions()).events);
+    const rejected = expect(failed).rejects.toThrow("admission failed");
+    const success = collectMedia(scheduler.enqueueMedia("image2", mediaInput("image", "work"), undefined, mediaOptions()).events);
+    await Promise.all([rejected, success]);
+    expect(chat.starts).toHaveLength(0);
+    expect(lifecycle.snapshot()).toMatchObject({ state: "READY", recipeId: "good" });
+    await scheduler.shutdown();
+  });
+});
+
+function newTestLifecycle(options: ConstructorParameters<typeof LifecycleManager>[0]): LifecycleManager {
+  return new LifecycleManager({ resources: new ResourceGovernor(safeThermalGuard().monitor), ...options });
+}
 
 function mediaResult(modality: MediaModality): MediaGenerationResult {
   const data = new Uint8Array([1, 2, 3]);

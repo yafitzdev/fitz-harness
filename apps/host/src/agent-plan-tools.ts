@@ -113,6 +113,7 @@ export function createAgentRunPlanPolicy(store: SqliteStore, runId: string): PiR
   let required = Boolean(store.getAgentRunPlan(runId));
   return {
     initialInstruction: planPromptInstruction(),
+    snapshot: () => store.getAgentRunPlan(runId),
     required: () => required || Boolean(store.getAgentRunPlan(runId)),
     admissionReason: (toolCall) => {
       if (!store.getAgentRunPlan(runId) && toolCall.toolName !== AGENT_PLAN_TOOL) required = true;

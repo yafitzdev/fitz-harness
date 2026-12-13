@@ -1,7 +1,8 @@
 import { app, BrowserWindow, clipboard, dialog, ipcMain, safeStorage, shell } from "electron";
 import { execFile } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
-import { createReadStream, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, statSync, writeFileSync } from "node:fs";
+import { artifactUploadSource } from "./artifact-upload-main.js";
 import { basename, dirname, isAbsolute, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
@@ -12,6 +13,7 @@ import { HostSupervisor } from "./host-supervisor.js";
 import { HOST_REQUEST_DEADLINES, HostClient, HostRequestError, hostRequestDeadline } from "./host-client.js";
 import { createModelUnloadOnQuitHandler } from "./model-unload-on-quit.js";
 import { readThemeColor } from "./theme-token.js";
+import { parseNativeThemeColors } from "./theme-contract.js";
 import { InAppBrowserController } from "./in-app-browser-main.js";
 import { BrowserAgentBridge } from "./browser-agent-bridge.js";
 import { parseAgentEventStream } from "./agent-event-stream.js";
@@ -84,24 +86,19 @@ ipcMain.handle("fitz:upload-artifact", async (event, input: unknown) => {
   if (!isRecord(input)) throw new TypeError("Artifact upload must be an object");
   if (!await ensureLocalHost()) throw new Error("The local Fitz service is unavailable");
   if (!await ensureLocalDevice()) throw new Error("The desktop could not initialize its local Fitz service");
-  const sessionId = requireBoundedText(input.sessionId, "Session ID", 200);
-  const path = requireLocalPath(input.path);
-  const name = requireBoundedText(input.name, "Artifact name", 255);
-  const mimeType = requireBoundedText(input.mimeType, "Artifact MIME type", 200);
-  const stat = statSync(path);
-  if (!stat.isFile()) throw new Error("The selected artifact is not a file");
+  const upload = artifactUploadSource(input);
   const controller = new AbortController();
   const cancel = () => controller.abort();
   event.sender.once("destroyed", cancel);
   try {
-    const result = await hostClient.request(`/api/v1/sessions/${encodeURIComponent(sessionId)}/artifacts/content`, {
+    const result = await hostClient.request(`/api/v1/sessions/${encodeURIComponent(upload.sessionId)}/artifacts/content`, {
       method: "POST",
-      rawBody: createReadStream(path) as unknown as BodyInit,
+      rawBody: upload.body,
       headers: {
         "content-type": "application/x-fitz-artifact",
-        "content-length": String(stat.size),
-        "x-fitz-artifact-name": encodeURIComponent(name),
-        "x-fitz-artifact-mime": mimeType,
+        "content-length": String(upload.size),
+        "x-fitz-artifact-name": encodeURIComponent(upload.name),
+        "x-fitz-artifact-mime": upload.mimeType,
       },
       timeoutMs: HOST_REQUEST_DEADLINES.diagnostic,
       signal: controller.signal,
@@ -114,6 +111,7 @@ ipcMain.handle("fitz:upload-artifact", async (event, input: unknown) => {
     }
     throw error;
   } finally {
+    upload.dispose();
     event.sender.removeListener("destroyed", cancel);
   }
 });
@@ -151,6 +149,13 @@ ipcMain.handle("fitz:retry-local-host", () => {
 ipcMain.on("fitz:renderer-ready", (event) => {
   const window = BrowserWindow.fromWebContents(event.sender);
   if (window && !window.isDestroyed()) window.show();
+});
+ipcMain.on("fitz:theme-colors", (event, input: unknown) => {
+  const colors = parseNativeThemeColors(input);
+  const window = BrowserWindow.fromWebContents(event.sender);
+  if (!colors || !window || window.isDestroyed()) return;
+  window.setBackgroundColor(colors.windowBackground);
+  inAppBrowsers.get(window)?.setBackgroundColor(colors.browserBackground);
 });
 ipcMain.handle("fitz:consumer-connections-list", () => loadConsumerConnections().map(publicConsumerConnection));
 ipcMain.handle("fitz:consumer-connection-save", async (_event, input: unknown) => {

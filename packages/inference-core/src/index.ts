@@ -4,6 +4,7 @@ export * from "./async-channel.js";
 export * from "./clock.js";
 export * from "./event-bus.js";
 export * from "./lifecycle-manager.js";
+export * from "./managed-process.js";
 export * from "./owner-fair-queue.js";
 export * from "./port-allocator.js";
 export * from "./route-resolver.js";

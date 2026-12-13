@@ -13,11 +13,11 @@ syncInjectedDepsAfterScripts:
 # Keep vulnerable transitive production ranges on their patched, API-compatible
 # release lines without forcing unrelated framework or agent upgrades.
 overrides:
-  'undici@>=8.0.0 <8.9.0': 8.9.0
+  'undici@>=8.0.0 <8.9.0': 8.10.2
   'fast-uri@>=3.0.0 <3.1.5': 3.1.5
   'fast-uri@>=4.0.0 <4.1.2': 4.1.2
   'js-yaml@>=4.0.0 <4.3.1': 4.3.1
-  # Pi 0.86.0's freshly published Chord package pins esbuild 0.28.2, but its
+  # Pi's Chord package pins esbuild 0.28.2, but its
   # platform package is not yet admitted by the workspace supply-chain gate.
   # 0.28.1 is API-compatible and already trusted in this lockfile.
   '@earendil-works/chord>esbuild': 0.28.1
@@ -36,9 +36,11 @@ allowBuilds:
   tesseract.js: false
 minimumReleaseAgeExclude:
   - officeparser@7.6.2
-  - '@earendil-works/chord@0.86.0'
-  - '@earendil-works/pi-agent-core@0.86.0'
-  - '@earendil-works/pi-ai@0.86.0'
-  - '@earendil-works/pi-coding-agent@0.86.0'
-  - '@earendil-works/pi-telemetry@0.86.0'
-  - '@earendil-works/pi-tui@0.86.0'
+  - '@earendil-works/chord@1.0.0'
+  - '@earendil-works/pi-agent-core@1.0.0'
+  - '@earendil-works/pi-ai@1.0.0'
+  - '@earendil-works/pi-coding-agent@1.0.0'
+  - '@earendil-works/pi-telemetry@1.0.0'
+  - '@earendil-works/pi-tui@1.0.0'
+  - '@earendil-works/pi-codemode@1.0.0'
+  - '@earendil-works/pi-mcp@1.0.0'

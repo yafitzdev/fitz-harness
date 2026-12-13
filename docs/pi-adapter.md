@@ -1,6 +1,7 @@
 # Pi agent
 
-Fitz pins `@earendil-works/pi-coding-agent` 0.83.0 behind the `@fitz/agent-core` runtime contract.
+Fitz pins `@earendil-works/pi-coding-agent` and `@earendil-works/pi-ai` 1.0.0 behind the
+`@fitz/agent-core` runtime contract.
 Desktop agent runs use Pi by default. Set `FITZ_AGENT_RUNTIME=direct` only when a raw completion
 path is needed for diagnostics. Pi receives the selected Fitz route as an OpenAI-compatible model,
 so model lifecycle and routing remain owned by Fitz while Pi owns the coding-agent loop.
@@ -52,10 +53,19 @@ disposed after completion or failure.
 
 Tool discovery stays dormant while a run has 20 or fewer registered tools. Above that threshold,
 the model initially sees only Pi's seven native tools, `web_search`, required planning/delegation
-controls, and the runtime-owned `tool_search`. A `tool_search` call matches local tool metadata and
-activates the best results in the same Pi session for the next model turn; execution still passes
-through the ordinary Fitz policy, approval, and workspace-lease boundaries. Explicit per-run tool
-allowlists bypass discovery and remain exact.
+controls, model-only extension controls, and Pi's official `tool_search`, loaded explicitly through
+`createToolSearchExtension()`. Optional direct tools use `exposure: "deferred"`; Pi ranks their local
+metadata with BM25 and activates matches in the same session for the next model turn. Fitz owns only
+the threshold and initial selection. Execution still passes through the ordinary Fitz policy,
+approval, and workspace-lease boundaries, and mutating definitions are marked sequential before
+discovery can activate them. Explicit per-run tool allowlists bypass discovery and remain exact.
+Extension-authored hidden and model-only restrictions are preserved.
+
+Pi's `SessionManager` is authoritative for each run's provider context. Fitz seeds history through
+it and uses append-only context edits to omit rejected drafts or withhold provisional answer text,
+preserving the raw Pi history for diagnostics. These in-memory records do not replace the host's
+canonical SQLite transcript. Deferred-tool activation is local to the run and is selected afresh
+on the next run. Pi Durable is not part of this adapter.
 
 The current session's history is injected automatically by the context manager. Core agent tools
 are intentionally session-local; earlier conversations remain available through the owner-scoped

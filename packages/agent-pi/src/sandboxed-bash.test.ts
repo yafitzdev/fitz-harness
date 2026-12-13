@@ -38,11 +38,14 @@ describe("createSandboxedBashTool", () => {
     expect((result.content[0] as { text: string }).text).toBe("(no output)");
   });
 
-  it("throws with the output and exit code on a non-zero exit", async () => {
+  it("returns Pi's structured error result on a non-zero exit", async () => {
     const tool = createSandboxedBashTool("C:/workspace", async () => okResult({ exitCode: 1, stdout: "failing output" }));
-    await expect(tool.execute("call-1", { command: "exit 1" })).rejects.toThrow(
-      "failing output\n\nCommand exited with code 1",
-    );
+    const result = await tool.execute("call-1", { command: "exit 1" });
+    expect(result).toMatchObject({
+      isError: true,
+      content: [{ type: "text", text: "failing output\n\nCommand exited with code 1" }],
+      structuredContent: { exit_code: 1, output: "failing output" },
+    });
   });
 
   it("formats an abort as 'Command aborted'", async () => {

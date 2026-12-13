@@ -73,12 +73,12 @@ export function registerMediaRoutes(options: RegisterMediaRoutesOptions): void {
       const modality = parseModality(body.modality);
       principal = principals.get(request);
       clientRequestId = body.clientRequestId === undefined ? undefined : validateClientRequestId(body.clientRequestId);
+      const sessionId = typeof body.sessionId === "string" && body.sessionId ? body.sessionId : undefined;
       const existing = clientRequestId ? store.mediaJobForClientRequest(clientRequestId) : undefined;
       if (existing) {
-        if (!canAccessMediaJob(principal, existing)) return reply.code(409).send({ error: "Request identity is already in use" });
+        if (!canAccessMediaJob(principal, existing) || existing.sessionId !== sessionId || existing.routeId !== routeId || existing.modality !== modality || existing.sourceJobId) return reply.code(409).send({ error: "Request identity is already in use" });
         return reply.code(200).send({ data: existing, idempotentReplay: true });
       }
-      const sessionId = typeof body.sessionId === "string" && body.sessionId ? body.sessionId : undefined;
       const executionIntentId = typeof body.executionIntentId === "string" && body.executionIntentId ? body.executionIntentId : undefined;
       if (sessionId) {
         const session = store.getSession(sessionId);
@@ -99,11 +99,6 @@ export function registerMediaRoutes(options: RegisterMediaRoutesOptions): void {
       security?.audit("media-job.created", principal?.user.id, "media-job", job.id, { routeId, modality, status: job.status });
       return reply.code(202).send({ data: job });
     } catch (error) {
-      const concurrent = clientRequestId ? store.mediaJobForClientRequest(clientRequestId) : undefined;
-      if (concurrent) {
-        if (!canAccessMediaJob(principal, concurrent)) return reply.code(409).send({ error: "Request identity is already in use" });
-        return reply.code(200).send({ data: concurrent, idempotentReplay: true });
-      }
       const statusCode = mediaSubmissionStatus(error);
       if (error instanceof MediaJobAdmissionError) reply.header("retry-after", "2");
       return reply.code(statusCode).send({ error: errorMessage(error), ...(error instanceof MediaJobAdmissionError ? { data: { jobId: error.jobId } } : {}) });
@@ -150,7 +145,7 @@ export function registerMediaRoutes(options: RegisterMediaRoutesOptions): void {
     if (!canAccessMediaJob(principal, source)) return reply.code(403).send({ error: "Media job access denied" });
     try {
       const body = requireRecord(request.body);
-      const edited = await mediaJobs.submitEdit(source, requireString(body.prompt, "prompt"), principal, body.promptProvenance === undefined ? undefined : parsePromptProvenance(body.promptProvenance));
+      const edited = await mediaJobs.submitEdit(source, requireString(body.prompt, "prompt"), principal, body.promptProvenance === undefined ? undefined : parsePromptProvenance(body.promptProvenance), body.clientRequestId === undefined ? undefined : validateClientRequestId(body.clientRequestId));
       security?.audit("media-job.edited", principal?.user.id, "media-job", edited.id, { sourceJobId: source.id, routeId: edited.routeId });
       return reply.code(202).send({ data: edited });
     } catch (error) {
@@ -168,7 +163,7 @@ export function registerMediaRoutes(options: RegisterMediaRoutesOptions): void {
     if (!canAccessMediaJob(principal, source)) return reply.code(403).send({ error: "Media job access denied" });
     try {
       const body = requireRecord(request.body);
-      const animated = await mediaJobs.submitAnimation(source, requireString(body.prompt, "prompt"), principal, body.promptProvenance === undefined ? undefined : parsePromptProvenance(body.promptProvenance));
+      const animated = await mediaJobs.submitAnimation(source, requireString(body.prompt, "prompt"), principal, body.promptProvenance === undefined ? undefined : parsePromptProvenance(body.promptProvenance), body.clientRequestId === undefined ? undefined : validateClientRequestId(body.clientRequestId));
       security?.audit("media-job.animated", principal?.user.id, "media-job", animated.id, { sourceJobId: source.id, routeId: animated.routeId });
       return reply.code(202).send({ data: animated });
     } catch (error) {
@@ -196,7 +191,8 @@ export function registerMediaRoutes(options: RegisterMediaRoutesOptions): void {
     if (!canAccessMediaJob(principal, original)) return reply.code(403).send({ error: "Media job access denied" });
     if (!isTerminalMediaJobStatus(original.status)) return reply.code(409).send({ error: "Only terminal media jobs can be retried" });
     try {
-      const retried = await mediaJobs.retry(original, principal);
+      const body = request.body === undefined ? {} : requireRecord(request.body);
+      const retried = await mediaJobs.retry(original, principal, body.clientRequestId === undefined ? undefined : validateClientRequestId(body.clientRequestId));
       security?.audit("media-job.retried", principal?.user.id, "media-job", retried.id, { originalJobId: original.id, routeId: original.routeId, modality: original.modality });
       return reply.code(202).send({ data: retried });
     } catch (error) {

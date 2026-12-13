@@ -49,6 +49,10 @@ export class MessageActions {
     this.#attachmentsByArticle.set(article, [...attachments]);
   }
 
+  getAttachments(article: HTMLElement): readonly MessageAttachment[] {
+    return this.#attachmentsByArticle.get(article) ?? [];
+  }
+
   setPerformance(content: HTMLElement, usage: RequestUsageRecord): void {
     const time = content.closest("article.message")?.querySelector<HTMLTimeElement>("time.message-time");
     if (!time) return;

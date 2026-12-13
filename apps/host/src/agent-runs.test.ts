@@ -30,6 +30,25 @@ class ControlledRuntime implements AgentRuntime {
 }
 
 describe("AgentRunCoordinator", () => {
+  it("persists progress verdicts and distinguishes limited completion from task success", async () => {
+    const store = SqliteStore.memory(); const now = new Date(0).toISOString();
+    store.createSession({ id: "progress-session", title: "Progress", status: "active", createdAt: now, updatedAt: now });
+    const runtime: AgentRuntime = { id: "progress", run: () => ({ cancel: () => undefined, async *[Symbol.asyncIterator]() {
+      yield { type: "run.progress" as const, update: { step: 50, verdict: "checking" as const, source: "judge" as const, reason: "Checking", evidenceSteps: [] } };
+      yield { type: "run.progress" as const, update: { step: 50, verdict: "wrap_up" as const, source: "judge" as const, reason: "Repeated exploration", evidenceSteps: [49] } };
+      yield { type: "assistant.delta" as const, text: "Findings; some work is unfinished." };
+    } }) };
+    const coordinator = new AgentRunCoordinator(store, {} as InferenceScheduler, runtime);
+    const run = coordinator.start({ model: "default", sessionId: "progress-session", messages: [{ role: "user", content: "overview" }] });
+    store.saveAgentRunPlan({ runId: run.id, revision: 1, status: "active", items: [{ id: "unfinished", task: "Inspect module", dependencies: [], owner: "main", workerEligible: false, required: true, status: "running", attempts: 0 }], createdAt: now, updatedAt: now });
+    await waitFor(() => coordinator.get(run.id)?.status === "completed");
+    expect(coordinator.eventsAfter(run.id, 0).at(-1)).toMatchObject({ type: "run.completed", data: { stopReason: "progress_check", progress: { step: 50 } } });
+    const notices = store.transcriptAfter("progress-session", 0).filter((entry) => entry.kind === "run-notice");
+    expect(notices).toHaveLength(1);
+    expect(notices[0]?.content).toMatchObject({ type: "progress", verdict: "wrap_up", evidenceSteps: [49] });
+    expect(store.getAgentRunPlan(run.id)).toMatchObject({ status: "active", items: [{ status: "running" }] });
+    store.close();
+  });
   it("persists one startup card per run through first token and completion", async () => {
     const store = SqliteStore.memory(); const now = new Date(0).toISOString();
     store.createSession({ id: "startup-session", title: "Startup", status: "active", createdAt: now, updatedAt: now });

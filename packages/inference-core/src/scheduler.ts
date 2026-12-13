@@ -65,6 +65,8 @@ export interface InferenceQueueItem {
 }
 
 export interface InferenceSchedulerOptions {
+  /** Consult the host's current intents before scheduling Default recovery. */
+  onLocalRecoveryNeeded?: () => void | Promise<void>;
   /** Maximum local requests admitted concurrently. LifecycleManager still
    * enforces each active recipe's maxConcurrentGenerations and exclusive
    * recipe switching. */
@@ -115,6 +117,8 @@ export class InferenceScheduler {
   readonly #streamBufferBytes: number;
   readonly #recordUsage: InferenceSchedulerOptions["recordUsage"];
   readonly #recordEvidence: InferenceSchedulerOptions["recordEvidence"];
+  readonly #onLocalRecoveryNeeded: InferenceSchedulerOptions["onLocalRecoveryNeeded"];
+  #pendingPinnedRestore = false;
   readonly #evidenceDeltas: EvidenceDeltaBuffer;
   #quiescing = false;
   #quiesceTask: Promise<void> | undefined;
@@ -131,11 +135,12 @@ export class InferenceScheduler {
     this.#streamBufferBytes = options.streamBufferBytes ?? 1024 * 1024;
     this.#recordUsage = options.recordUsage;
     this.#recordEvidence = options.recordEvidence;
+    this.#onLocalRecoveryNeeded = options.onLocalRecoveryNeeded;
     this.#evidenceDeltas = new EvidenceDeltaBuffer(options.recordEvidenceDeltas, {
       ...(options.evidenceDeltaBatchSize !== undefined ? { batchSize: options.evidenceDeltaBatchSize } : {}),
       ...(options.evidenceDeltaFlushIntervalMs !== undefined ? { flushIntervalMs: options.evidenceDeltaFlushIntervalMs } : {}),
     });
-    this.#gpuLane = this.#createLane(options.gpuConcurrency ?? 1, options.gpuQueueCapacity ?? 256);
+    this.#gpuLane = this.#createLane(options.gpuConcurrency ?? 1, options.gpuQueueCapacity ?? 256, true);
     this.#cloudLane = this.#createLane(options.cloudConcurrency ?? 4, options.cloudQueueCapacity ?? 64);
   }
 
@@ -219,7 +224,7 @@ export class InferenceScheduler {
     }
     const id = randomUUID();
     const result = deferred<InstanceSnapshot | LifecycleReservation>();
-    const job: QueueJob = { kind: "warm", id, routeId, recipeId: recipe.id, lane: "gpu", enqueuedAt: new Date().toISOString(), context: withDefaultPriority(context, "foreground"), result, controller: new AbortController() };
+    const job: QueueJob = { kind: "warm", id, routeId, recipeId: recipe.id, lane: "gpu", enqueuedAt: new Date().toISOString(), context: withDefaultPriority(context, "background"), result, controller: new AbortController() };
     this.#attachAbort(job, externalSignal);
     this.#submit(job);
     return { requestId: id, result: result.promise.then((value) => value as InstanceSnapshot), cancel: () => this.#gpuLane.cancel(job) };
@@ -236,7 +241,7 @@ export class InferenceScheduler {
       id,
       routeId,
       recipeId,
-      ...(options.ttlMs !== undefined ? { reservationTtlMs: options.ttlMs } : {}),
+      reservationTtlMs: options.ttlMs ?? this.lifecycle.residencyPolicy.intents.defaultTtlMs,
       lane: "gpu",
       enqueuedAt: new Date().toISOString(),
       context: withDefaultPriority(options.context, "committed"),
@@ -342,7 +347,7 @@ export class InferenceScheduler {
     return Object.assign(output, { requestId: id, cancel: () => this.#lane(lane).cancel(job) });
   }
 
-  #createLane(concurrency: number, maxQueued: number): BoundedWorkLane<QueueJob> {
+  #createLane(concurrency: number, maxQueued: number, local = false): BoundedWorkLane<QueueJob> {
     return new BoundedWorkLane({
       concurrency,
       maxQueued,
@@ -360,7 +365,25 @@ export class InferenceScheduler {
       onStateChange: (job, status, position, depth) => this.#publishQueue(job, status, position, depth),
       ownerOf: (job) => job.context.ownerUserId ?? "local",
       priorityOf: (job) => queuePriority(job.context.priority),
+      ...(local ? { canStart: (job: QueueJob, active: readonly QueueJob[]) => this.#canStartLocal(job, active) } : {}),
     });
+  }
+
+  #recipeId(job: QueueJob): string {
+    return job.recipeId ?? this.routes.resolve(job.routeId).recipe.id;
+  }
+
+  #canStartLocal(job: QueueJob, active: readonly QueueJob[]): boolean {
+    if (!active.length) return true;
+    // Only inference on the SAME model may share the local lane. Ownership
+    // changes and reservation publication always execute exclusively.
+    if (job.kind !== "chat" || active.some((item) => item.kind !== "chat")) return false;
+    try {
+      const recipeId = this.#recipeId(job);
+      const recipe = this.routes.resolveRecipe(recipeId);
+      return active.length < recipe.capabilities.maxConcurrentGenerations
+        && active.every((item) => this.#recipeId(item) === recipeId);
+    } catch { return false; }
   }
 
   #submit(job: QueueJob): boolean {
@@ -372,6 +395,17 @@ export class InferenceScheduler {
     if (this.#quiescing) {
       job.detachExternalAbort?.();
       throw new InferenceAdmissionError(job.lane, "scheduler_closed");
+    }
+    if (job.lane === "gpu" && job.context.priority !== "background") {
+      // A real request supersedes speculative loads of a different model,
+      // including an in-flight warmup. Cancellation still drains through the
+      // lifecycle cleanup barrier before the new item can be admitted.
+      const lane = this.#gpuLane.snapshot();
+      for (const candidate of [...lane.queued, ...lane.active]) {
+        if (candidate.kind !== "warm" || candidate.context.priority !== "background") continue;
+        try { if (this.#recipeId(candidate) !== this.#recipeId(job)) this.#gpuLane.cancel(candidate); }
+        catch { this.#gpuLane.cancel(candidate); }
+      }
     }
     const result = this.#lane(job.lane).enqueue(job);
     if (result === "accepted") return true;
@@ -448,14 +482,7 @@ export class InferenceScheduler {
         if (job.unloadAfterCompletion && job.lane === "gpu") {
           await this.lifecycle.stop(`recipe-test:${chatRecipe.id}`, "graceful");
           if (!this.#quiescing) {
-            try { await this.lifecycle.restorePinned(); }
-            catch {
-              // The tested recipe already completed and was unloaded. A
-              // best-effort re-warm of the unrelated pinned Default must not
-              // turn that successful test into a false negative. Lifecycle
-              // state/events retain the restore failure for diagnostics, and
-              // the next Default request can retry the load normally.
-            }
+            this.#pendingPinnedRestore = true;
           }
         }
       } else if (job.kind === "media") {
@@ -467,11 +494,13 @@ export class InferenceScheduler {
         // media event stream; clients must never borrow another load's health.
         let startupKey = "";
         let observedMediaLoad = false;
+        const previousLoadId = this.lifecycle.snapshot().id;
         const publishMediaStartup = () => {
           if (job.lane !== "gpu") return;
           const snapshot = this.lifecycle.snapshot();
           if (snapshot.startupRecipeId !== recipe.id || !["PREPARING", "LOADING", "READY", "BUSY", "FAILED"].includes(snapshot.state)) return;
           if (["PREPARING", "LOADING"].includes(snapshot.state)) observedMediaLoad = true;
+          if (snapshot.state === "FAILED" && snapshot.id !== previousLoadId) observedMediaLoad = true;
           if (!observedMediaLoad) return;
           const steps = snapshot.startupSteps ?? [];
           const key = JSON.stringify(steps);
@@ -480,6 +509,7 @@ export class InferenceScheduler {
           void job.output.push({ type: "startup", steps }, job.controller.signal).catch(() => undefined);
         };
         startupTimer = setInterval(publishMediaStartup, 200);
+        reportStartup = publishMediaStartup;
         let generationError: unknown;
         let generationCompleted = false;
         try {
@@ -504,13 +534,24 @@ export class InferenceScheduler {
                 this.cancelBackgroundWarmups();
               }
               const action = mediaGenerationResidencyAction(this.lifecycle.residencyPolicy, outcome, true, pressure);
-              if (action.type === "retain") await this.lifecycle.retainAfterGeneration(recipe, action.durationMs);
-              else if (action.type === "restore-pinned") await this.lifecycle.restorePinned();
+              if (action.type === "retain") {
+                this.#pendingPinnedRestore = false;
+                await this.lifecycle.retainAfterGeneration(recipe, action.durationMs);
+              } else if (action.type === "restore-pinned") {
+                this.lifecycle.releaseMediaResidency(recipe);
+                this.#pendingPinnedRestore = true;
+              }
             } catch (error) { if (!generationError) throw error; }
           }
         }
       } else if (job.kind === "warm") {
         const recipe = this.routes.resolveRecipe(job.recipeId);
+        if (job.controller.signal.aborted) throw abortError();
+        if (job.context.priority === "background" && this.lifecycle.hasReservationForOtherRecipe(recipe.id)) {
+          // A speculative reservation is no more authoritative than a normal
+          // warmup. It must not displace a committed model hold.
+          throw abortError();
+        }
         if (job.reservationTtlMs !== undefined) {
           job.result.resolve(await this.lifecycle.reserve(recipe, job.controller.signal, { ttlMs: job.reservationTtlMs }));
         } else if (this.lifecycle.hasReservationForOtherRecipe(recipe.id)) {
@@ -653,6 +694,20 @@ export class InferenceScheduler {
 
   #publishQueue(job: QueueJob, status: WorkLaneStatus, position: number, depth: number): void {
     this.events.queueUpdated({ requestId: job.id, routeId: job.routeId, kind: job.kind, lane: job.lane, position, depth, status, ...visibleContext(job.context) });
+    if (job.lane === "gpu" && ["completed", "failed", "cancelled"].includes(status)) {
+      // Run after the lane releases the finished item and admits queued work.
+      // Failure delivery must never wait for another model to reload.
+      queueMicrotask(() => {
+        if (!this.#pendingPinnedRestore || this.#quiescing || this.#gpuLane.depth > 0) return;
+        this.#pendingPinnedRestore = false;
+        if (this.#onLocalRecoveryNeeded) {
+          void Promise.resolve().then(this.#onLocalRecoveryNeeded).catch(() => undefined);
+        } else {
+          try { void this.enqueuePinnedRestore()?.result.catch(() => undefined); }
+          catch { /* Closed admission: the next explicit request can recover. */ }
+        }
+      });
+    }
   }
 }
 

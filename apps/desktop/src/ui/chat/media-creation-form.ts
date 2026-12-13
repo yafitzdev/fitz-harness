@@ -85,6 +85,7 @@ export class MediaCreationForm {
   #selection: MediaPromptProvenance["selection"] = "original";
   #sourcePrompt = "";
   #suppressProposalInput = false;
+  readonly #submitting = new WeakSet<HTMLFormElement>();
 
   constructor(options: MediaCreationFormOptions) { this.#options = options; }
 
@@ -207,7 +208,9 @@ export class MediaCreationForm {
     this.#scheduleProposal(promptControl.value.trim(), proposalPanel);
   }
 
-  dismiss(): void {
+  dismiss(cancel = true): void {
+    const form = this.#card?.querySelector<HTMLFormElement>("form");
+    if (cancel && (!form || !this.#submitting.has(form))) this.#onCancel?.();
     this.#proposalSequence++;
     this.#proposalAbort?.abort();
     this.#proposalAbort = undefined;
@@ -224,6 +227,8 @@ export class MediaCreationForm {
   }
 
   async #create(form: HTMLFormElement): Promise<void> {
+    if (this.#submitting.has(form) || !this.#card?.contains(form)) return;
+    const card = this.#card;
     const onCreate = this.#onCreate;
     if (!onCreate) return;
     const params = this.#readParams(form);
@@ -254,18 +259,23 @@ export class MediaCreationForm {
       control?.reportValidity();
       return;
     }
-    const buttons = [...form.querySelectorAll<HTMLButtonElement>("button")];
-    for (const button of buttons) button.disabled = true;
+    this.#submitting.add(form);
+    this.#proposalSequence++;
+    this.#proposalAbort?.abort();
+    if (this.#proposalTimer !== undefined) clearTimeout(this.#proposalTimer);
+    const controls = [...form.querySelectorAll<HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement | HTMLButtonElement>("input, textarea, select, button")];
+    for (const control of controls) control.disabled = true;
     try {
       await onCreate(params);
-      this.dismiss();
+      if (this.#card === card) this.dismiss(false);
     } catch {
-      for (const button of buttons) button.disabled = false;
+      for (const control of controls) control.disabled = false;
+    } finally {
+      this.#submitting.delete(form);
     }
   }
 
   #cancel(): void {
-    this.#onCancel?.();
     this.dismiss();
   }
 

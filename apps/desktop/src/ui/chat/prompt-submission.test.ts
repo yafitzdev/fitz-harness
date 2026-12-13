@@ -13,7 +13,7 @@ function setup(overrides: Partial<PromptSubmissionOptions> = {}) {
     persistUserMessage: vi.fn(async () => "saved-message-1"), appendSteer: vi.fn(() => row),
     pushHistory: vi.fn(), addTokenEstimate: vi.fn(), refreshContext: vi.fn(), refreshControls: vi.fn(), runId: () => "run-1",
     startRun: vi.fn(async (_request, onAccepted) => { onAccepted(); }), submitMedia: vi.fn(async () => ({ id: "job-1" })), onMediaJobSubmitted: vi.fn(),
-    showMediaCreation: vi.fn(),
+    showMediaCreation: vi.fn(), messageAttachments: () => [],
     steerRun: vi.fn(async () => undefined), showError: vi.fn(), errorMessage: (error) => String(error),
     ...overrides,
   };
@@ -28,6 +28,48 @@ function mediaCreationRequest(options: PromptSubmissionOptions) {
 beforeEach(() => document.body.replaceChildren());
 
 describe("PromptSubmissionController", () => {
+  it.each([
+    ["image", ["image", "image"], "edit"],
+    ["video", ["image"], "animate"],
+    ["video", ["image", "video", "audio"], "reference"],
+    ["audio", [], undefined],
+  ] as const)("resends an edited /%s turn with its durable references through media admission", async (modality, kinds, operation) => {
+    const attachments = kinds.map((kind, index) => ({ id: `saved-${index}`, name: `ref-${index}`, kind, mimeType: `${kind}/test` }));
+    const { controller, options, row } = setup({
+      messageAttachments: () => attachments,
+      peekAttachments: () => [{ kind: "image", name: "next.png", mimeType: "image/png", dataUrl: "data:image/png;base64,AAAA" }],
+      activeIntentId: () => "unrelated-composer-intent",
+    });
+    await controller.submit(`  /${modality.toUpperCase()} change the scene`, row, "saved-turn");
+    const request = mediaCreationRequest(options);
+    expect(request).toMatchObject({ modality, prompt: "change the scene", refs: attachments.map((attachment) => ({ artifactId: attachment.id, modality: attachment.kind })) });
+    expect(request.operation).toBe(operation);
+    await request.submit({ prompt: "change the scene" });
+    expect(options.submitMedia).toHaveBeenCalledWith(expect.objectContaining({ routeId: modality, modality, prompt: "change the scene" }));
+    expect((options.submitMedia as ReturnType<typeof vi.fn>).mock.calls[0]![0].executionIntentId).toBeUndefined();
+    expect(options.startRun).not.toHaveBeenCalled();
+    expect(options.uploadAttachment).not.toHaveBeenCalled();
+    expect(options.consumeAttachments).not.toHaveBeenCalled();
+    expect(options.clearDraft).not.toHaveBeenCalled();
+    expect(options.persistUserMessage).not.toHaveBeenCalled();
+  });
+
+  it("recognizes a raw media command without requiring a composer tag", async () => {
+    const { controller, options } = setup();
+    await controller.submit("/image a quiet forest");
+    expect(mediaCreationRequest(options)).toMatchObject({ modality: "image", prompt: "a quiet forest" });
+    expect(options.startRun).not.toHaveBeenCalled();
+  });
+
+  it("keeps cancelled media cards from submitting later", async () => {
+    const { controller, options } = setup();
+    await controller.submit("/video waves");
+    const request = mediaCreationRequest(options);
+    request.onCancel();
+    await expect(request.submit({ prompt: "waves" })).rejects.toMatchObject({ name: "AbortError" });
+    expect(options.submitMedia).not.toHaveBeenCalled();
+  });
+
   it("starts preparation immediately after the visible message and before persistence", async () => {
     const order: string[] = [];
     const stage = vi.fn();
@@ -216,20 +258,22 @@ describe("PromptSubmissionController", () => {
     const row = document.createElement("article");
     row.className = "message user";
     document.body.append(row);
-    let releaseIntent!: () => void;
-    const waiting = new Promise<void>((resolve) => { releaseIntent = resolve; });
+    let finishRun!: () => void;
+    const waiting = new Promise<void>((resolve) => { finishRun = resolve; });
     const { controller, options } = setup({
       activeIntentId: () => "intent-edit",
-      waitForIntent: vi.fn(() => waiting),
+      waitForIntent: vi.fn(),
+      startRun: vi.fn(() => waiting),
     });
 
     const pending = controller.submit("revised prompt", row, "message-edited");
-    await vi.waitFor(() => expect(options.waitForIntent).toHaveBeenCalled());
+    await vi.waitFor(() => expect(options.startRun).toHaveBeenCalled());
     expect(options.clearDraft).not.toHaveBeenCalled();
     expect(options.appendUser).not.toHaveBeenCalled();
-    expect(options.startRun).not.toHaveBeenCalled();
+    expect(options.waitForIntent).not.toHaveBeenCalled();
+    expect((options.startRun as ReturnType<typeof vi.fn>).mock.calls[0]![0].executionIntentId).toBeUndefined();
 
-    releaseIntent();
+    finishRun();
     await pending;
     expect(row.dataset.submissionState).toBeUndefined();
   });
@@ -644,14 +688,31 @@ describe("PromptSubmissionController", () => {
     await controller.submit();
     const request = mediaCreationRequest(options);
     expect(options.uploadAttachment).toHaveBeenCalledWith("session-1", attachment);
-    expect(options.consumeAttachments).toHaveBeenCalledWith([attachment]);
+    expect(options.consumeAttachments).not.toHaveBeenCalled();
     expect(options.persistUserMessage).toHaveBeenCalledWith("session-1", "/image make it match", expect.any(String), ["artifact-1"]);
     expect(request.refs).toEqual([{ artifactId: "artifact-1", modality: "image" }]);
     expect(request.referenceNames).toEqual(["ref.png"]);
 
     await request.submit({ prompt: "make it match" });
     expect(options.submitMedia).toHaveBeenCalledWith(expect.objectContaining({ operation: "edit", refs: [{ artifactId: "artifact-1", modality: "image" }] }));
+    expect(options.consumeAttachments).toHaveBeenCalledWith([attachment]);
     expect(options.startRun).not.toHaveBeenCalled();
+  });
+
+  it("keeps an edit source staged when media admission fails", async () => {
+    const attachment = { kind: "image" as const, dataUrl: "data:image/png;base64,AAAA", mimeType: "image/png", name: "ref.png" };
+    const { controller, options } = setup({
+      peekAttachments: () => [attachment],
+      draft: () => ({ content: "make it blue", mediaCommand: "image" }),
+      submitMedia: vi.fn(async () => { throw new Error("engine unavailable"); }),
+    });
+
+    await controller.submit();
+    const request = mediaCreationRequest(options);
+    await expect(request.submit({ prompt: "make it blue" })).rejects.toThrow("engine unavailable");
+
+    expect(options.consumeAttachments).not.toHaveBeenCalled();
+    expect(options.showError).toHaveBeenCalledWith("Error: engine unavailable");
   });
 
   it("submits an attached image to /video as an animation", async () => {
@@ -717,6 +778,8 @@ describe("PromptSubmissionController", () => {
 
     expect(options.uploadAttachment).toHaveBeenCalledOnce();
     expect(options.uploadAttachment).toHaveBeenCalledWith("session-1", image);
+    expect(options.consumeAttachments).not.toHaveBeenCalled();
+    await mediaCreationRequest(options).submit({ prompt: "animate this" });
     expect(options.consumeAttachments).toHaveBeenCalledWith([image]);
   });
 

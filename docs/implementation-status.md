@@ -32,11 +32,11 @@
 - Versioned native Pi coding-agent runs with durable run state, sequenced text/tool events, project-rooted coding tools, and background execution
   across client disconnects, cancellation, owner isolation, JSON event replay, resumable SSE via
   `after` or `Last-Event-ID`, and interrupted-run recovery after host restart.
-- Fitz-owned agent runtime boundary and an opt-in Pi SDK 0.83.0 adapter using in-memory Pi sessions,
+- Fitz-owned agent runtime boundary and the default Pi SDK 1.0.0 adapter using in-memory Pi sessions,
   restricted tool allowlists, event translation, cancellation, and native-run integration.
-- Threshold-activated Pi tool discovery: registries above 20 tools expose a small pinned core plus
-  `tool_search`, which activates matched hidden tools inside the existing session without adding a
-  separate execution layer or bypassing tool policy.
+- Threshold-activated official Pi tool discovery: registries above 20 tools expose a small pinned
+  core plus `tool_search`, which uses Pi's deferred exposure and BM25 search to activate optional
+  tools inside the existing session without bypassing tool policy or workspace mutation leases.
 - Fitz-core web access: pinned `pi-web-access` ships in `@fitz/agent-pi`, is always loaded outside the
   user extension registry, and cannot be installed, disabled, updated, or removed as a plugin.
   The Plugins Built-in inventory shows the web suite and `tool_search` while suppressing the internal

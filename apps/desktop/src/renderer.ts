@@ -1,4 +1,7 @@
-import { appendMarkdown, configureChatContentRuntime, setMarkdown } from "./markdown.js";
+import { appendMarkdown, configureChatContentRuntime, refreshDiagramThemes, setMarkdown } from "./markdown.js";
+import { bindThemeSurfaces } from "./ui/theme/runtime.js";
+import { bindDesignSelector } from "./ui/theme/design-selector.js";
+import { refreshPreviewThemes } from "./ui/inspector/resource-inspector.js";
 import { estimateTokens } from "./context-estimate.js";
 import { MessageActions, type EditMessageSubmission } from "./ui/chat/message-actions.js";
 import { AssistantPerformance } from "./ui/chat/assistant-performance.js";
@@ -7,6 +10,7 @@ import { AgentRunController } from "./ui/chat/agent-run-controller.js";
 import { AgentPlanPanel } from "./ui/chat/agent-plan-panel.js";
 import { RunRecoveryView } from "./ui/chat/run-recovery-view.js";
 import { MediaJobFeed } from "./ui/chat/media-job-feed.js";
+import { MediaActionClient } from "./ui/chat/media-action-client.js";
 import { MediaJobTracker, type MediaJobSummary } from "./ui/chat/media-job-tracker.js";
 import { Composer, type ComposerSubmission, type PastedAttachment } from "./ui/chat/composer.js";
 import { ConversationLanding } from "./ui/chat/conversation-landing.js";
@@ -59,6 +63,13 @@ type Json = Record<string, any>;
 type ApiData<T> = { data: T };
 
 suppressNativeTooltips();
+const unbindDesignSelector = bindDesignSelector(element("design-selector") as HTMLSelectElement, element("design-status"));
+const unbindThemeSurfaces = bindThemeSurfaces(colors => window.fitz.setNativeThemeColors?.(colors), () => {
+  refreshPreviewThemes();
+  refreshDiagramThemes();
+});
+window.addEventListener("pagehide", unbindThemeSurfaces, { once: true });
+window.addEventListener("pagehide", unbindDesignSelector, { once: true });
 
 let queueRefreshTimer: ReturnType<typeof setTimeout> | undefined;
 let sidebarActivity: SidebarActivityController | undefined;
@@ -185,7 +196,7 @@ const inspectorPanel = new InspectorPanel({
 inAppBrowser = new InAppBrowser({ mount: inspectorPanel.browserMount, bridge: window.fitz, showStatus });
 closeBrowserPreview = () => inAppBrowser.close();
 syncBrowserPreview = () => inAppBrowser.syncBounds();
-const composer = new Composer({
+const composer: Composer = new Composer({
   mount: workspace,
   overlayHost,
   getProjectRoot: () => String(projects?.activeProject()?.rootPath ?? "") || undefined,
@@ -259,7 +270,7 @@ const composer = new Composer({
   ],
 });
 const agentPlanPanel = new AgentPlanPanel(composer.root);
-const conversationContext = new ConversationContextController({
+const conversationContext: ConversationContextController = new ConversationContextController({
   draft: () => composer.value,
   estimateTokens,
   configuredLimit: () => {
@@ -287,7 +298,7 @@ const conversationContext = new ConversationContextController({
 conversationLayout = new ConversationLayout({ workspace, messages, composer: composer.root, scrollButton: composer.scrollButton, inspectorWidth: () => inspectorPanel.width() });
 adaptiveWorkspace = new AdaptiveWorkspace({ shell, workspace, onLayoutChange: () => conversationLayout?.sync() });
 new CustomSelectController(overlayHost, selectPopover, closePopovers);
-const projectSidebar = new ProjectSidebarController({
+const projectSidebar: ProjectSidebarController = new ProjectSidebarController({
   mount: element("projects"),
   pinnedMount: element("pinned"),
   pinnedSection: element("pinned-section"),
@@ -315,7 +326,7 @@ const projectSidebar = new ProjectSidebarController({
   copyValue: (value, message) => void copyValue(value, message),
   continueSession: (session, projectId) => void projects.continueInNewChat(session, projectId),
 });
-const projects = new ProjectsController({
+const projects: ProjectsController = new ProjectsController({
   api,
   bridge: { openPath: (path) => window.fitz.openPath(path) },
   sidebar: {
@@ -387,7 +398,7 @@ sidebarActivity = new SidebarActivityController({
   api,
   onChange: () => renderTree(),
 });
-const artifactController = new ArtifactController({
+const artifactController: ArtifactController = new ArtifactController({
   list: element("artifacts"),
   fileInput: element("artifact-file") as HTMLInputElement,
   pickButton: element("add-artifact") as HTMLButtonElement,
@@ -408,21 +419,33 @@ configureChatContentRuntime({
   openReference: (reference) => window.dispatchEvent(new CustomEvent("fitz:open-resource", { detail: { reference } })),
   openArtifact: (artifactId) => { void openChatArtifact(artifactId); },
   resolveMedia: (reference, kind) => resolveChatMedia(reference, kind),
+  canEditDiagram: () => !agentRuns.active && !promptSubmission.admitting,
+  onDiagramEditBlocked: () => showStatus("Wait for the current response before editing a diagram.", "error"),
+  onDiagramEditError: error => showStatus(errorMessage(error), "error"),
+  saveDiagram: async ({ target, blockId, from, to }) => {
+    const article = target.closest<HTMLElement>("article.message");
+    const sessionId = projects.currentSessionId;
+    if (!sessionId || !article) throw new Error("Open the saved chat before editing this diagram.");
+    const runId = article.dataset.streamRun ?? article.dataset.runId ?? target.dataset.streamRun;
+    const messageId = article.dataset.transcriptId;
+    const response = await api(`/api/v1/sessions/${encodeURIComponent(sessionId)}/diagrams`, "PATCH", { messageId, runId, blockId, from, to });
+    article.dataset.transcriptId = response.data.id;
+    return { text: String(response.data.content.text), document: response.data.content.document };
+  },
 });
+const mediaActions = new MediaActionClient(api);
 const mediaJobFeed = new MediaJobFeed({
   messages,
   finishWork: (completedAt) => activityTimeline.finishWork(completedAt),
   appendAssistant: (text, createdAt) => conversationMessages.appendDetached("assistant", text, createdAt),
   openArtifact: (artifact) => inspectorPanel.previewArtifact(artifact),
   downloadArtifact: async (artifact) => window.fitz.saveArtifact({ artifactId: String(artifact.id ?? ""), name: String(artifact.name ?? "media") }),
-  retry: async (job) => (await api(`/api/v1/media/jobs/${encodeURIComponent(job.id)}/retry`, "POST")).data as MediaJobSummary,
+  retry: (job) => mediaActions.submit(`/api/v1/media/jobs/${encodeURIComponent(job.id)}/retry`),
   editImage: async (job, prompt, promptProvenance) => {
-    const response = await api(`/api/v1/media/jobs/${encodeURIComponent(job.id)}/edits`, "POST", { prompt, ...(promptProvenance ? { promptProvenance } : {}) });
-    return response.data as MediaJobSummary;
+    return mediaActions.submit(`/api/v1/media/jobs/${encodeURIComponent(job.id)}/edits`, { prompt, ...(promptProvenance ? { promptProvenance } : {}) });
   },
   animateImage: async (job, prompt, promptProvenance) => {
-    const response = await api(`/api/v1/media/jobs/${encodeURIComponent(job.id)}/animations`, "POST", { prompt, ...(promptProvenance ? { promptProvenance } : {}) });
-    return response.data as MediaJobSummary;
+    return mediaActions.submit(`/api/v1/media/jobs/${encodeURIComponent(job.id)}/animations`, { prompt, ...(promptProvenance ? { promptProvenance } : {}) });
   },
   requestProposal: async ({ modality, operation, prompt, refs }, signal) => {
     if (signal?.aborted) return undefined;
@@ -439,14 +462,19 @@ const mediaJobs = new MediaJobTracker({
   api,
   onActiveChange: refreshComposerState,
   onProgress: (job) => mediaJobFeed.render(job),
+  onConnectionChange: (jobId, message) => mediaJobFeed.connectionChanged(jobId, message),
   onTerminal: async (job, failure) => {
     if (job.sessionId && job.sessionId !== projects.currentSessionId) return;
     const sessionId = projects.currentSessionId;
     const artifactsForSession = job.status === "completed" ? await artifactController.load() : [];
     if (sessionId !== projects.currentSessionId) return;
     const artifact = job.artifactId ? artifactsForSession.find((item) => item.id === job.artifactId) : undefined;
+    if (job.status === "completed" && !artifact) throw new Error("The generated artifact is not available yet");
     mediaJobFeed.render(job, failure, artifact);
-    if (artifact) await inspectorPanel.previewArtifact(artifact);
+    if (artifact) {
+      try { await inspectorPanel.previewArtifact(artifact); }
+      catch (error) { showStatus(`Media saved, but the preview could not open: ${errorMessage(error)}`, "error"); }
+    }
   },
 });
 // Pre-submission media creation UI embedded in the chat: /image, /video, and
@@ -503,7 +531,7 @@ const runRecovery = new RunRecoveryView({
   messages,
   resume: (runId, confirmUnsafe, onAccepted) => agentRuns.resume(runId, confirmUnsafe, onAccepted),
 });
-const promptSubmission = new PromptSubmissionController({
+const promptSubmission: PromptSubmissionController = new PromptSubmissionController({
   draft: () => composer.submission,
   peekAttachments: () => composer.peekPastedAttachments(),
   browserContext: () => inAppBrowser.agentContext(),
@@ -523,6 +551,7 @@ const promptSubmission = new PromptSubmissionController({
   setDraft: (value) => composer.setDraft(value),
   resetWarmup: () => agentRuns.resetWarmup(),
   activeIntentId: () => executionIntents.activeId,
+  detachIntent: (intentId) => executionIntents.detach(intentId),
   waitForIntent: (intentId) => executionIntents.waitForDeclaration(intentId),
   retireIntent: (intentId) => executionIntents.retire(intentId),
   releaseIntent: (intentId) => executionIntents.release(intentId),
@@ -534,6 +563,7 @@ const promptSubmission = new PromptSubmissionController({
     const article = message.closest<HTMLElement>("article.message.user") ?? message;
     conversationMessages.replaceUserAttachments(article, attachments);
   },
+  messageAttachments: (message) => messageActions.getAttachments(message.closest<HTMLElement>("article.message.user") ?? message),
   persistUserMessage: async (sessionId, content, clientMessageId, attachmentIds, includeRecentImageResult, runRequest) => {
     const response = await api(`/api/v1/sessions/${sessionId}/messages`, "POST", { text: content, clientMessageId, ...(attachmentIds?.length ? { attachmentIds } : {}), ...(includeRecentImageResult ? { includeRecentImageResult: true } : {}), ...(runRequest ? { runRequest } : {}) });
     const messageId = response.data?.id;
@@ -689,7 +719,7 @@ const modelsPageController = new ModelsPageController({
   showStatus,
   errorMessage,
 });
-const messageActions = new MessageActions({
+const messageActions: MessageActions = new MessageActions({
   canEdit: () => !agentRuns.active && !promptSubmission.admitting,
   onEditBlocked: () => showStatus("Wait for the current response before editing a message.", "error"),
   copyText: (text) => window.fitz.copyText(text),
@@ -815,7 +845,7 @@ element("refresh-administration").addEventListener("click", () => {
   else if (activeHostingTab === "hosting-usage-tab") void usagePageController.load();
   else void Promise.all([administrationPageController.loadAdvanced(), hostingPageController.load()]);
 });
-const conversationSessions = new ConversationSessionController({
+const conversationSessions: ConversationSessionController = new ConversationSessionController({
   api,
   projects: {
     get currentSessionId() { return projects.currentSessionId; },
@@ -1300,6 +1330,7 @@ async function editUserMessage(submission: EditMessageSubmission, article: HTMLE
     const retainedContextTokens = Number(response.data.estimatedContextTokens);
     if (!Number.isFinite(retainedContextTokens) || retainedContextTokens < 0) throw new Error("The edited context estimate is unavailable");
     replacementCommitted = true;
+    mediaCreationForm.dismiss();
     article.dataset.transcriptId = response.data.messageId;
     article.dataset.transcriptSequence = String(editSequence);
     conversationMessages.replaceUserAttachments(article, response.data.attachments);

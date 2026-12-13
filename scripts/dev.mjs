@@ -12,7 +12,7 @@ import {
 } from "./dev-session.mjs";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
-const mode = process.argv.includes("--fake") ? "fake" : "ninfer";
+const mode = process.argv.includes("--fake") ? "fake" : "local";
 const web = process.argv.includes("--web");
 const desktop = process.argv.includes("--desktop");
 if (web && desktop) throw new Error("Choose either --web or --desktop");

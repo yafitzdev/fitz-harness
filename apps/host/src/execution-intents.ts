@@ -212,7 +212,7 @@ export class ExecutionIntentManager {
       try {
         return this.#scheduler.enqueuePinnedRestore(undefined, {
           label: "Restore Default after media residency",
-          priority: "foreground",
+          priority: "background",
         });
       } catch {
         return undefined;
