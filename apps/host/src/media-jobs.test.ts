@@ -5,7 +5,6 @@ import type { MediaModality, Recipe, Route } from "@fitz/protocol";
 import { RouteResolver } from "@fitz/inference-core";
 import { ArtifactRepository, MemoryBlobStore, SqliteStore } from "@fitz/storage";
 import { createHost, ensureMediaRoutes, type HostRuntime } from "./create-app.js";
-import { reconcileNInferConfiguration } from "./ninfer-reconcile.js";
 
 describe("Fitz host media jobs", () => {
   it("does not enqueue an admission that was reading references when shutdown began", async () => {
@@ -718,30 +717,6 @@ describe("Fitz host media jobs", () => {
     } finally {
       await runtime.app.close();
     }
-  });
-
-  it("keeps an assigned media route across a ninfer-mode reconcile", async () => {
-    const store = SqliteStore.memory();
-    store.upsertRecipe(mediaRecipe("h3-img", ["image"]));
-    const routes = new RouteResolver(store.listRoutes(), store.listRecipes());
-    ensureMediaRoutes(store, routes);
-    store.upsertRoute({ id: "image", displayName: "Image generation", recipeId: "h3-img", enabled: true, kind: "image" });
-
-    reconcileNInferConfiguration(store, {
-      id: "inference-linux",
-      distribution: "Fitz-Inference",
-      hostRoot: "C:\\Users\\tester\\.llm\\runtimes\\inference-linux",
-      guestRoot: "/opt/fitz/llm",
-      engineRoot: "/opt/fitz/llm/engines",
-      logRoot: "/opt/fitz/llm/logs",
-      modelRoot: "/opt/fitz/llm/models/ninfer",
-      executable: "/opt/fitz/llm/engines/ninfer/build/apps/ninfer-serve",
-    });
-
-    const image = store.listRoutes().find((route) => route.id === "image");
-    expect(image).toMatchObject({ recipeId: "h3-img", enabled: true, kind: "image" });
-    // The other media slots still exist too.
-    expect(store.listRoutes().filter((route) => route.id === "video" || route.id === "audio")).toHaveLength(2);
   });
 });
 

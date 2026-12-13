@@ -76,9 +76,3 @@ workspace and run `scripts/smoke-managed-process.mjs` with
 `FITZ_PROCESS_SMOKE_DISTRO` set to an available distribution. It uses isolated
 ownership records and dummy workers to check exclusive admission, bridge-loss
 cleanup, and recovery after a simulated host crash.
-
-For the actual configured development models, stop the app and run
-`scripts/live-lifecycle-switch-smoke.mjs` with `FITZ_ALLOW_LIVE_SWITCH=1`. It loads
-text, generates and edits a small image on the same image-engine instance, then
-switches back to text and verifies exactly three loads. It evicts every test model
-in its cleanup path. `FITZ_DATA_ROOT` can select a different host data directory.

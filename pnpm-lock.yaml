@@ -71,9 +71,6 @@ importers:
       '@fitz/adapter-comfyui':
         specifier: workspace:*
         version: link:../../packages/adapter-comfyui
-      '@fitz/adapter-ninfer':
-        specifier: workspace:*
-        version: link:../../packages/adapter-ninfer
       '@fitz/adapter-openai-compatible':
         specifier: workspace:*
         version: link:../../packages/adapter-openai-compatible
@@ -138,30 +135,6 @@ importers:
       '@fitz/media':
         specifier: workspace:*
         version: link:../media
-      '@fitz/protocol':
-        specifier: workspace:*
-        version: link:../protocol
-
-  packages/adapter-llama-cpp:
-    dependencies:
-      '@fitz/adapter-openai-compatible':
-        specifier: workspace:*
-        version: link:../adapter-openai-compatible
-      '@fitz/inference-core':
-        specifier: workspace:*
-        version: link:../inference-core
-      '@fitz/protocol':
-        specifier: workspace:*
-        version: link:../protocol
-
-  packages/adapter-ninfer:
-    dependencies:
-      '@fitz/adapter-openai-compatible':
-        specifier: workspace:*
-        version: link:../adapter-openai-compatible
-      '@fitz/inference-core':
-        specifier: workspace:*
-        version: link:../inference-core
       '@fitz/protocol':
         specifier: workspace:*
         version: link:../protocol

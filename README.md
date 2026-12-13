@@ -44,11 +44,11 @@ pnpm dev:desktop:fake
 
 This builds the workspace, starts the development host, and opens the desktop
 app. Closing the app also stops the host. Use `pnpm dev:desktop` with the
-configured local NInfer engine.
+configured local crit engine.
 
 To use the same GUI in a local browser instead of Electron, run
 `pnpm dev:web:fake` and open [http://127.0.0.1:8787/](http://127.0.0.1:8787/).
-Use `pnpm dev:web` with the configured NInfer environment. The browser and
+Use `pnpm dev:web` with the configured crit environment. The browser and
 desktop share the renderer bundle and the host database; the browser pairs as
 its own local device when authentication is enabled.
 
@@ -69,8 +69,8 @@ recovery.
 
 Local inference can stay on the machine. When configured, owner-scoped
 OpenAI-compatible connections add optional Smart and Fast routes without
-changing the agent or desktop contract. NInfer, llama.cpp, vLLM, FreeToken, ComfyUI, and
-future runtimes sit behind adapters rather than leaking engine-specific details
+changing the agent or desktop contract. crit (text) and ComfyUI (media) sit
+behind adapters rather than leaking engine-specific details
 into the user experience.
 
 Yan Fitzner — ([LinkedIn](https://www.linkedin.com/in/yan-fitzner/), [GitHub](https://github.com/yafitzdev), [Hugging Face](https://huggingface.co/yafitzdev)).
@@ -126,7 +126,7 @@ flowchart LR
     Router --> Fast["Fast workers · optional cloud"]
 
     Local --> Scheduler["Single-GPU scheduler"]
-    Scheduler --> Engines["NInfer · llama.cpp · vLLM"]
+    Scheduler --> Engines["crit"]
     Media --> MediaEngines["ComfyUI · remote providers"]
 ```
 
@@ -157,11 +157,11 @@ a separate bounded lane.
 | `pnpm install` | Install the pinned workspace dependencies |
 | `pnpm check` | Run TypeScript typechecking and the complete test suite |
 | `pnpm dev:fake` | Start the development host with deterministic fake inference |
-| `pnpm dev` | Start the development host with the real NInfer configuration |
+| `pnpm dev` | Start the development host with the real crit and ComfyUI configuration |
 | `pnpm dev:desktop:fake` | Build, start the fake development host, and open the desktop from one terminal |
-| `pnpm dev:desktop` | Build, start the NInfer development host, and open the desktop from one terminal |
+| `pnpm dev:desktop` | Build, start the real development host, and open the desktop from one terminal |
 | `pnpm dev:web:fake` | Serve the shared GUI at `http://127.0.0.1:8787/` with fake inference |
-| `pnpm dev:web` | Serve the shared GUI with the real NInfer configuration |
+| `pnpm dev:web` | Serve the shared GUI with the real crit and ComfyUI configuration |
 | `pnpm --filter @fitz/desktop start` | Build and open the Electron desktop |
 | `pnpm smoke` | Build and smoke-test the host |
 | `pnpm desktop:dist:win` | Build and smoke-test the Windows NSIS installer |

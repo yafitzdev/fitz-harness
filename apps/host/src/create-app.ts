@@ -42,7 +42,6 @@ import { SecurityPolicyError, SecurityService, type AuthenticatedPrincipal } fro
 import { ArtifactRepository, MemoryBlobStore, SqliteSessionQueryService, SqliteStore, type StorageDurabilityService } from "@fitz/storage";
 import { DEFAULT_RECIPES, DEFAULT_ROUTES } from "./defaults.js";
 import type { ModelCatalogService } from "./model-catalog.js";
-import type { NInferRuntimeManager } from "./ninfer-runtime.js";
 import { AgentRunCoordinator } from "./agent-runs.js";
 import { MediaJobCoordinator } from "./media-jobs.js";
 import type { AgentRuntime } from "@fitz/agent-core";
@@ -65,7 +64,6 @@ import { classifyHostError } from "./host-error.js";
 import { registerOpenAIRoutes } from "./openai-routes.js";
 import { registerCatalogRoutes } from "./catalog-routes.js";
 import type { CustomToolSummary } from "./custom-tools.js";
-import { registerRuntimeAdministrationRoutes } from "./runtime-administration-routes.js";
 import { registerStorageRoutes } from "./storage-routes.js";
 import { registerSecurityAdministrationRoutes } from "./security-administration-routes.js";
 import { registerSafetyAdministrationRoutes } from "./safety-administration-routes.js";
@@ -134,7 +132,6 @@ export interface CreateHostOptions {
   listSpeculativeDrafters?: () => SpeculativeDrafter[];
   /** Projects the host's in-process custom agent tools for the Plugins page. */
   listCustomTools?: () => CustomToolSummary[];
-  ninferRuntime?: NInferRuntimeManager;
   /** The host safety layer (policy engine, snapshots, trash, redaction). Optional so tests can run without it. */
   safety?: AgentSafetyService;
   /** Shared read-only session query service used by routes and the agent runtime. */
@@ -360,7 +357,6 @@ export function createHost(options: CreateHostOptions = {}): HostRuntime {
   const conversationTurns = new ConversationTurnService(store, context);
   const piPackages = options.piPackages;
   const modelCatalog = options.modelCatalog;
-  const ninferRuntime = options.ninferRuntime;
   const safety = options.safety;
   const unsubscribePersistence = events.subscribe((event) => {
     store.appendLifecycleEvent(event);
@@ -647,7 +643,6 @@ export function createHost(options: CreateHostOptions = {}): HostRuntime {
         hostName: hostname(),
         engineRoot: configuredEngineRoot,
         engineFolders: scanEngineFolders(configuredEngineRoot, store.listEngines()),
-        ...(ninferRuntime ? { ninferRuntime: await ninferRuntime.status() } : {}),
         recoveredInterruptedRequests,
         recoveredAgentRuns,
         recoveredToolApprovals,
@@ -797,7 +792,6 @@ export function createHost(options: CreateHostOptions = {}): HostRuntime {
     },
   );
 
-  registerRuntimeAdministrationRoutes({ app, principals, administratorGuard, ...(ninferRuntime ? { ninferRuntime } : {}), ...(security ? { security } : {}) });
   if (options.hostingService) registerHostingRoutes({ app, hosting: options.hostingService, principals, administratorGuard, ...(security ? { security } : {}) });
   registerCatalogRoutes({ app, principals, administratorGuard, reconcileLocalModels, ...(piPackages ? { piPackages } : {}), ...(modelCatalog ? { modelCatalog } : {}), ...(security ? { security } : {}), ...(options.listCustomTools ? { listCustomTools: options.listCustomTools } : {}) });
   registerSecurityAdministrationRoutes({ app, store, principals, administratorGuard, ...(options.hostingService ? { hosting: options.hostingService } : {}), ...(webInvites ? { webInvites } : {}), ...(security ? { security } : {}) });
@@ -913,16 +907,15 @@ function ensureDefaultRoute(store: SqliteStore, recipes: Recipe[], routes: Route
   if (existing) store.deleteRoute(existing.id);
   const route = routes.find((candidate) => candidate.id === "default");
   if (!route) {
-    // The engine mode seeds no Default when none of its models is installed
-    // (NInfer without payloads). Fall back to a registered local text recipe,
-    // such as a vLLM, llama.cpp or crit registration, before giving up.
+    // The engine mode seeds no local text recipe of its own. Fall back to a
+    // registered local text recipe, such as a crit registration, before giving up.
     const fallback = store.listRecipes().find((recipe) => isLocalTextRecipe(recipe) && supportedAdapterIds.has(recipe.adapter));
     if (fallback) {
       store.upsertRoute({ id: "default", displayName: "Local", description: "Primary route", recipeId: fallback.id, enabled: true, isDefault: true });
       return;
     }
     if (allowMissing) return;
-    throw new Error("No local text model is installed for the Default route: install a model of the engine mode or register one under the inference registry's models/");
+    throw new Error("No local text model is installed for the Default route: register a crit engine under the inference registry's models/crit");
   }
   const recipe = recipes.find((candidate) => candidate.id === route.recipeId);
   if (!recipe) throw new Error(`Default route recipe is unavailable: ${route.recipeId}`);

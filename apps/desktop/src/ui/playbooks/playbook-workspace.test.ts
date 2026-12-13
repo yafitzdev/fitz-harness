@@ -43,9 +43,9 @@ function sampleConfiguration(): Json {
     engineRoot: "C:\\Users\\me\\.llm\\engines",
     engineFolders: [
       {
-        folderName: "ninfer", rootPath: "C:\\Users\\me\\.llm\\engines\\ninfer",
+        folderName: "crit", rootPath: "C:\\Users\\me\\.llm\\engines\\crit",
         engine: {
-          displayName: "NiNfer", connectionMode: "managed", runtime: "linux-managed", baseUrl: "http://127.0.0.1:18080",
+          displayName: "Crit", connectionMode: "managed", runtime: "linux-managed", baseUrl: "http://127.0.0.1:18080",
           healthPath: "/v1/models", launchCommand: "./run", launchArguments: ["--host", "127.0.0.1"], workingDirectory: ".", runtimeId: "inference-linux",
         },
         registered: true,
@@ -53,7 +53,7 @@ function sampleConfiguration(): Json {
       { folderName: "scratch", rootPath: "C:\\Users\\me\\.llm\\engines\\scratch" },
     ],
     recipes: [
-      { id: "ninfer-qwen36", playbookId: "ninfer", displayName: "Qwen 3.6", adapter: "openai-managed", modelId: "Qwen3.6", contextTokens: 131072, configuration: {} },
+      { id: "crit-qwen36", playbookId: "crit", displayName: "Qwen 3.6", adapter: "openai-managed", modelId: "Qwen3.6", contextTokens: 131072, configuration: {} },
     ],
     routes: [],
   };
@@ -116,7 +116,7 @@ describe("PlaybookWorkspaceController", () => {
 
     const cards = elements.list.querySelectorAll(".playbook-card");
     expect(cards).toHaveLength(2);
-    expect(cards[0]!.querySelector("h3")?.textContent).toBe("NiNfer");
+    expect(cards[0]!.querySelector("h3")?.textContent).toBe("Crit");
     expect(cards[0]!.querySelectorAll(".recipe-card")).toHaveLength(1);
     expect(cards[0]!.querySelector(".recipe-display-name")?.textContent).toBe("Qwen 3.6");
     expect(cards[0]!.querySelector(".recipe-card-label")?.textContent).toBe("Qwen3.6");
@@ -147,7 +147,7 @@ describe("PlaybookWorkspaceController", () => {
     elements.search.value = "qwen";
     elements.search.dispatchEvent(new Event("input", { bubbles: true }));
     expect(elements.list.querySelectorAll(".playbook-card")).toHaveLength(1);
-    expect(elements.list.querySelector("h3")?.textContent).toBe("NiNfer");
+    expect(elements.list.querySelector("h3")?.textContent).toBe("Crit");
 
     elements.search.value = "no-such-engine";
     elements.search.dispatchEvent(new Event("input", { bubbles: true }));
@@ -170,7 +170,7 @@ describe("PlaybookWorkspaceController", () => {
   it("does not render recipe test actions for chat or media recipes", () => {
     const configuration = sampleConfiguration();
     configuration.recipes.push({
-      id: "h3-video", playbookId: "ninfer", displayName: "H3 Video", adapter: "openai-managed", modelId: "MiniMax-H3", contextTokens: 0,
+      id: "h3-video", playbookId: "crit", displayName: "H3 Video", adapter: "openai-managed", modelId: "MiniMax-H3", contextTokens: 0,
       capabilities: { chatCompletions: false, modalities: { output: ["video", "audio"] } }, configuration: {},
     });
     const { controller, elements } = setup(configuration);
@@ -193,8 +193,8 @@ describe("PlaybookWorkspaceController", () => {
     expect(elements.recipeForm.hidden).toBe(true);
     expect(controller.editorOpen).toBe(true);
     expect(elements.engineEditorTitle.textContent).toBe("Configure engine");
-    expect(elements.engineFolder.value).toBe("ninfer");
-    expect(elements.engineDisplayName.value).toBe("NiNfer");
+    expect(elements.engineFolder.value).toBe("crit");
+    expect(elements.engineDisplayName.value).toBe("Crit");
     expect(elements.engineCommand.value).toBe("./run");
     expect(elements.engineArguments.value).toBe("--host\n127.0.0.1");
 
@@ -221,19 +221,19 @@ describe("PlaybookWorkspaceController", () => {
     expect(elements.recipeForm.hidden).toBe(false);
     expect(elements.engineForm.hidden).toBe(true);
     expect(elements.recipeEditorTitle.textContent).toBe("Create recipe");
-    expect(elements.recipePlaybookId.value).toBe("ninfer");
+    expect(elements.recipePlaybookId.value).toBe("crit");
     expect(elements.recipePlaybookId.readOnly).toBe(true);
     expect(elements.recipeAdapter.value).toBe("openai-managed");
     expect(elements.recipeConfiguration.textContent).toContain("Engine folder");
-    expect(elements.recipeConfiguration.querySelector<HTMLInputElement>('input[data-label="Engine folder"]')?.value).toContain("ninfer");
+    expect(elements.recipeConfiguration.querySelector<HTMLInputElement>('input[data-label="Engine folder"]')?.value).toContain("crit");
 
-    elements.recipeId.value = "ninfer-extra";
+    elements.recipeId.value = "crit-extra";
     elements.recipeDisplayName.value = "Extra model";
     elements.recipeModelId.value = "model.gguf";
     elements.recipeContextTokens.value = "65536";
     submit(elements.recipeForm);
-    await vi.waitFor(() => expect(api).toHaveBeenCalledWith("/api/v1/management/recipes/ninfer-extra", "PUT", expect.objectContaining({
-      playbookId: "ninfer", displayName: "Extra model", adapter: "openai-managed", modelId: "model.gguf", contextTokens: 65536,
+    await vi.waitFor(() => expect(api).toHaveBeenCalledWith("/api/v1/management/recipes/crit-extra", "PUT", expect.objectContaining({
+      playbookId: "crit", displayName: "Extra model", adapter: "openai-managed", modelId: "model.gguf", contextTokens: 65536,
     })));
     await vi.waitFor(() => expect(controller.editorOpen).toBe(false));
     expect(reloadConfiguration).toHaveBeenCalled();
@@ -245,13 +245,13 @@ describe("PlaybookWorkspaceController", () => {
     controller.render();
     click([...elements.list.querySelectorAll<HTMLButtonElement>(".collapsible-actions button")].find((button) => button.textContent === "Add recipe")!);
 
-    elements.recipeId.value = "ninfer-extra";
+    elements.recipeId.value = "crit-extra";
     const enginePath = elements.recipeConfiguration.querySelector<HTMLInputElement>('input[data-label="Engine folder"]')!;
-    enginePath.value = "C:\\engines\\ninfer";
+    enginePath.value = "C:\\engines\\crit";
     submit(elements.recipeForm);
 
-    await vi.waitFor(() => expect(api).toHaveBeenCalledWith("/api/v1/management/recipes/ninfer-extra", "PUT", expect.objectContaining({
-      configuration: expect.objectContaining({ enginePath: "C:\\engines\\ninfer" }),
+    await vi.waitFor(() => expect(api).toHaveBeenCalledWith("/api/v1/management/recipes/crit-extra", "PUT", expect.objectContaining({
+      configuration: expect.objectContaining({ enginePath: "C:\\engines\\crit" }),
     })));
     expect(elements.recipeConfiguration.querySelector("textarea:not([data-field-type])")).toBeNull();
   });
@@ -259,10 +259,10 @@ describe("PlaybookWorkspaceController", () => {
   it("does not expose policy-owned agent allocation in recipe configuration", async () => {
     const configuration = sampleConfiguration();
     configuration.recipes[0] = {
-      id: "qwen-team", playbookId: "ninfer", displayName: "Qwen Team", adapter: "ninfer", modelId: "qwen3.8-27b", contextTokens: 262_144,
+      id: "qwen-team", playbookId: "crit", displayName: "Qwen Team", adapter: "openai-managed", modelId: "qwen4-35b-a3b", contextTokens: 262_144,
       capabilities: { chatCompletions: true, streaming: true, toolCalls: true, responseFormat: false, minP: false, maxConcurrentGenerations: 3 },
       lifecycle: { loadPolicy: "onDemand", evictionPolicy: "never", idleTtlSeconds: 0, minimumResidencySeconds: 0 },
-      configuration: { executable: "ninfer-serve", artifact: "qwen.ninfer", maxContext: 144_320 },
+      configuration: { command: "/llm/engines/crit/fitz/venv/bin/crit", args: ["serve", "--max-concurrency", "3"] },
       agentTopology: { sharedContextTokens: 272_320, workers: { count: 2, contextTokens: 64_000 } },
     };
     const { controller, elements, api } = setup(configuration);
@@ -276,8 +276,7 @@ describe("PlaybookWorkspaceController", () => {
     expect(elements.recipeConfiguration.textContent).not.toContain("Model limit");
     expect(elements.recipeConfiguration.textContent).not.toContain("Shared capacity");
     expect(elements.recipeConfiguration.textContent).not.toContain("Runtime settings");
-    expect(elements.recipeConfiguration.textContent).not.toContain("Server executable");
-    expect(elements.recipeConfiguration.textContent).not.toContain("Maximum context");
+    expect(elements.recipeConfiguration.textContent).not.toContain("Start command");
     expect(elements.recipeConfiguration.textContent).not.toContain("Agent topology");
     expect(elements.recipeConfiguration.textContent).not.toContain("The main agent is automatic");
     expect(elements.recipeConfiguration.textContent).not.toContain("Worker instructions");
@@ -292,7 +291,7 @@ describe("PlaybookWorkspaceController", () => {
     submit(elements.recipeForm);
     await vi.waitFor(() => expect(api).toHaveBeenCalledWith("/api/v1/management/recipes/qwen-team", "PUT", expect.objectContaining({
       contextTokens: 262_144,
-      configuration: expect.objectContaining({ maxContext: 144_320 }),
+      configuration: expect.objectContaining({ command: "/llm/engines/crit/fitz/venv/bin/crit" }),
     })));
     expect(api.mock.calls.find(([path]) => path === "/api/v1/management/recipes/qwen-team")?.[2]).not.toHaveProperty("agentTopology");
   });
@@ -344,7 +343,7 @@ describe("PlaybookWorkspaceController", () => {
   it("keeps request sampling out of recipe configuration", () => {
     const root = document.createElement("section");
     const editor = new RecipeConfigurationEditor(root);
-    editor.load("ninfer", { temperature: 0.4, topP: 0.9, topK: 20, thinking: false });
+    editor.load("openai-managed", { temperature: 0.4, topP: 0.9, topK: 20, thinking: false });
     expect(root.textContent).not.toContain("Temperature");
     expect(root.textContent).not.toContain("Top P");
     expect(root.textContent).not.toContain("Top K");
@@ -352,7 +351,7 @@ describe("PlaybookWorkspaceController", () => {
     expect(editor.value().temperature).toBe(0.4);
   });
 
-  it.each(["llama.cpp", "vllm"])("keeps policy-owned workers out of %s recipe forms", (playbookId) => {
+  it.each(["crit"])("keeps policy-owned workers out of %s recipe forms", (playbookId) => {
     const root = document.createElement("section");
     const editor = new RecipeConfigurationEditor(root);
     editor.load("openai-managed", {}, {
@@ -390,10 +389,10 @@ describe("PlaybookWorkspaceController", () => {
   it("reopens a recorded editor location for forward navigation", () => {
     const { controller, elements, onRouteChange } = setup();
 
-    expect(controller.openRoute(["recipe", "ninfer", "ninfer-qwen36"])).toBe(true);
+    expect(controller.openRoute(["recipe", "crit", "crit-qwen36"])).toBe(true);
     expect(elements.recipeForm.hidden).toBe(false);
-    expect(elements.recipeId.value).toBe("ninfer-qwen36");
-    expect(onRouteChange).toHaveBeenLastCalledWith(["recipe", "ninfer", "ninfer-qwen36"]);
+    expect(elements.recipeId.value).toBe("crit-qwen36");
+    expect(onRouteChange).toHaveBeenLastCalledWith(["recipe", "crit", "crit-qwen36"]);
 
     controller.closeEditor();
     expect(controller.openRoute(["engine", "missing"])).toBe(false);
@@ -415,7 +414,7 @@ describe("PlaybookWorkspaceController", () => {
     expect(cards[0]!.querySelector<HTMLButtonElement>(".collapsible-toggle")!.getAttribute("aria-expanded")).toBe("false");
 
     // A re-render (search filtering) keeps the collapsed playbook collapsed.
-    elements.search.value = "ninfer";
+    elements.search.value = "crit";
     elements.search.dispatchEvent(new Event("input", { bubbles: true }));
     cards = elements.list.querySelectorAll<HTMLElement>(".playbook-card");
     expect(cards).toHaveLength(1);
@@ -433,7 +432,7 @@ describe("PlaybookWorkspaceController", () => {
     controller.render();
     const cards = elements.list.querySelectorAll<HTMLElement>(".playbook-card");
     click(cards[0]!.querySelector<HTMLButtonElement>(".collapsible-toggle")!);
-    expect(JSON.parse(localStorage.getItem("fitz-collapsed-playbooks") ?? "[]")).toContain("ninfer");
+    expect(JSON.parse(localStorage.getItem("fitz-collapsed-playbooks") ?? "[]")).toContain("crit");
 
     controller.render();
     const collapsedCards = elements.list.querySelectorAll<HTMLElement>(".playbook-card");
