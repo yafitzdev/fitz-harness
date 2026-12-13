@@ -1,4 +1,6 @@
 // @vitest-environment happy-dom
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { appendMarkdown, configureChatContentRuntime, setMarkdown } from "../../markdown.js";
 import { disposeDrawing, updateDrawing } from "./drawings.js";
@@ -77,5 +79,16 @@ describe("OpenGhost drawings in Fitz chat", () => {
     const target = message('![Diagram](https://example.com/diagram.png)\n\n```mermaid\nmetrics\n<img src=x onerror=alert(1)> | 2\n```');
     expect(target.querySelector<HTMLImageElement>(".chat-image img")?.src).toBe("https://example.com/diagram.png");
     expect(target.querySelector(".chat-openghost img, .chat-openghost script")).toBeNull();
+  });
+});
+
+describe("Drawing stylesheet isolation", () => {
+  // Drawings size their SVG (and nested file/folder icons) from width/height
+  // attributes. The app's 16px icon rule must not reach them: CSS sizes beat
+  // presentation attributes and collapsed every drawing to a 16px square.
+  it("keeps the global icon size off drawing SVG", () => {
+    const css = readFileSync(resolve(process.cwd(), "apps/desktop/src/renderer/styles.css"), "utf8");
+    expect(css).not.toMatch(/^svg\s*\{/m);
+    expect(css).toMatch(/^svg:not\(:where\(\.chat-openghost svg\)\) \{ width: 16px; height: 16px;/m);
   });
 });

@@ -34,7 +34,9 @@ body { margin: 0; display: grid; grid-template-rows: 32px minmax(0, 1fr); overfl
 button, select, textarea, input { font: inherit; }
 button, select { color: inherit; }
 button { border: 0; }
-svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
+/* App icons default to 16px line art. Drawings size and paint their own SVG
+   from width/height attributes, which any author CSS size would override. */
+svg:not(:where(.chat-openghost svg)) { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
 [hidden] { display: none !important; }
 .drag-region { -webkit-app-region: drag; }
 .no-drag, button, select, textarea, input { -webkit-app-region: no-drag; }
