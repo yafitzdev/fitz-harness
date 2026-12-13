@@ -174,6 +174,34 @@ describe("ConversationSessionController", () => {
     expect(options.remember).toHaveBeenCalledWith({ view: "conversation", path: ["session", "session-2"], context: { projectId: "project-1" } });
   });
 
+  it("reports the chat as restoring until its running reply is reattached", async () => {
+    const { controller, options, setSessionId } = harness();
+    setSessionId("session-3");
+    let finishRunState!: (value: Record<string, unknown>) => void;
+    const runState = new Promise<Record<string, unknown>>((resolve) => { finishRunState = resolve; });
+    vi.mocked(options.api).mockImplementation(async (path) => {
+      if (path.endsWith("/agent-run-state")) return runState;
+      if (path.includes("/query?")) return { data: { transcript: [], page: {} } };
+      return { data: [] };
+    });
+    const selection = controller.selectSession("session-3");
+    expect(controller.restoring).toBe(true);
+    await vi.waitFor(() => expect(options.api).toHaveBeenCalledWith("/api/v1/sessions/session-3/agent-run-state"));
+    expect(controller.restoring).toBe(true);
+    finishRunState({ data: { id: "run-3", status: "running" } });
+    await selection;
+    expect(options.runs.attach).toHaveBeenCalledWith({ id: "run-3", status: "running" }, 0);
+    expect(controller.restoring).toBe(false);
+  });
+
+  it("stops restoring when the transcript cannot be loaded", async () => {
+    const { controller, options, setSessionId } = harness();
+    setSessionId("session-4");
+    vi.mocked(options.api).mockRejectedValue(new Error("offline"));
+    await controller.selectSession("session-4");
+    expect(controller.restoring).toBe(false);
+  });
+
   it("removes a restored plan when the session has no active run", async () => {
     const { controller, options, setSessionId } = harness();
     setSessionId("session-done");

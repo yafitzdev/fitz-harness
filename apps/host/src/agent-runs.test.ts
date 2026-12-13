@@ -30,6 +30,54 @@ class ControlledRuntime implements AgentRuntime {
 }
 
 describe("AgentRunCoordinator", () => {
+  it("delivers the terminal event to followers even when it cannot be stored", async () => {
+    const store = SqliteStore.memory();
+    const runtime = new ControlledRuntime();
+    const coordinator = new AgentRunCoordinator(store, {} as InferenceScheduler, runtime);
+    const run = coordinator.start({ model: "default", messages: [{ role: "user", content: "disk" }] });
+    await waitFor(() => runtime.starts.includes("disk"));
+    const seen: string[] = [];
+    coordinator.subscribe(run.id, (event) => seen.push(event.type));
+    const append = store.appendAgentEvent.bind(store);
+    store.appendAgentEvent = (event) => { if (event.type === "run.completed" || event.type === "run.failed") throw new Error("disk I/O error"); append(event); };
+    runtime.release("disk");
+    await waitFor(() => seen.includes("run.failed") || seen.includes("run.completed"));
+    expect(["completed", "failed"]).toContain(coordinator.get(run.id)?.status);
+    store.close();
+  });
+  it("accepts a run before its model reservation is ready and hands the reservation to the first request", async () => {
+    const store = SqliteStore.memory();
+    const seen: (string | undefined)[] = [];
+    const runtime: AgentRuntime = { id: "reservation", run: (request) => { seen.push(request.intentReservationId); return { cancel: () => undefined, async *[Symbol.asyncIterator]() { yield { type: "assistant.delta" as const, text: "ok" }; } }; } };
+    const coordinator = new AgentRunCoordinator(store, {} as InferenceScheduler, runtime);
+    let ready!: (id: string) => void;
+    const reservation = new Promise<string | undefined>((resolve) => { ready = resolve; });
+    let released = 0;
+    const run = coordinator.start({ model: "default", messages: [{ role: "user", content: "slow load" }] }, undefined, undefined, undefined, undefined, [], undefined, { reservation, release: () => { released += 1; } });
+    expect(run.status).toBe("queued");
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(seen).toEqual([]);
+    ready("reservation-1");
+    await waitFor(() => coordinator.get(run.id)?.status === "completed");
+    expect(seen).toEqual(["reservation-1"]);
+    expect(released).toBe(0);
+    store.close();
+  });
+  it("cancels a run that is still waiting on its reservation and releases the reservation", async () => {
+    const store = SqliteStore.memory();
+    const runtime = new ControlledRuntime();
+    const coordinator = new AgentRunCoordinator(store, {} as InferenceScheduler, runtime);
+    let ready!: (id: string) => void;
+    const reservation = new Promise<string | undefined>((resolve) => { ready = resolve; });
+    let released = 0;
+    const run = coordinator.start({ model: "default", messages: [{ role: "user", content: "never" }] }, undefined, undefined, undefined, undefined, [], undefined, { reservation, release: () => { released += 1; } });
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(coordinator.cancel(run.id)).toBe(true);
+    await waitFor(() => coordinator.get(run.id)?.status === "cancelled");
+    ready("late");
+    await waitFor(() => released === 1);
+    store.close();
+  });
   it("persists progress verdicts and distinguishes limited completion from task success", async () => {
     const store = SqliteStore.memory(); const now = new Date(0).toISOString();
     store.createSession({ id: "progress-session", title: "Progress", status: "active", createdAt: now, updatedAt: now });

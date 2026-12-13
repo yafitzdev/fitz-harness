@@ -72,6 +72,7 @@ export class ConversationSessionController {
   #inspectorChatId: string | undefined;
   #newChatGeneration = 0;
   #selectionGeneration = 0;
+  #restoringGeneration = -1;
   #pendingSession: { generation: number; promise: Promise<string | undefined> } | undefined;
 
   constructor(options: ConversationSessionOptions) { this.#options = options; }
@@ -170,8 +171,21 @@ export class ConversationSessionController {
     return response.data.id as string;
   }
 
+  /** True while a selected chat is loading and its running reply (if any) is
+   * not yet reattached. Sending in that window would collide with the reply. */
+  get restoring(): boolean { return this.#restoringGeneration === this.#selectionGeneration; }
+
   async selectSession(sessionId: string): Promise<void> {
     const generation = ++this.#selectionGeneration;
+    this.#restoringGeneration = generation;
+    try { await this.#selectSession(sessionId, generation); }
+    finally {
+      // Never leave the composer locked, whichever way selection ended.
+      if (this.#restoringGeneration === generation) { this.#restoringGeneration = -1; this.#options.refreshControls(); }
+    }
+  }
+
+  async #selectSession(sessionId: string, generation: number): Promise<void> {
     const isCurrent = () => this.#selectionGeneration === generation && this.#options.projects.currentSessionId === sessionId;
     const { runs, assistantPerformance, recovery, mediaJobs, mediaFeed, composer, context, messages } = this.#options;
     this.#options.resetIntent?.();
@@ -200,6 +214,7 @@ export class ConversationSessionController {
       if (!isCurrent()) return;
       messages.replaceChildren();
       this.#options.appendSystem(this.#options.errorMessage(error));
+      this.#endRestoring(generation);
       this.#finishSelection(sessionId, isCurrent);
       return;
     }
@@ -209,7 +224,9 @@ export class ConversationSessionController {
     catch (error) { this.#reportAuxiliaryFailure("Could not load queued messages", error, isCurrent); }
     if (!isCurrent()) return;
     await this.#restoreRunState(sessionId, isCurrent);
+    this.#endRestoring(generation);
     if (!isCurrent()) return;
+    this.#options.refreshControls();
     if (pendingSubmission && !this.#options.runs.active()) this.#options.recoverSubmission?.(pendingSubmission);
     this.#options.messageQueue?.dispatchNext();
     context.refresh();
@@ -218,6 +235,26 @@ export class ConversationSessionController {
     await this.#restoreArtifacts(isCurrent);
     if (!isCurrent()) return;
     this.#finishSelection(sessionId, isCurrent);
+  }
+
+  #endRestoring(generation: number): void {
+    if (this.#restoringGeneration === generation) this.#restoringGeneration = -1;
+  }
+
+  /** Follow the chat's queued or running reply again, for example after the
+   * host refused a send because that reply is still going. */
+  async reattachActiveRun(sessionId: string): Promise<void> {
+    const generation = this.#selectionGeneration;
+    const isCurrent = () => this.#selectionGeneration === generation && this.#options.projects.currentSessionId === sessionId && !this.#options.runs.active();
+    if (!isCurrent() || this.restoring) return;
+    let runState: Json;
+    try { runState = await this.#options.api(`/api/v1/sessions/${sessionId}/agent-run-state`); }
+    catch { return; /* the next chat open restores run state */ }
+    if (!isCurrent()) return;
+    if (runState.data?.status !== "queued" && runState.data?.status !== "running") return;
+    this.#options.recovery.clear();
+    this.#options.runs.attach(runState.data, this.#options.transcript.eventSequenceForRun(String(runState.data.id)));
+    this.#options.refreshControls();
   }
 
   async #restoreRunState(sessionId: string, isCurrent: () => boolean): Promise<void> {

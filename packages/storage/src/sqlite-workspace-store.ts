@@ -122,10 +122,14 @@ export function projectAgentEvent(database: DatabaseSync, event: AgentEventEnvel
   const current = conversationRunState(startup?.content) ?? initialConversationRunState(event.runId, run.created_at);
   workspace.upsertTranscriptEntry({ id: startupId, sessionId, kind: "startup", role: "system",
     content: { ...advanceConversationRunState(current, event), projectionVersion: 1 }, createdAt: startup?.createdAt ?? run.created_at });
+  // A run's streamed entries all come after its startup card, so bound the
+  // lookup to this run's rows instead of scanning the whole (possibly long)
+  // session with json_extract whenever no entry is open yet.
+  const runStart = startup?.sequence ?? 0;
   const open = (kind: "message" | "reasoning") => {
-    const row = database.prepare(`SELECT id FROM transcript_entries WHERE session_id = ? AND kind = ?
+    const row = database.prepare(`SELECT id FROM transcript_entries WHERE session_id = ? AND sequence >= ? AND kind = ?
       AND json_extract(content_json, '$.runId') = ? AND json_extract(content_json, '$.streaming') = 1 ORDER BY sequence DESC LIMIT 1`)
-      .get(sessionId, kind, event.runId) as { id: string } | undefined;
+      .get(sessionId, runStart, kind, event.runId) as { id: string } | undefined;
     return row ? workspace.getTranscriptEntry(row.id) : undefined;
   };
   const close = (kind: "message" | "reasoning", phase?: string) => {

@@ -135,6 +135,17 @@ ipcMain.on("fitz:agent-events-subscribe", (event, input: unknown) => {
     if (!event.sender.isDestroyed()) event.sender.send("fitz:agent-events", { subscriptionId: candidateId.slice(0, 128), type: "error", error: desktopErrorMessage(error) });
   }
 });
+/** A reload or crash replaces the page without destroying its webContents;
+ * the old page's subscriptions have no listener left, so close their host
+ * streams instead of relaying into the void until each run ends. */
+function abortAgentEventStreamsFor(senderId: number): void {
+  const prefix = `${senderId}:`;
+  for (const [key, controller] of agentEventStreams) {
+    if (!key.startsWith(prefix)) continue;
+    controller.abort();
+    agentEventStreams.delete(key);
+  }
+}
 ipcMain.on("fitz:agent-events-unsubscribe", (event, subscriptionId: unknown) => {
   if (typeof subscriptionId !== "string") return;
   const key = `${event.sender.id}:${subscriptionId}`;
@@ -287,6 +298,9 @@ function createWindow(): void {
   browserAgentTokens.set(window, browserAgentToken);
   window.webContents.setWindowOpenHandler(({ url }) => { if (isAllowedExternalUrl(url)) void shell.openExternal(url).catch(() => undefined); return { action: "deny" }; });
   window.webContents.on("will-navigate", (event, url) => { if (url !== window.webContents.getURL()) event.preventDefault(); });
+  const contentsId = window.webContents.id;
+  window.webContents.on("did-start-navigation", (details) => { if (details.isMainFrame && !details.isSameDocument) abortAgentEventStreamsFor(contentsId); });
+  window.webContents.on("render-process-gone", () => abortAgentEventStreamsFor(contentsId));
   window.on("app-command", (_event, command) => {
     const direction = command === "browser-backward" ? "back" : command === "browser-forward" ? "forward" : undefined;
     if (direction && !browser.handleMouseNavigation(direction)) window.webContents.send("fitz:navigation-command", direction);

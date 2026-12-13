@@ -7,7 +7,7 @@ import type { AuthenticatedPrincipal, SecurityService } from "@fitz/security";
 import type { ArtifactRepository, BlobSource, SqliteStore } from "@fitz/storage";
 import type { ContextManager } from "@fitz/context";
 import { ConversationTurnError, type ConversationTurnService } from "./conversation-turns.js";
-import { recentImageResultArtifactId } from "./agent-routes.js";
+import { activeSessionRun, recentImageResultArtifactId } from "./agent-routes.js";
 import { editDiagramText } from "./diagram-edit.js";
 
 const LOCAL_CONNECTION_ID = "hosted--local";
@@ -120,6 +120,11 @@ export function registerWorkspaceRoutes(options: WorkspaceRouteOptions): void {
     if (!project) return reply.code(404).send({ error: "Project not found" });
     const principal = principalFor(request);
     if (!canAccessOwner(principal, project.ownerUserId)) return reply.code(403).send({ error: "Project access denied" });
+    // Same rule as removing one chat: a reply still running in a hidden chat
+    // would keep the owner's single run slot busy with nothing showing it.
+    if (store.listSessions(project.id).some((session) => activeSessionRun(store, session.id))) {
+      return reply.code(409).send({ error: "Stop the active request in this project before removing it" });
+    }
     store.deleteProject(project.id);
     security?.audit("project.deleted", principal?.user.id, "project", project.id, { name: project.name });
     return reply.code(204).send();
@@ -349,6 +354,11 @@ export function registerWorkspaceRoutes(options: WorkspaceRouteOptions): void {
         }
         return reply.code(200).send({ data: existing });
       }
+      // A send that starts a reply now must not land behind a reply that is
+      // still running: its run would be refused and the saved message would
+      // be retried as a pending submission on every chat open.
+      const active = body.runRequest ? activeSessionRun(store, session.id) : undefined;
+      if (active) return reply.code(409).send({ error: "This chat already has a reply in progress", activeRunId: active.id });
       const entry = store.appendTranscriptEntry({
         id,
         sessionId: session.id,

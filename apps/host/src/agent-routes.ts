@@ -6,6 +6,7 @@ import type { ArtifactRepository, SqliteStore } from "@fitz/storage";
 import type { ContextManager, TranscriptMessageHydrator } from "@fitz/context";
 import { AgentCoordinatorClosedError, AgentQueueCapacityError, type AgentRunCoordinator } from "./agent-runs.js";
 import { prepareAttachment } from "./attachment-content.js";
+import { startSseHeartbeat } from "./stream-response.js";
 import type { ExecutionIntentManager } from "./execution-intents.js";
 
 export interface RegisterAgentRoutesOptions {
@@ -70,6 +71,12 @@ export function registerAgentRoutes(options: RegisterAgentRoutesOptions): void {
       if (principal && !security?.authorizeRoute(principal, body.model)) {
         return reply.code(403).send({ error: "Route access denied" });
       }
+      // Check for a live reply first: its own transcript entries count as newer
+      // activity, and that refusal would wrongly abandon the saved send.
+      if (persistedMessageId && body.sessionId) {
+        const active = activeSessionRun(store, body.sessionId);
+        if (active) throw new ActiveSessionRunError(active.id);
+      }
       const persistedMessage = persistedMessageId ? requirePersistedUserMessage(persistedMessageId, body, store) : undefined;
       if (persistedMessage) {
         requireNoActiveReplacementRun(store, persistedMessage);
@@ -86,8 +93,12 @@ export function registerAgentRoutes(options: RegisterAgentRoutesOptions): void {
         security?.enforceQuota(principal, promptChars, body.maxTokens ?? principal.quota.maxOutputTokens, agentRuns.queue(principal.user.id).length);
       }
       const executionIntentId = body.executionIntentId;
-      const intentReservationId = executionIntentId
-        ? await executionIntents?.adopt(executionIntentId, body.model, undefined, principal?.user.id)
+      // Adopt synchronously so no other job can claim the declaration, but never
+      // hold this request open while the model loads or a media job drains the
+      // GPU lane: the desktop gives up after its API deadline while the host
+      // would still create the run. The queued job waits for the reservation.
+      const pendingReservation = executionIntentId && executionIntents
+        ? executionIntents.adopt(executionIntentId, body.model, undefined, principal?.user.id).catch(() => undefined)
         : undefined;
       const executionRouteId = body.model;
       // Saved sends and edited turns already have a canonical user entry.
@@ -99,17 +110,19 @@ export function registerAgentRoutes(options: RegisterAgentRoutesOptions): void {
         // Reservation capabilities are live, host-local state. Keep them on
         // the in-memory execution request, never in the durable run payload.
         const durableRequest = { ...durableBody, model: executionRouteId, ...(persistedMessage ? { messages: [] } : {}) };
-        const executionRequest = { ...durableRequest, ...(intentReservationId ? { intentReservationId } : {}), ...(browserContext ? { browserContext } : {}), messages: persistedMessage ? [] : hydratedMessages };
+        const executionRequest = { ...durableRequest, ...(browserContext ? { browserContext } : {}), messages: persistedMessage ? [] : hydratedMessages };
         prepared = await context.prepare(executionRequest, contextTokensForRequest(executionRequest, principal?.user.id));
         // Recheck after asynchronous context preparation to close the race
         // between two callers trying to claim the same durable replacement.
         if (persistedMessage) requireNoActiveReplacementRun(store, persistedMessage);
-        run = agentRuns.start(prepared.request, principal?.user.id, persistedMessage ? [] : body.messages, durableRequest, undefined, transcriptAttachments, principal?.device?.id);
+        run = agentRuns.start(prepared.request, principal?.user.id, persistedMessage ? [] : body.messages, durableRequest, undefined, transcriptAttachments, principal?.device?.id,
+          pendingReservation && executionIntentId ? { reservation: pendingReservation, release: () => executionIntents?.release(executionIntentId) } : undefined);
       }
       catch (error) {
         const concurrent = body.clientRequestId ? store.agentRunForClientRequest(body.clientRequestId) : undefined;
         if (concurrent && canAccessOwner(principal, concurrent.ownerUserId)) {
-          if (executionIntentId) await executionIntents?.release(executionIntentId);
+          // The concurrent winner adopted this same declaration; releasing it
+          // here would cancel the reservation the winning run is waiting on.
           return reply.code(200).send({ protocolVersion: PROTOCOL_VERSION, data: concurrent, idempotentReplay: true });
         }
         // Adoption happens before context preparation and durable run creation;
@@ -135,7 +148,19 @@ export function registerAgentRoutes(options: RegisterAgentRoutesOptions): void {
         },
       });
     } catch (error) {
+      if (error instanceof ActiveSessionRunError) return reply.code(409).send({ error: error.message, activeRunId: error.runId });
       if (error instanceof AgentQueueCapacityError) reply.header("retry-after", "2");
+      // A saved send that the host refuses outright (removed route, invalid
+      // request) would otherwise be re-submitted on every chat open.
+      if (error instanceof TypeError || error instanceof RouteNotFoundError) {
+        try {
+          const source = request.body && typeof request.body === "object" ? request.body as Record<string, unknown> : {};
+          const entry = typeof source.persistedMessageId === "string" ? store.getTranscriptEntry(source.persistedMessageId) : undefined;
+          if (entry?.kind === "message" && entry.role === "user" && entry.content.runRequest && canAccessOwner(principals.get(request), store.getSession(entry.sessionId)?.ownerUserId)) {
+            abandonPendingSubmission(store, entry, errorMessage(error));
+          }
+        } catch { /* the original refusal stays the response */ }
+      }
       return reply.code(error instanceof AgentCoordinatorClosedError ? 503 : error instanceof SecurityPolicyError || error instanceof AgentQueueCapacityError ? 429 : error instanceof RouteNotFoundError ? 404 : 400).send({ error: errorMessage(error) });
     }
   });
@@ -292,24 +317,43 @@ export function registerAgentRoutes(options: RegisterAgentRoutesOptions): void {
     reply.hijack();
     reply.raw.writeHead(200, { "content-type": "text/event-stream; charset=utf-8", "cache-control": "no-cache, no-transform", connection: "keep-alive" });
     let last = after;
+    let closed = false;
+    const heartbeatController = new AbortController();
+    let stopHeartbeat = () => undefined as void;
+    let unsubscribe = () => undefined as void;
+    const close = () => {
+      if (closed) return;
+      closed = true;
+      unsubscribe();
+      stopHeartbeat();
+      heartbeatController.abort();
+      if (!reply.raw.writableEnded) reply.raw.end();
+    };
     const send = (event: { sequence: number; type: string }) => {
-      if (event.sequence <= last) return;
+      if (closed || event.sequence <= last) return;
       last = event.sequence;
       reply.raw.write(`id: ${event.sequence}\nevent: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`);
     };
-    const unsubscribe = agentRuns.subscribe(runId, (event) => {
+    unsubscribe = agentRuns.subscribe(runId, (event) => {
       send(event);
-      if (isTerminalAgentEvent(event.type)) {
-        unsubscribe();
-        reply.raw.end();
-      }
+      if (isTerminalAgentEvent(event.type)) close();
     });
-    for (const event of agentRuns.eventsAfter(runId, after)) send(event);
+    // Replay the whole backlog, not one capped page: live delivery only sends
+    // events after `last`, so anything past the first page would be lost.
+    // This loop is synchronous, so no live event can interleave with it.
+    for (let page = agentRuns.eventsAfter(runId, last); page.length > 0 && !closed; page = agentRuns.eventsAfter(runId, last)) {
+      const before = last;
+      for (const event of page) send(event);
+      if (last === before) break;
+    }
     if (isTerminalRun(agentRuns.get(runId)?.status)) {
-      unsubscribe();
-      reply.raw.end();
-    } else {
-      request.raw.once("aborted", unsubscribe);
+      close();
+    } else if (!closed) {
+      // Idle runs (approval waits, long tools, model loads) write nothing for
+      // minutes; a comment line keeps clients' body-idle timeouts from firing.
+      stopHeartbeat = startSseHeartbeat(reply.raw, heartbeatController.signal, close);
+      request.raw.once("aborted", close);
+      reply.raw.once("close", close);
     }
   });
 }
@@ -469,6 +513,7 @@ function requirePersistedUserMessage(messageId: string, request: AgentRunRequest
     throw new TypeError("persistedMessageId does not identify a user message in this session");
   }
   if (hasNewerConversationActivity(store, entry)) {
+    abandonPendingSubmission(store, entry, "newer_conversation_activity");
     throw new TypeError("persistedMessageId has newer conversation activity");
   }
   if (entry.content.text !== request.messages[0].content) {
@@ -487,11 +532,28 @@ function hasNewerConversationActivity(store: SqliteStore, entry: TranscriptEntry
   }
 }
 
+/** The chat already has a queued or running reply. The client should follow
+ * that run instead of reporting a failure. */
+export class ActiveSessionRunError extends Error {
+  constructor(readonly runId: string) { super("This chat already has a reply in progress"); this.name = "ActiveSessionRunError"; }
+}
+
+export function activeSessionRun(store: SqliteStore, sessionId: string) {
+  const latest = store.latestSessionAgentRun(sessionId);
+  return latest?.status === "queued" || latest?.status === "running" ? latest : undefined;
+}
+
 function requireNoActiveReplacementRun(store: SqliteStore, entry: TranscriptEntryRecord): void {
-  const active = store.latestSessionAgentRun(entry.sessionId);
-  if (active?.status === "queued" || active?.status === "running") {
-    throw new TypeError("The persisted replacement already has an active run");
-  }
+  const active = activeSessionRun(store, entry.sessionId);
+  if (active) throw new ActiveSessionRunError(active.id);
+}
+
+/** A saved send that can never be admitted (the chat moved on) must stop
+ * being offered as a pending submission, or every chat open retries it. */
+function abandonPendingSubmission(store: SqliteStore, entry: TranscriptEntryRecord, reason: string): void {
+  const { runRequest, ...content } = entry.content;
+  if (!runRequest) return;
+  store.upsertTranscriptEntry({ ...entry, content: { ...content, abandonedRunRequest: runRequest, abandonedReason: reason } });
 }
 
 function parseAttachmentReferences(value: unknown): Array<{ artifactId: string }> {

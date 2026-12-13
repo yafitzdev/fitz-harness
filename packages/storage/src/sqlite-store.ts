@@ -91,7 +91,11 @@ export class SqliteStore {
 
   constructor(path: string) {
     this.#database = new DatabaseSync(path);
-    this.#database.exec("PRAGMA foreign_keys = ON; PRAGMA journal_mode = WAL;");
+    // WAL + synchronous=NORMAL skips an fsync per commit (every streamed token
+    // commits). It stays consistent after a crash; only the last commits can
+    // be lost on power failure. busy_timeout waits out a concurrent writer
+    // (backup, external tool) instead of failing the write immediately.
+    this.#database.exec("PRAGMA foreign_keys = ON; PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA busy_timeout = 5000;");
     this.migrate();
     this.#configuration = new SqliteConfigurationStore(this.#database);
     this.#identity = new SqliteIdentityStore(this.#database);

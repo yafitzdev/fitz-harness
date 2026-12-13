@@ -1739,7 +1739,11 @@ describe("Fitz host", () => {
     const replacement = await runtime.app.inject({ method: "POST", url: "/api/v1/agent/runs", payload: { model: "default", sessionId, persistedMessageId: regenerate.json().data.messageId, messages: [{ role: "user", content: regenerate.json().data.prompt }] } });
     const replacementRunId = replacement.json().data.id;
     const activeDuplicate = await runtime.app.inject({ method: "POST", url: "/api/v1/agent/runs", payload: { model: "default", sessionId, persistedMessageId: regenerate.json().data.messageId, messages: [{ role: "user", content: regenerate.json().data.prompt }] } });
-    expect(activeDuplicate.statusCode).toBe(400);
+    expect(activeDuplicate.statusCode).toBe(409);
+    expect(activeDuplicate.json()).toEqual(expect.objectContaining({ activeRunId: replacementRunId }));
+    const blockedSend = await runtime.app.inject({ method: "POST", url: `/api/v1/sessions/${sessionId}/messages`, payload: { clientMessageId: "while-running", text: "second question", runRequest: { model: "default" } } });
+    expect(blockedSend.statusCode).toBe(409);
+    expect(blockedSend.json()).toEqual(expect.objectContaining({ activeRunId: replacementRunId }));
     releaseReplacement();
     for (let attempt = 0; attempt < 400 && runtime.agentRuns.get(replacementRunId)?.status !== "completed"; attempt += 1) await new Promise((resolve) => setTimeout(resolve, 5));
     expect(seenModelRequests).toEqual([
@@ -1751,6 +1755,38 @@ describe("Fitz host", () => {
     const staleReplacement = await runtime.app.inject({ method: "POST", url: "/api/v1/agent/runs", payload: { model: "default", sessionId, persistedMessageId: regenerate.json().data.messageId, messages: [{ role: "user", content: regenerate.json().data.prompt }] } });
     expect(staleReplacement.statusCode).toBe(400);
     await runtime.app.close();
+  });
+
+  it("stops offering a saved send as pending once the host refuses it for good", async () => {
+    const runtime = createHost();
+    try {
+      const session = await runtime.app.inject({ method: "POST", url: "/api/v1/chats", payload: { title: "Pending" } });
+      const sessionId = session.json().data.id as string;
+      const saved = await runtime.app.inject({ method: "POST", url: `/api/v1/sessions/${sessionId}/messages`, payload: { clientMessageId: "orphan-1", text: "hello", runRequest: { model: "default" } } });
+      expect(saved.statusCode, saved.body).toBe(201);
+      expect(runtime.store.pendingSubmission(sessionId)).toEqual(expect.objectContaining({ persistedMessageId: saved.json().data.id }));
+      runtime.store.appendTranscriptEntry({ id: "later-note", sessionId, kind: "run-notice", role: "system", content: { type: "progress" }, createdAt: new Date().toISOString() });
+      const refused = await runtime.app.inject({ method: "POST", url: "/api/v1/agent/runs", payload: { model: "default", sessionId, clientRequestId: "orphan-1", persistedMessageId: saved.json().data.id, messages: [{ role: "user", content: "hello" }] } });
+      expect(refused.statusCode).toBe(400);
+      expect(runtime.store.pendingSubmission(sessionId)).toBeUndefined();
+      expect(runtime.store.getTranscriptEntry(saved.json().data.id)?.content).toEqual(expect.objectContaining({ text: "hello", abandonedRunRequest: expect.any(Object) }));
+    } finally { await runtime.app.close(); }
+  });
+
+  it("replays a backlog of more than one page of agent events over SSE", async () => {
+    const runtime = createHost({ agentRuntime: { id: "chatty", run: () => Object.assign((async function* () {
+      for (let index = 0; index < 1_200; index += 1) yield { type: "assistant.delta" as const, text: "x" };
+    })(), { cancel: () => undefined }) } });
+    try {
+      const created = await runtime.app.inject({ method: "POST", url: "/api/v1/agent/runs", payload: { model: "default", messages: [{ role: "user", content: "talk" }] } });
+      const runId = created.json().data.id as string;
+      await vi.waitFor(() => expect(runtime.agentRuns.get(runId)?.status).toBe("completed"), { timeout: 10_000 });
+      const total = runtime.agentRuns.get(runId)!.lastSequence;
+      expect(total).toBeGreaterThan(1_200);
+      const sse = await runtime.app.inject({ method: "GET", url: `/api/v1/agent/runs/${runId}/events`, headers: { accept: "text/event-stream" } });
+      expect(sse.body.match(/^id: /gm)).toHaveLength(total);
+      expect(sse.body).toContain("event: run.completed");
+    } finally { await runtime.app.close(); }
   });
 
   it("persists direct client messages idempotently in the canonical transcript", async () => {

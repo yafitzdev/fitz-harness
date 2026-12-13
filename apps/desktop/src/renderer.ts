@@ -51,9 +51,10 @@ import { ProjectSidebarController } from "./ui/sidebar/project-sidebar.js";
 import { SidebarActivityController } from "./ui/sidebar/sidebar-activity.js";
 import { LocalHostBootstrapController, type LocalHostBootstrapSnapshot } from "./ui/startup/local-host-bootstrap.js";
 import { isTransientHostConnectionFailure } from "./ui/startup/host-connection-error.js";
+import { isActiveRunConflict, isTerminalRunSubmissionError } from "./ui/chat/run-submission-error.js";
 import { WorkQueueController } from "./ui/queue/work-queue.js";
 import { ArtifactController } from "./ui/artifacts/artifact-controller.js";
-import { assertHostContract, HostRequestError } from "./client-error.js";
+import { assertHostContract } from "./client-error.js";
 import { HostApiClient } from "./host-api-client.js";
 import { parseManagementConfiguration, parseManagementRoute, parsePublicConfiguration, type ChatDefaults, type ManagementConfiguration } from "./management-configuration.js";
 import type { ChatContentDocument, EditedUserTurn, EditUserTurnRequest, RegenerateAssistantTurnRequest, RegeneratedAssistantTurn, MediaPromptProposal } from "@fitz/protocol";
@@ -482,6 +483,8 @@ const mediaJobs = new MediaJobTracker({
 // before the job is created.
 const mediaCreationForm = new MediaCreationForm({ messages });
 const agentRuns = new AgentRunController({
+  followSessionRun: (sessionId) => { void conversationSessions.reattachActiveRun(sessionId); },
+  isActiveRunConflict,
   messages,
   activity: activityTimeline,
   api,
@@ -512,7 +515,7 @@ const agentRuns = new AgentRunController({
   refreshQueue: () => agentQueue.refresh(),
   showStatus,
   errorMessage,
-  terminalReplayError: (error) => error instanceof HostRequestError || isTransientHostConnectionFailure(error),
+  terminalReplayError: isTerminalRunSubmissionError,
   updatePlan: (result) => { agentPlanPanel.updateFromToolResult(result); },
   clearPlan: () => agentPlanPanel.reset(),
   onRunSettled: async () => { await loadManagementConfiguration(false); },
@@ -538,6 +541,8 @@ const promptSubmission: PromptSubmissionController = new PromptSubmissionControl
   consumeAttachments: (attachments) => { composer.consumePastedAttachments(attachments); },
   sessionId: () => projects.currentSessionId,
   isSessionCurrent: (sessionId) => projects.currentSessionId === sessionId,
+  recoverDraft: (sessionId, content) => composer.recoverDraft(`session:${sessionId}`, content),
+  onActiveRunConflict: (sessionId) => { void conversationSessions.reattachActiveRun(sessionId); },
   settings: () => ({
     routeId: composer.controls.routeId,
     effort: composer.controls.effort,
@@ -1380,7 +1385,7 @@ function appendChangeSummary(files: Array<{ path: string; action: "edited" | "cr
 
 function refreshComposerState(): void {
   sessionMessageQueue?.refresh();
-  const ready = Boolean(workspaceBootstrap?.isReady && (projects.currentSessionId || conversationSessions.newChat) && composer.controls.routeId);
+  const ready = Boolean(workspaceBootstrap?.isReady && (projects.currentSessionId || conversationSessions.newChat) && composer.controls.routeId && !conversationSessions.restoring);
   artifactController.setEnabled(Boolean(projects.currentSessionId));
   // The attach button also unlocks in a new chat so files can be staged for the first message.
   composer.setState({ ready, running: agentRuns.active, generating: mediaJobs.active, hasSession: Boolean(projects.currentSessionId || conversationSessions.newChat) });

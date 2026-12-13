@@ -19,6 +19,12 @@ export interface AgentRunRequest {
 }
 
 export interface AgentRunControllerOptions {
+  /** Follow the chat's queued or running reply, if it has one: after the host
+   * refused a start because a reply is still going, or after an interrupted
+   * run that the host may have continued on its own (host restart). */
+  followSessionRun?: (sessionId: string) => void;
+  /** Classifies a creation failure as the chat's existing reply. */
+  isActiveRunConflict?: (error: unknown) => boolean;
   messages: HTMLElement;
   activity: AgentRunActivity;
   api: (path: string, method?: string, body?: unknown) => Promise<Json>;
@@ -276,6 +282,14 @@ export class AgentRunController {
       await this.#follow(acceptedRunId, activity, startedAt, generation);
     } catch (error) {
       if (this.#generation !== generation) return;
+      if (request.sessionId && this.#options.followSessionRun && this.#options.isActiveRunConflict?.(error)) {
+        activity?.remove();
+        this.#options.setStatus("Reconnecting", "loading");
+        const sessionId = request.sessionId;
+        // Reattach after this start has fully unwound and released `active`.
+        queueMicrotask(() => this.#options.followSessionRun?.(sessionId));
+        return;
+      }
       if (activity && this.#options.activity.finishStartup) this.#options.activity.finishStartup(activity, "failed", this.#options.errorMessage(error));
       else activity?.remove();
       this.#options.appendSystem(this.#options.errorMessage(error));
@@ -439,6 +453,14 @@ export class AgentRunController {
       unsubscribeEventStream?.();
     }
     if (projector.done && this.#runId === runId && this.#generation === generation) {
+      // After a host restart the host resumes interrupted runs itself as a new
+      // run. Look for it once this follow has released the controller.
+      const sessionId = this.#sessionId;
+      if (recoverableTermination && sessionId && this.#options.followSessionRun) {
+        const follow = this.#options.followSessionRun;
+        setTimeout(() => follow(sessionId), 0);
+        setTimeout(() => follow(sessionId), 2_000);
+      }
       if (recoverableTermination && this.#options.showRecovery) {
         try {
           const response = await this.#options.api(`/api/v1/agent/runs/${runId}`);

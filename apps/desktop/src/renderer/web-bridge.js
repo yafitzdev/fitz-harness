@@ -200,13 +200,15 @@ function installWebBridge() {
           const parsed = extractCompleteEvents(buffer);
           buffer = parsed.remainder;
           for (const block of parsed.blocks) {
+            // Comment-only blocks (": keep-alive") are heartbeats, not events.
+            if (!/^data:/m.test(block)) continue;
             const event = parseAgentEvent(block);
             emit({ type: "event", event });
             if (isTerminalAgentEvent(event.type)) { finish({ type: "end" }); controller.abort(); return; }
           }
         }
         buffer += decoder.decode();
-        if (buffer.trim()) {
+        if (buffer.trim() && /^data:/m.test(buffer)) {
           const event = parseAgentEvent(buffer);
           emit({ type: "event", event });
         }

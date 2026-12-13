@@ -276,6 +276,25 @@ export class Composer {
     finally { if (generation === this.draftGeneration) { this.draftLoading = false; this.options.onValueChange(this.value); } }
   }
 
+  /** Put unsent text back into a chat's draft. A send can be abandoned after
+   * the composer was cleared because the user switched chats; the text then
+   * belongs to the chat it was typed in, not to the one now on screen. */
+  recoverDraft(scope: string, text: string): void {
+    const recovered = text.trim();
+    if (!recovered) return;
+    if (scope === this.draftScope && !this.draftLoading) {
+      const current = this.prompt.value.trim();
+      this.setDraft(current && current !== recovered ? `${recovered}\n\n${current}` : recovered);
+      return;
+    }
+    this.enqueueDraftWrite(async () => {
+      const existing = await this.drafts.read(scope);
+      const current = existing?.content.trim() ?? "";
+      const content = current && current !== recovered ? `${recovered}\n\n${current}` : recovered;
+      await this.drafts.write(scope, { ...(existing ?? { attachments: [] }), content });
+    });
+  }
+
   async flushDraft(): Promise<void> { this.persistDraft(); await Promise.resolve(); await this.draftWrites; }
 
   private captureDraft(): ComposerDraft {

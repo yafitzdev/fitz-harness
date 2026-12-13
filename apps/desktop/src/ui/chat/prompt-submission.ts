@@ -1,3 +1,4 @@
+import { isActiveRunConflict } from "./run-submission-error.js";
 import type { AgentEffort, BrowserAgentContext, MediaGenerationOperation, MediaGenerationReference, MediaModality, MediaPromptProposal, MediaPromptProvenance } from "@fitz/protocol";
 import type { ComposerSubmission, PastedAttachment } from "./composer.js";
 import type { MediaCreationParams } from "./media-creation-form.js";
@@ -24,6 +25,10 @@ export interface PromptSubmissionOptions {
   consumeAttachments: (attachments: readonly PastedAttachment[]) => void;
   sessionId: () => string | undefined;
   isSessionCurrent?: (sessionId: string) => boolean;
+  /** Return unsent text to the draft of the chat it was typed in. */
+  recoverDraft?: (sessionId: string, content: string) => void;
+  /** The chat already has a reply running; follow it again. */
+  onActiveRunConflict?: (sessionId: string) => void;
   settings: () => PromptRunSettings;
   ensureSession: (title: string, routeId?: string) => Promise<string | undefined>;
   openNewChat: () => void;
@@ -243,7 +248,7 @@ export class PromptSubmissionController {
       } catch (error) {
         this.#options.showError(`Browser access is unavailable: ${this.#options.errorMessage(error)}`);
       }
-      if (this.#options.isSessionCurrent?.(sessionId) === false) return;
+      if (this.#options.isSessionCurrent?.(sessionId) === false) { this.#recoverAbandonedDraft(sessionId, submittedUserMessage, content); return; }
     }
     // Media generation consumes only modalities its command can reference;
     // unrelated files stay staged for the next regular message.
@@ -261,6 +266,7 @@ export class PromptSubmissionController {
           uploaded.push({ artifact, attachment });
           if (this.#options.isSessionCurrent?.(sessionId) === false) {
             await this.#discardUploads(sessionId, uploaded);
+            this.#recoverAbandonedDraft(sessionId, submittedUserMessage, content);
             return;
           }
         } catch (error) {
@@ -415,6 +421,12 @@ export class PromptSubmissionController {
         this.#retryableRun = retryState;
         queued?.onRejected();
         void this.#options.releaseIntent?.(executionIntentId);
+        if (isActiveRunConflict(error) && this.#options.onActiveRunConflict) {
+          // The text is back in the composer; show the running reply instead
+          // of a failure so the user can send once it finishes.
+          this.#options.onActiveRunConflict(sessionId);
+          return;
+        }
         this.#options.showError(this.#options.errorMessage(error));
         return;
       }
@@ -516,6 +528,14 @@ export class PromptSubmissionController {
 
   async #discardUploads(sessionId: string, uploaded: readonly UploadedAttachment[]): Promise<void> {
     await Promise.allSettled(uploaded.map(({ artifact }) => this.#options.discardUploadedAttachment(sessionId, artifact.id)));
+  }
+
+  /** The draft was cleared for an optimistic send that never reached the host
+   * because the user left the chat; hand the text back to that chat's draft. */
+  #recoverAbandonedDraft(sessionId: string, submittedUserMessage: HTMLElement | undefined, content: string): void {
+    if (!submittedUserMessage) return;
+    submittedUserMessage.closest("article")?.remove();
+    this.#options.recoverDraft?.(sessionId, content);
   }
 
   #restoreSubmissionDraft(submission: ComposerSubmission): void {

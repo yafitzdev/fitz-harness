@@ -16,6 +16,17 @@ interface AgentQueueJob {
   stream: AgentRuntimeRun | ScheduledStream | undefined;
   cancelRequested: boolean;
   shutdownRequested: boolean;
+  /** Model reservation still being prepared for this run's first request. */
+  pendingReservation?: PendingAgentReservation;
+  /** Wakes a job that is waiting on its reservation after cancel/shutdown. */
+  interruptWait?: () => void;
+}
+
+/** Host-local reservation handoff: the run waits for it in the queue, not in
+ * the HTTP request that created the run. */
+export interface PendingAgentReservation {
+  reservation: Promise<string | undefined>;
+  release: () => unknown;
 }
 
 export interface SubagentRunResult {
@@ -61,7 +72,7 @@ export class AgentRunCoordinator {
     if (!Number.isInteger(maxConcurrentPerOwner) || maxConcurrentPerOwner < 1) throw new TypeError("Per-owner agent concurrency must be a positive integer");
   }
 
-  start(request: AgentRunRequest, ownerUserId?: string, canonicalMessages = request.messages, durableRequest = request, resumeOfRunId?: string, transcriptAttachments: readonly ArtifactRecord[] = [], ownerDeviceId?: string): AgentRunRecord {
+  start(request: AgentRunRequest, ownerUserId?: string, canonicalMessages = request.messages, durableRequest = request, resumeOfRunId?: string, transcriptAttachments: readonly ArtifactRecord[] = [], ownerDeviceId?: string, pendingReservation?: PendingAgentReservation): AgentRunRecord {
     if (!this.#accepting) throw new AgentCoordinatorClosedError();
     if (this.#queue.length + this.#active.size >= this.maxDepth) throw new AgentQueueCapacityError();
     const id = randomUUID(); const now = new Date().toISOString();
@@ -83,7 +94,7 @@ export class AgentRunCoordinator {
       catch { this.store.updateAgentRun(id, "failed", message); /* the original storage failure remains primary */ }
       throw error;
     }
-    this.#queue.enqueue({ id, request, stream: undefined, cancelRequested: false, shutdownRequested: false, ...(ownerUserId ? { ownerUserId } : {}), ...(ownerDeviceId ? { ownerDeviceId } : {}) }); this.#publishQueue(); this.#pump();
+    this.#queue.enqueue({ id, request, stream: undefined, cancelRequested: false, shutdownRequested: false, ...(ownerUserId ? { ownerUserId } : {}), ...(ownerDeviceId ? { ownerDeviceId } : {}), ...(pendingReservation ? { pendingReservation } : {}) }); this.#publishQueue(); this.#pump();
     return this.store.getAgentRun(id)!;
   }
 
@@ -193,6 +204,7 @@ export class AgentRunCoordinator {
     const active = this.#active.get(id);
     if (active) {
       active.cancelRequested = true;
+      active.interruptWait?.();
       active.stream?.cancel();
       this.#cancelSubagentsForParent(id);
       return true;
@@ -204,6 +216,7 @@ export class AgentRunCoordinator {
       return true;
     }
     const job = this.#queue.values().find((candidate) => candidate.id === id); if (!job || !this.#queue.remove(job)) return false;
+    abandonReservation(job);
     this.#emit(id, "run.cancelled", { queued: true }); this.#cancelSubagentsForParent(id); this.#publishQueue(); this.#notifyCompletion(id); return true;
   }
   /** Queue a steering message into the currently running stream. The run must be actively streaming and its runtime must support steering. */
@@ -227,11 +240,13 @@ export class AgentRunCoordinator {
     this.#accepting = false;
     for (let job = this.#queue.dequeue(); job; job = this.#queue.dequeue()) {
       job.shutdownRequested = true;
+      abandonReservation(job);
       this.#emit(job.id, "run.interrupted", { error: "host_shutdown", resumable: true, queued: true });
       this.#notifyCompletion(job.id);
     }
     for (const job of this.#active.values()) {
       job.shutdownRequested = true;
+      job.interruptWait?.();
       job.stream?.cancel();
     }
     for (const job of this.#activeSubagents.values()) {
@@ -264,6 +279,7 @@ export class AgentRunCoordinator {
 
   async #runJob(job: AgentQueueJob): Promise<void> {
     try {
+      if (job.pendingReservation) await this.#awaitReservation(job);
       job.stream = this.#createStream(job.request, job.ownerUserId, job.ownerDeviceId, job.id);
       if ("requestId" in job.stream && typeof job.stream.requestId === "string") this.#latestModelRequest.set(job.id, job.stream.requestId);
       if (job.cancelRequested || job.shutdownRequested) job.stream.cancel();
@@ -271,11 +287,27 @@ export class AgentRunCoordinator {
       this.#notifyCompletion(job.id);
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
-      this.#emit(job.id, job.shutdownRequested ? "run.interrupted" : "run.failed", { error: job.shutdownRequested ? "host_shutdown" : message, ...(job.shutdownRequested ? { resumable: true } : {}) });
+      this.#emitTerminal(job.id, job.shutdownRequested ? "run.interrupted" : "run.failed", { error: job.shutdownRequested ? "host_shutdown" : message, ...(job.shutdownRequested ? { resumable: true } : {}) });
       this.#notifyCompletion(job.id);
     } finally {
       this.#latestModelRequest.delete(job.id);
     }
+  }
+
+  async #awaitReservation(job: AgentQueueJob): Promise<void> {
+    const pending = job.pendingReservation;
+    if (!pending) return;
+    delete job.pendingReservation;
+    if (job.cancelRequested || job.shutdownRequested) { job.pendingReservation = pending; abandonReservation(job); return; }
+    const interrupted = new Promise<"interrupted">((resolve) => { job.interruptWait = () => resolve("interrupted"); });
+    const outcome = await Promise.race([pending.reservation.catch(() => undefined), interrupted]);
+    delete job.interruptWait;
+    if (outcome === "interrupted" || job.cancelRequested || job.shutdownRequested) {
+      job.pendingReservation = pending;
+      abandonReservation(job);
+      return;
+    }
+    if (outcome) job.request = { ...job.request, intentReservationId: outcome };
   }
 
   #createStream(request: AgentRunRequest, ownerUserId: string | undefined, ownerDeviceId: string | undefined, runId: string): AgentRuntimeRun | ScheduledStream {
@@ -310,8 +342,8 @@ export class AgentRunCoordinator {
       if (completedNormally) this.#emit(id, "assistant.completed", { ...(assistantRequestId ? { requestId: assistantRequestId } : {}) });
       const finalRequestId = assistantRequestId;
       const emittedFinal = flushAssistant();
-      if (job.shutdownRequested) this.#emit(id, "run.interrupted", { error: "host_shutdown", resumable: true });
-      else if (job.cancelRequested) this.#emit(id, "run.cancelled", {});
+      if (job.shutdownRequested) this.#emitTerminal(id, "run.interrupted", { error: "host_shutdown", resumable: true });
+      else if (job.cancelRequested) this.#emitTerminal(id, "run.cancelled", {});
       else {
         if (!progressStop && emittedFinal && this.store.getAgentRunPlan(id)?.status === "ready_for_answer") completePlanAfterAnswer(this.store, id);
         const finalUsage = (() => {
@@ -320,14 +352,14 @@ export class AgentRunCoordinator {
             return this.store.listRequestUsageForRun(id).find((usage) => usage.id === finalRequestId && usage.kind === "chat" && usage.status === "completed");
           } catch { return undefined; /* Optional telemetry must not fail the run. */ }
         })();
-        this.#emit(id, "run.completed", { ...(finalUsage ? { usage: finalUsage } : {}), ...(progressStop ? { stopReason: progressStop.source === "judge" ? "progress_check" : "step_limit", progress: progressStop } : {}) });
+        this.#emitTerminal(id, "run.completed", { ...(finalUsage ? { usage: finalUsage } : {}), ...(progressStop ? { stopReason: progressStop.source === "judge" ? "progress_check" : "step_limit", progress: progressStop } : {}) });
       }
     } catch (error) {
       flushAssistant(); const cancelled = error instanceof Error && error.name === "AbortError"; const message = error instanceof Error ? error.message : String(error);
-      if (job.shutdownRequested) this.#emit(id, "run.interrupted", { error: "host_shutdown", resumable: true });
-      else if (job.cancelRequested) this.#emit(id, "run.cancelled", { error: message });
-      else if (cancelled) this.#emit(id, "run.interrupted", { error: "runtime_interrupted", detail: message, resumable: true });
-      else this.#emit(id, "run.failed", { error: message });
+      if (job.shutdownRequested) this.#emitTerminal(id, "run.interrupted", { error: "host_shutdown", resumable: true });
+      else if (job.cancelRequested) this.#emitTerminal(id, "run.cancelled", { error: message });
+      else if (cancelled) this.#emitTerminal(id, "run.interrupted", { error: "runtime_interrupted", detail: message, resumable: true });
+      else this.#emitTerminal(id, "run.failed", { error: message });
     }
   }
   #activeForOwner(ownerUserId: string | undefined): number { const owner = ownerUserId ?? "local"; return [...this.#active.values()].filter((job) => (job.ownerUserId ?? "local") === owner).length; }
@@ -348,6 +380,25 @@ export class AgentRunCoordinator {
     void guarded.then(() => this.#completionTasks.delete(guarded));
   }
   #publishQueue(): void { const depth = this.#queue.length + this.#active.size; for (const job of this.#active.values()) this.#emit(job.id, "run.queue.updated", { status: "running", position: 0, depth }); this.#queue.values().forEach((job, index) => this.#emit(job.id, "run.queue.updated", { status: "queued", position: index + 1, depth })); }
+  /** A terminal event must reach followers even when it cannot be stored
+   * (disk full, I/O error). Otherwise the run stays "running" in SQLite and the
+   * desktop shows "Working" until the host restarts. */
+  #emitTerminal(runId: string, type: "run.completed" | "run.failed" | "run.cancelled" | "run.interrupted", data: Record<string, unknown>): void {
+    try { this.#emit(runId, type, data); return; }
+    catch (error) {
+      const persistenceError = error instanceof Error ? error.message : String(error);
+      const status: AgentRunRecord["status"] = type === "run.completed" ? "completed" : type === "run.cancelled" ? "cancelled" : type === "run.interrupted" ? "interrupted" : "failed";
+      try { this.store.updateAgentRun(runId, status, typeof data.error === "string" ? data.error : status === "failed" ? persistenceError : undefined); }
+      catch { /* storage is unavailable; restart recovery marks the run interrupted */ }
+      let lastSequence = 0;
+      try { lastSequence = this.store.getAgentRun(runId)?.lastSequence ?? 0; } catch { /* keep 0 */ }
+      const event: AgentEventEnvelope = { protocolVersion: AGENT_PROTOCOL_VERSION, runId, sequence: lastSequence + 1, timestamp: new Date().toISOString(), type, data: { ...data, persistenceError } };
+      for (const listener of this.#listeners.get(runId) ?? []) {
+        try { listener(event); } catch { /* one follower must not block the others */ }
+      }
+    }
+  }
+
   #emit(runId: string, type: AgentEventType, data: Record<string, unknown>): AgentEventEnvelope {
     const run = this.store.getAgentRun(runId);
     if (!run) throw new Error(`Agent run ${runId} disappeared`);
@@ -371,6 +422,14 @@ function transcriptAttachment(artifact: ArtifactRecord) {
 }
 
 
+
+/** Nobody will consume this reservation; hand it back once it settles. */
+function abandonReservation(job: AgentQueueJob): void {
+  const pending = job.pendingReservation;
+  if (!pending) return;
+  delete job.pendingReservation;
+  void pending.reservation.catch(() => undefined).then(() => pending.release()).catch(() => undefined);
+}
 
 function abortError(): Error {
   return Object.assign(new Error("Subagent run cancelled"), { name: "AbortError" });

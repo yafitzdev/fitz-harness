@@ -21,10 +21,10 @@ export async function* parseAgentEventStream(
       buffer += decoder.decode(value, { stream: true });
       const parsed = extractCompleteEvents(buffer);
       buffer = parsed.remainder;
-      for (const block of parsed.blocks) yield parseAgentEvent(block);
+      for (const block of parsed.blocks) if (carriesData(block)) yield parseAgentEvent(block);
     }
     buffer += decoder.decode();
-    if (buffer.trim()) yield parseAgentEvent(buffer);
+    if (buffer.trim() && carriesData(buffer)) yield parseAgentEvent(buffer);
   } finally {
     reader.releaseLock();
   }
@@ -39,6 +39,11 @@ function extractCompleteEvents(value: string): { blocks: string[]; remainder: st
     blocks.push(remainder.slice(0, boundary.index));
     remainder = remainder.slice(boundary.index + boundary[0].length);
   }
+}
+
+/** Comment-only blocks (": keep-alive") are heartbeats, not events. */
+function carriesData(block: string): boolean {
+  return /^data:/m.test(block);
 }
 
 function parseAgentEvent(block: string): DesktopAgentEvent {
